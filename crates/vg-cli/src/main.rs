@@ -73,6 +73,9 @@ enum Commands {
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    // Install aws-lc-rs as the process-wide rustls CryptoProvider before any TLS/WSS client
+    // (required when transitive crates enable both `aws-lc-rs` and `ring` features).
+    let _ = tokio_rustls::rustls::crypto::aws_lc_rs::default_provider().install_default();
     init_tracing();
     let cli = Cli::parse();
 

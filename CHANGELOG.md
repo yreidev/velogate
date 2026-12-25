@@ -4,6 +4,11 @@
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-12-25
+
+### Fixed
+- **修复公网 `wss://` 控制面连接时 Rustls CryptoProvider panic**：在 `vg-cli` 入口与 `vg-edge::control_client` 显式调用 `aws_lc_rs::default_provider().install_default()`，解决依赖树同时启用 `aws-lc-rs` 与 `ring` 时 `tokio-tungstenite` 拨号 `wss://` 触发 panic 的问题，并补充回归单测。
+
 ## [0.1.1] - 2026-12-25
 
 ### Added

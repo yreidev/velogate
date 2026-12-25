@@ -45,8 +45,15 @@ pub fn save_cached_policy(state_dir: &std::path::Path, snap: &RuntimePolicySnaps
     }
 }
 
+/// Ensure process-level rustls CryptoProvider is initialized before `tokio-tungstenite`
+/// connects over `wss://` (needed when transitive deps enable both `aws-lc-rs` and `ring`).
+pub fn ensure_default_rustls_provider() {
+    let _ = tokio_rustls::rustls::crypto::aws_lc_rs::default_provider().install_default();
+}
+
 /// Spawn the background zero-leak WSS control agent connecting Edge -> Panel.
 pub fn spawn_control_agent(state: Arc<EdgeState>, hub: EdgeHubConfig) {
+    ensure_default_rustls_provider();
     let (live_tx, mut live_rx) = mpsc::channel::<LiveTraceSample>(256);
     let (anomaly_tx, mut anomaly_rx) = mpsc::channel::<AnomalyEventPayload>(128);
     state.telemetry.attach_channels(live_tx, anomaly_tx);
@@ -311,4 +318,19 @@ fn build_ws_url(url: &str, node_id: &str, token: &str) -> String {
         base
     };
     format!("{ws_base}/control/ws?node_id={node_id}&token={token}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_rustls_provider_supports_wss_client_builder() {
+        ensure_default_rustls_provider();
+        let _builder = tokio_rustls::rustls::ClientConfig::builder();
+        assert_eq!(
+            build_ws_url("https://panel.example.com", "node_1", "tok_1"),
+            "wss://panel.example.com/control/ws?node_id=node_1&token=tok_1"
+        );
+    }
 }
