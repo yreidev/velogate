@@ -12,6 +12,11 @@ pub const FEAT_NEW_BLOBS_ALIGN: &str = "new_blobs_align";
 pub const FEAT_ACK_BASE: &str = "ack_base";
 pub const FEAT_EARLY_HINTS_ACK: &str = "early_hints_ack";
 pub const FEAT_MISSING_BLOB_RETRY: &str = "missing_blob_retry";
+pub const FEAT_FASTCDC: &str = "fastcdc";
+pub const FEAT_SSE_MICROBATCH: &str = "sse_microbatch";
+pub const FEAT_ORIGIN_LINK: &str = "origin_link";
+pub const FEAT_RESP_DICT: &str = "resp_dict";
+pub const RESP_DICT_SSE_V1: &str = "sse-v1";
 
 /// Payload returned by Origin at `GET /__vg/capabilities`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -26,6 +31,10 @@ pub struct Capabilities {
 
 impl Capabilities {
     pub fn default_m1_origin(max_decompressed_bytes: usize) -> Self {
+        Self::default_origin(max_decompressed_bytes)
+    }
+
+    pub fn default_origin(max_decompressed_bytes: usize) -> Self {
         Self {
             protocol_version: PROTOCOL_VERSION,
             encodings: VgEncoding::ALL
@@ -37,8 +46,12 @@ impl Capabilities {
                 FEAT_NEW_BLOBS_ALIGN.to_string(),
                 FEAT_ACK_BASE.to_string(),
                 FEAT_MISSING_BLOB_RETRY.to_string(),
+                FEAT_FASTCDC.to_string(),
+                FEAT_SSE_MICROBATCH.to_string(),
+                FEAT_ORIGIN_LINK.to_string(),
+                FEAT_RESP_DICT.to_string(),
             ],
-            resp_dicts: Vec::new(),
+            resp_dicts: vec![RESP_DICT_SSE_V1.to_string()],
             max_decompressed_bytes,
         }
     }
@@ -62,6 +75,10 @@ pub struct NegotiatedCaps {
     pub ack_base: bool,
     pub early_hints_ack: bool,
     pub missing_blob_retry: bool,
+    pub fastcdc: bool,
+    pub sse_microbatch: bool,
+    pub origin_link: bool,
+    pub resp_dicts: Vec<String>,
     pub max_decompressed_bytes: usize,
 }
 
@@ -75,6 +92,10 @@ impl NegotiatedCaps {
             ack_base: false,
             early_hints_ack: false,
             missing_blob_retry: false,
+            fastcdc: false,
+            sse_microbatch: false,
+            origin_link: false,
+            resp_dicts: Vec::new(),
             max_decompressed_bytes: 0,
         }
     }
@@ -92,6 +113,11 @@ impl NegotiatedCaps {
         let compatible = encodings.contains(&VgEncoding::XvgZstd);
         Self {
             protocol_compatible: compatible,
+            fastcdc: origin.has_feature(FEAT_FASTCDC)
+                && encodings.contains(&VgEncoding::XvgCdcZstd),
+            sse_microbatch: origin.has_feature(FEAT_SSE_MICROBATCH),
+            origin_link: origin.has_feature(FEAT_ORIGIN_LINK),
+            resp_dicts: origin.resp_dicts.clone(),
             encodings,
             blob_dedup: origin.has_feature(FEAT_BLOB_DEDUP),
             new_blobs_align: origin.has_feature(FEAT_NEW_BLOBS_ALIGN),
@@ -100,6 +126,10 @@ impl NegotiatedCaps {
             missing_blob_retry: origin.has_feature(FEAT_MISSING_BLOB_RETRY),
             max_decompressed_bytes: origin.max_decompressed_bytes,
         }
+    }
+
+    pub fn supports_resp_dict(&self, id: &str) -> bool {
+        self.resp_dicts.iter().any(|d| d == id)
     }
 }
 

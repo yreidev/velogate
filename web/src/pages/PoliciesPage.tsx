@@ -12,15 +12,20 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Flame,
   History,
+  Network,
+  Plus,
   RotateCcw,
   Save,
   ShieldBan,
+  Sparkles,
   Trash2,
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import {
   api,
   formatTimeShort,
+  type OriginEndpointConfig,
+  type OriginTransportMode,
   type OverrideMode,
   type RuntimePolicySnapshot,
 } from '../lib/api';
@@ -35,6 +40,8 @@ export function PoliciesPage() {
 
   const [draft, setDraft] = useState<RuntimePolicySnapshot | null>(null);
   const [uaText, setUaText] = useState('');
+  const [brUaText, setBrUaText] = useState('');
+  const [zstdUaText, setZstdUaText] = useState('');
   const [summary, setSummary] = useState('');
   const [toast, setToast] = useState<string | null>(null);
 
@@ -45,10 +52,31 @@ export function PoliciesPage() {
   const [forceRet, setForceRet] = useState<OverrideMode>('off');
   const [forceDelta, setForceDelta] = useState<OverrideMode>('auto');
 
+  // New Origin Pool row form
+  const [newOrigId, setNewOrigId] = useState('');
+  const [newOrigUrl, setNewOrigUrl] = useState('');
+  const [newOrigWeight, setNewOrigWeight] = useState('100');
+  const [newOrigTransport, setNewOrigTransport] =
+    useState<OriginTransportMode>('origin_link_h2');
+  const [newOrigQuic, setNewOrigQuic] = useState('');
+
   useEffect(() => {
     if (data?.current) {
-      setDraft(data.current);
+      setDraft({
+        ...data.current,
+        fastcdc_enabled: data.current.fastcdc_enabled ?? true,
+        br_ua_whitelist: data.current.br_ua_whitelist ?? [],
+        zstd_ua_whitelist: data.current.zstd_ua_whitelist ?? [],
+        sse_batch_max_delay_ms: data.current.sse_batch_max_delay_ms ?? 0,
+        sse_batch_max_bytes: data.current.sse_batch_max_bytes ?? 1536,
+        sse_keepalive_min_interval_secs:
+          data.current.sse_keepalive_min_interval_secs ?? 15,
+        resp_dict_enabled: data.current.resp_dict_enabled ?? true,
+        origins: data.current.origins ?? [],
+      });
       setUaText(data.current.gzip_ua_whitelist.join('\n'));
+      setBrUaText((data.current.br_ua_whitelist ?? []).join('\n'));
+      setZstdUaText((data.current.zstd_ua_whitelist ?? []).join('\n'));
     }
   }, [data?.current]);
 
@@ -57,15 +85,20 @@ export function PoliciesPage() {
     setTimeout(() => setToast(null), 3500);
   };
 
+  const splitLines = (s: string) =>
+    s
+      .split('\n')
+      .map((l) => l.trim())
+      .filter(Boolean);
+
   const saveMut = useMutation({
     mutationFn: () => {
       if (!draft) throw new Error('no policy');
       const next: RuntimePolicySnapshot = {
         ...draft,
-        gzip_ua_whitelist: uaText
-          .split('\n')
-          .map((s) => s.trim())
-          .filter(Boolean),
+        gzip_ua_whitelist: splitLines(uaText),
+        br_ua_whitelist: splitLines(brUaText),
+        zstd_ua_whitelist: splitLines(zstdUaText),
       };
       return api.savePolicy(summary.trim() || '热更新全局策略', next);
     },
@@ -109,6 +142,33 @@ export function PoliciesPage() {
       flash(`已一键回滚并下发新版本 v${res.snapshot.version}（推送 ${res.pushed_nodes} 台节点）`);
     },
   });
+
+  const addOriginRow = () => {
+    if (!draft || !newOrigId.trim() || !newOrigUrl.trim()) return;
+    const entry: OriginEndpointConfig = {
+      id: newOrigId.trim(),
+      url: newOrigUrl.trim(),
+      shared_secret: '',
+      weight: Math.max(1, Number(newOrigWeight) || 100),
+      transport: newOrigTransport,
+      quic_addr: newOrigQuic.trim() || null,
+    };
+    setDraft({
+      ...draft,
+      origins: [...draft.origins.filter((o) => o.id !== entry.id), entry],
+    });
+    setNewOrigId('');
+    setNewOrigUrl('');
+    setNewOrigQuic('');
+  };
+
+  const removeOriginRow = (id: string) => {
+    if (!draft) return;
+    setDraft({
+      ...draft,
+      origins: draft.origins.filter((o) => o.id !== id),
+    });
+  };
 
   const current = data?.current;
   const history = data?.history ?? [];
@@ -278,7 +338,7 @@ export function PoliciesPage() {
               </Switch>
             ) : null}
           </Card.Header>
-          <Card.Content className="space-y-4">
+          <Card.Content className="space-y-5">
             {draft ? (
               <>
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
@@ -324,10 +384,187 @@ export function PoliciesPage() {
                   </TextField>
                 </div>
 
+                {/* M3 Extreme Optimization Section */}
+                <div className="space-y-3 rounded-xl border border-border/80 bg-surface-secondary/30 p-3.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
+                      <Sparkles className="size-3.5 text-accent" />
+                      M3 极致省流：FastCDC 混合分块 · SSE 微批合包 · 静态字典 sse-v1
+                    </div>
+                    <div className="flex flex-wrap items-center gap-4">
+                      <Switch
+                        isSelected={draft.fastcdc_enabled}
+                        onChange={(v) => setDraft({ ...draft, fastcdc_enabled: v })}
+                      >
+                        <Switch.Control>
+                          <Switch.Thumb />
+                        </Switch.Control>
+                        <span className="text-xs">FastCDC 混合分块</span>
+                      </Switch>
+                      <Switch
+                        isSelected={draft.resp_dict_enabled}
+                        onChange={(v) => setDraft({ ...draft, resp_dict_enabled: v })}
+                      >
+                        <Switch.Control>
+                          <Switch.Thumb />
+                        </Switch.Control>
+                        <span className="text-xs">回程静态字典 sse-v1</span>
+                      </Switch>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                    <TextField
+                      name="sse-batch-ms"
+                      value={String(draft.sse_batch_max_delay_ms)}
+                      onChange={(v) =>
+                        setDraft({ ...draft, sse_batch_max_delay_ms: Number(v) || 0 })
+                      }
+                    >
+                      <Label>SSE 微批延迟窗 (ms，0=关闭)</Label>
+                      <Input fullWidth type="number" />
+                    </TextField>
+                    <TextField
+                      name="sse-batch-bytes"
+                      value={String(draft.sse_batch_max_bytes)}
+                      onChange={(v) =>
+                        setDraft({ ...draft, sse_batch_max_bytes: Number(v) || 1536 })
+                      }
+                    >
+                      <Label>SSE 微批字节阈值 (B)</Label>
+                      <Input fullWidth type="number" />
+                    </TextField>
+                    <TextField
+                      name="sse-keepalive-secs"
+                      value={String(draft.sse_keepalive_min_interval_secs)}
+                      onChange={(v) =>
+                        setDraft({
+                          ...draft,
+                          sse_keepalive_min_interval_secs: Number(v) || 15,
+                        })
+                      }
+                    >
+                      <Label>SSE 心跳降频间隔 (s)</Label>
+                      <Input fullWidth type="number" />
+                    </TextField>
+                  </div>
+                </div>
+
                 <TextField name="ua-whitelist" value={uaText} onChange={setUaText}>
                   <Label>回程安全流式 Gzip UA 白名单（每行一条 Glob 规则）</Label>
-                  <TextArea fullWidth className="min-h-32 font-mono text-xs" />
+                  <TextArea fullWidth className="min-h-24 font-mono text-xs" />
                 </TextField>
+
+                <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                  <TextField name="br-ua-whitelist" value={brUaText} onChange={setBrUaText}>
+                    <Label>独立实测流式 Brotli (br) UA 白名单（默认留空更稳妥）</Label>
+                    <TextArea
+                      fullWidth
+                      className="min-h-16 font-mono text-xs"
+                      placeholder="*verified-br-sdk*"
+                    />
+                  </TextField>
+                  <TextField name="zstd-ua-whitelist" value={zstdUaText} onChange={setZstdUaText}>
+                    <Label>独立实测流式 Zstd UA 白名单（默认留空更稳妥）</Label>
+                    <TextArea
+                      fullWidth
+                      className="min-h-16 font-mono text-xs"
+                      placeholder="*verified-zstd-client*"
+                    />
+                  </TextField>
+                </div>
+
+                {/* Multi-Origin Pool & origin-link */}
+                <div className="space-y-3 rounded-xl border border-border/80 bg-surface-secondary/30 p-3.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
+                      <Network className="size-3.5 text-accent" />
+                      多源站一致性哈希池 &amp; origin-link 复用长隧道（留空沿用各 Edge 本地配置）
+                    </div>
+                    <Chip color="accent" size="sm" variant="soft">
+                      HRW 一致性哈希 + 故障自动摘除
+                    </Chip>
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-5">
+                    <TextField name="orig-id" value={newOrigId} onChange={setNewOrigId}>
+                      <Input fullWidth placeholder="源站 ID (origin-us-01)" />
+                    </TextField>
+                    <TextField
+                      className="lg:col-span-2"
+                      name="orig-url"
+                      value={newOrigUrl}
+                      onChange={setNewOrigUrl}
+                    >
+                      <Input fullWidth placeholder="https://origin1.example.com:9443" />
+                    </TextField>
+                    <select
+                      aria-label="传输后端"
+                      className="h-9 rounded-xl border border-border bg-surface px-2.5 text-xs text-foreground"
+                      value={newOrigTransport}
+                      onChange={(e) =>
+                        setNewOrigTransport(e.target.value as OriginTransportMode)
+                      }
+                    >
+                      <option value="http1">HTTP/1.1 Keep-Alive</option>
+                      <option value="origin_link_h2">origin-link (H2)</option>
+                      <option value="origin_link_quic">origin-link (QUIC)</option>
+                    </select>
+                    <div className="flex gap-1.5">
+                      <Input
+                        className="w-16"
+                        placeholder="权重"
+                        type="number"
+                        value={newOrigWeight}
+                        onChange={(e) => setNewOrigWeight(e.target.value)}
+                      />
+                      <Button size="sm" variant="secondary" onPress={addOriginRow}>
+                        <Plus className="size-3.5" />
+                        添加
+                      </Button>
+                    </div>
+                  </div>
+                  {newOrigTransport === 'origin_link_quic' ? (
+                    <TextField name="orig-quic" value={newOrigQuic} onChange={setNewOrigQuic}>
+                      <Input
+                        fullWidth
+                        placeholder="QUIC UDP 地址（例如 origin1.example.com:9444）"
+                      />
+                    </TextField>
+                  ) : null}
+
+                  {draft.origins.length > 0 ? (
+                    <div className="divide-y divide-border/60 rounded-lg border border-border/60 bg-surface/60 text-xs">
+                      {draft.origins.map((o) => (
+                        <div
+                          key={o.id}
+                          className="flex flex-wrap items-center justify-between gap-2 px-3 py-2"
+                        >
+                          <div className="flex flex-wrap items-center gap-2 font-mono">
+                            <span className="font-semibold text-foreground">{o.id}</span>
+                            <span className="text-muted">{o.url}</span>
+                            <Chip color="accent" size="sm" variant="soft">
+                              {o.transport}
+                            </Chip>
+                            {o.quic_addr ? (
+                              <span className="text-[11px] text-muted">
+                                UDP {o.quic_addr}
+                              </span>
+                            ) : null}
+                            <span className="text-muted">权重 {o.weight}</span>
+                          </div>
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            onPress={() => removeOriginRow(o.id)}
+                          >
+                            <Trash2 className="size-3.5 text-danger" />
+                          </Button>
+                        </div>
+                      ))}
+                    </div>
+                  ) : null}
+                </div>
 
                 <div className="flex flex-wrap items-center gap-3">
                   <TextField
@@ -336,7 +573,7 @@ export function PoliciesPage() {
                     value={summary}
                     onChange={setSummary}
                   >
-                    <Input fullWidth placeholder="本次变更摘要（可选，例如：放宽阈值至 16KB）" />
+                    <Input fullWidth placeholder="本次变更摘要（可选，例如：开启 15ms SSE 微批与 FastCDC）" />
                   </TextField>
                   <Button
                     isDisabled={saveMut.isPending}
@@ -362,7 +599,7 @@ export function PoliciesPage() {
             </Card.Title>
           </Card.Header>
           <Card.Content>
-            <div className="max-h-[420px] overflow-y-auto pr-1">
+            <div className="max-h-[680px] overflow-y-auto pr-1">
               <Timeline density="compact">
                 {history.map((rec, idx) => (
                   <Timeline.Item

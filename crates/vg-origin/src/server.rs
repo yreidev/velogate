@@ -11,37 +11,43 @@ use http::header::{
 use http::{HeaderMap, HeaderValue, Method, Request, Response, StatusCode};
 use http_body_util::BodyExt;
 use hyper::body::Incoming;
-use hyper::server::conn::http1;
 use hyper::service::service_fn;
-use hyper_util::rt::TokioIo;
+use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
+use hyper_util::server::conn::auto as hyper_auto;
 use tokio::net::TcpListener;
 use tracing::{debug, error, info, warn};
-use vg_cache::{OriginBaseCache, OriginBlobCache};
-use vg_codec::{CodecError, ZstdPool, reassemble_body, strip_blobs};
+use vg_cache::{OriginBaseCache, OriginBlobCache, OriginChunkCache};
+use vg_codec::{
+    CdcDecodeOutcome, CodecError, ZstdPool, decode_cdc_packet, reassemble_body, strip_blobs,
+};
 use vg_proto::auth::now_unix_secs;
 use vg_proto::capabilities::CAPABILITIES_PATH;
 use vg_proto::headers::{
-    X_VG_ACK_BASE, X_VG_ACK_BLOBS, X_VG_AUTH, X_VG_BASE_SHA256, X_VG_BLOBS, X_VG_BODY_SHA256,
-    X_VG_MISSING_BLOBS, X_VG_NEW_BLOBS, X_VG_NODE_ID, X_VG_REQ_ID, X_VG_RESP_PREF, X_VG_RETRY,
-    X_VG_SKEL_SHA256,
+    X_VG_ACK_BASE, X_VG_ACK_BLOBS, X_VG_ACK_CHUNKS, X_VG_AUTH, X_VG_BASE_SHA256, X_VG_BLOBS,
+    X_VG_BODY_SHA256, X_VG_MISSING_BLOBS, X_VG_MISSING_CHUNKS, X_VG_NEW_BLOBS, X_VG_NODE_ID,
+    X_VG_REQ_ID, X_VG_RESP_DICT, X_VG_RESP_PREF, X_VG_RETRY, X_VG_SKEL_SHA256,
 };
 use vg_proto::{
-    BlobSpan, Capabilities, OriginConfig, RespEncoding, RespPref, RetryReason, VgEncoding,
-    compute_sha256, decode_blob_spans, decode_sha256_hex, encode_ack_blobs, encode_missing_blobs,
+    BlobSpan, Capabilities, HasBlobsHttpReq, HasBlobsHttpResp, ORIGIN_LINK_HAS_BLOBS_PATH,
+    OriginConfig, RespEncoding, RespPref, RetryReason, VgEncoding, compute_sha256,
+    decode_blob_spans, decode_sha256_hex, encode_ack_blobs, encode_missing_blobs,
     encode_sha256_hex, strip_vg_headers, tenant_scope_from_headers, verify_auth,
 };
-use vg_sse::{BoxedBody, StreamTransform, TransformBody, boxed_full, boxed_incoming};
+use vg_sse::{
+    BoxedBody, SseCoalesceConfig, SseCoalescerBody, StreamTransform, TransformBody, boxed_full,
+    boxed_incoming, resolve_resp_dict,
+};
 
 use crate::http_client::{UpstreamHttpClient, build_upstream_client};
+use crate::quic_link::QuicLinkListener;
 use crate::router::OriginRouter;
 use crate::tls::build_tls_acceptor;
-
-const OFFLOAD_THRESHOLD_BYTES: usize = 64 * 1024;
 
 pub struct OriginState {
     pub config: OriginConfig,
     pub base_cache: Arc<OriginBaseCache>,
     pub blob_cache: Arc<OriginBlobCache>,
+    pub chunk_cache: Arc<OriginChunkCache>,
     pub zstd_pool: Arc<ZstdPool>,
     pub router: OriginRouter,
     pub client: UpstreamHttpClient,
@@ -54,15 +60,17 @@ impl OriginState {
         let max_decompressed_bytes = config.origin.max_decompressed_mb.max(1) * 1024 * 1024;
         let base_cache = OriginBaseCache::new(config.origin.base_cache_mb.max(1) * 1024 * 1024);
         let blob_cache = OriginBlobCache::new(config.origin.blob_cache_mb.max(1) * 1024 * 1024);
+        let chunk_cache = OriginChunkCache::new(config.origin.chunk_cache_mb.max(1) * 1024 * 1024);
         let zstd_pool = ZstdPool::new(1, config.origin.decompress_concurrency.max(1), 24, 5000);
         let router = OriginRouter::from_config(&config)?;
         let client = build_upstream_client();
-        let capabilities = Capabilities::default_m1_origin(max_decompressed_bytes);
+        let capabilities = Capabilities::default_origin(max_decompressed_bytes);
 
         Ok(Arc::new(Self {
             config,
             base_cache,
             blob_cache,
+            chunk_cache,
             zstd_pool,
             router,
             client,
@@ -74,8 +82,10 @@ impl OriginState {
 
 pub struct OriginServer {
     pub local_addr: SocketAddr,
+    pub quic_local_addr: Option<SocketAddr>,
     pub state: Arc<OriginState>,
     listener: TcpListener,
+    quic_listener: Option<QuicLinkListener>,
 }
 
 impl OriginServer {
@@ -90,14 +100,33 @@ impl OriginServer {
                 )
             })?;
         let local_addr = listener.local_addr()?;
+
+        let quic_listener = match state.config.origin.quic_listen_addr.as_deref() {
+            Some(qaddr) if !qaddr.trim().is_empty() => {
+                Some(QuicLinkListener::bind(qaddr.trim(), Arc::clone(&state))?)
+            }
+            _ => None,
+        };
+        let quic_local_addr = quic_listener.as_ref().map(|q| q.local_addr);
+
         Ok(Self {
             local_addr,
+            quic_local_addr,
             state,
             listener,
+            quic_listener,
         })
     }
 
     pub async fn serve(self) -> anyhow::Result<()> {
+        let (_tx, rx) = tokio::sync::oneshot::channel::<()>();
+        self.serve_until(rx).await
+    }
+
+    pub async fn serve_until(
+        self,
+        mut shutdown: tokio::sync::oneshot::Receiver<()>,
+    ) -> anyhow::Result<()> {
         let tls_acceptor = match (
             &self.state.config.origin.tls_cert_path,
             &self.state.config.origin.tls_key_path,
@@ -106,30 +135,56 @@ impl OriginServer {
             _ => None,
         };
 
+        let quic_handle = self.quic_listener.map(|quic| {
+            tokio::spawn(async move {
+                quic.serve().await;
+            })
+        });
+
         info!(
             addr = %self.local_addr,
+            quic_addr = ?self.quic_local_addr,
             tls = tls_acceptor.is_some(),
             default_upstream = %self.state.config.origin.default_upstream,
-            "VeloGate Origin listening"
+            "VeloGate Origin listening (HTTP/1.1 + H2)"
         );
 
+        let mut conn_tasks = tokio::task::JoinSet::new();
+
         loop {
-            let (stream, peer) = self.listener.accept().await?;
+            let accept_res = tokio::select! {
+                _ = &mut shutdown => {
+                    conn_tasks.abort_all();
+                    if let Some(qh) = quic_handle {
+                        qh.abort();
+                    }
+                    return Ok(());
+                }
+                res = self.listener.accept() => res,
+            };
+            let (stream, peer) = accept_res?;
             let _ = stream.set_nodelay(true);
             let state = Arc::clone(&self.state);
             let tls = tls_acceptor.clone();
 
-            tokio::spawn(async move {
+            while conn_tasks.try_join_next().is_some() {}
+            conn_tasks.spawn(async move {
                 let svc = service_fn(move |req: Request<Incoming>| {
                     let st = Arc::clone(&state);
                     async move { Ok::<_, std::convert::Infallible>(handle_request(st, req).await) }
                 });
 
+                let mut builder = hyper_auto::Builder::new(TokioExecutor::new());
+                builder.http1().keep_alive(true);
+                builder
+                    .http2()
+                    .timer(TokioTimer::new())
+                    .keep_alive_interval(Some(Duration::from_secs(15)));
+
                 let res = if let Some(acceptor) = tls {
                     match acceptor.accept(stream).await {
                         Ok(tls_stream) => {
-                            http1::Builder::new()
-                                .keep_alive(true)
+                            builder
                                 .serve_connection(TokioIo::new(tls_stream), svc)
                                 .await
                         }
@@ -139,10 +194,7 @@ impl OriginServer {
                         }
                     }
                 } else {
-                    http1::Builder::new()
-                        .keep_alive(true)
-                        .serve_connection(TokioIo::new(stream), svc)
-                        .await
+                    builder.serve_connection(TokioIo::new(stream), svc).await
                 };
 
                 if let Err(e) = res {
@@ -208,6 +260,13 @@ async fn handle_request(state: Arc<OriginState>, req: Request<Incoming>) -> Resp
         return json_response(StatusCode::OK, &body);
     }
 
+    if req.method() == Method::POST && req.uri().path() == ORIGIN_LINK_HAS_BLOBS_PATH {
+        if let Err(resp) = verify_request_auth(&state, req.headers()) {
+            return resp;
+        }
+        return handle_has_blobs_http(state, req.into_body()).await;
+    }
+
     if let Err(resp) = verify_request_auth(&state, req.headers()) {
         return resp;
     }
@@ -240,19 +299,21 @@ async fn handle_request(state: Arc<OriginState>, req: Request<Incoming>) -> Resp
     let tenant_scope = tenant_scope_from_headers(&parts.headers);
     let mut acked_base: Option<[u8; 32]> = None;
     let mut acked_blobs: Vec<[u8; 32]> = Vec::new();
+    let mut acked_chunks: Vec<[u8; 32]> = Vec::new();
 
     let upstream_body: BoxedBody = match vg_encoding {
         None => {
-            // Passthrough path (small requests, GETs, or client already-compressed payloads).
             strip_vg_headers(&mut parts.headers);
             boxed_incoming(incoming_body)
         }
         Some(enc) => {
-            match decode_and_verify(&state, tenant_scope, enc, &parts.headers, incoming_body).await
+            match decode_and_verify_http(&state, tenant_scope, enc, &parts.headers, incoming_body)
+                .await
             {
                 Ok(decoded) => {
                     acked_base = decoded.acked_base;
                     acked_blobs = decoded.acked_blobs;
+                    acked_chunks = decoded.acked_chunks;
                     strip_vg_headers(&mut parts.headers);
                     parts.headers.remove(CONTENT_ENCODING);
                     parts.headers.remove(TRANSFER_ENCODING);
@@ -280,6 +341,8 @@ async fn handle_request(state: Arc<OriginState>, req: Request<Incoming>) -> Resp
     };
 
     parts.uri = target_uri;
+    // Local loopback upstream AI gateway speaks HTTP/1.1 even when Edge->Origin uses HTTP/2.
+    parts.version = http::Version::HTTP_11;
     strip_hop_by_hop(&mut parts.headers);
     if let Some(rewrite_host) = resolved.rewrite_host {
         if let Ok(hv) = HeaderValue::from_str(&rewrite_host) {
@@ -309,16 +372,75 @@ async fn handle_request(state: Arc<OriginState>, req: Request<Incoming>) -> Resp
             Err(_) => return simple_response(StatusCode::GATEWAY_TIMEOUT, "upstream timeout"),
         };
 
-    build_return_response(upstream_resp, &resp_pref, acked_base, &acked_blobs)
+    build_return_response(
+        upstream_resp,
+        &resp_pref,
+        acked_base,
+        &acked_blobs,
+        &acked_chunks,
+    )
 }
 
-struct DecodedRequest {
-    full_body: Bytes,
-    acked_base: Option<[u8; 32]>,
-    acked_blobs: Vec<[u8; 32]>,
+async fn handle_has_blobs_http(state: Arc<OriginState>, body: Incoming) -> Response<BoxedBody> {
+    let raw = match collect_bounded(body, 256 * 1024).await {
+        Ok(b) => b,
+        Err(resp) => return resp,
+    };
+    let Ok(req) = serde_json::from_slice::<HasBlobsHttpReq>(&raw) else {
+        return simple_response(StatusCode::BAD_REQUEST, "invalid has-blobs request");
+    };
+    let Ok(scope_bytes) = hex::decode(req.tenant_scope_hex.trim()) else {
+        return simple_response(StatusCode::BAD_REQUEST, "invalid tenant_scope_hex");
+    };
+    if scope_bytes.len() != 8 {
+        return simple_response(StatusCode::BAD_REQUEST, "tenant_scope must be 8 bytes");
+    }
+    let mut tenant_scope = [0u8; 8];
+    tenant_scope.copy_from_slice(&scope_bytes);
+
+    let present: Vec<bool> = req
+        .hashes_hex
+        .iter()
+        .map(|h| {
+            decode_sha256_hex(h)
+                .map(|sha| state.blob_cache.get(tenant_scope, sha).is_some())
+                .unwrap_or(false)
+        })
+        .collect();
+    let json = serde_json::to_string(&HasBlobsHttpResp { present }).unwrap_or_else(|_| "{}".into());
+    json_response(StatusCode::OK, &json)
 }
 
-async fn decode_and_verify(
+pub(crate) struct DecodeInput {
+    pub enc: VgEncoding,
+    pub tenant_scope: [u8; 8],
+    pub expected_body_sha: [u8; 32],
+    pub expected_skel_sha: Option<[u8; 32]>,
+    pub base_sha: Option<[u8; 32]>,
+    pub stripped_spans: Vec<BlobSpan>,
+    pub new_blob_hints: Vec<BlobSpan>,
+    pub wire_bytes: Bytes,
+}
+
+pub(crate) struct DecodedRequest {
+    pub full_body: Bytes,
+    pub acked_base: Option<[u8; 32]>,
+    pub acked_blobs: Vec<[u8; 32]>,
+    pub acked_chunks: Vec<[u8; 32]>,
+}
+
+pub(crate) enum DecodeRejection {
+    Conflict {
+        reason: RetryReason,
+        missing_indices: Vec<usize>,
+    },
+    Http {
+        status: StatusCode,
+        message: String,
+    },
+}
+
+async fn decode_and_verify_http(
     state: &Arc<OriginState>,
     tenant_scope: [u8; 8],
     enc: VgEncoding,
@@ -347,17 +469,15 @@ async fn decode_and_verify(
         None
     };
 
-    let base_bytes = if enc.has_delta() {
+    let base_sha = if enc.has_delta() {
         let base_hex = headers
             .get(X_VG_BASE_SHA256)
             .and_then(|v| v.to_str().ok())
             .ok_or_else(|| simple_response(StatusCode::BAD_REQUEST, "missing X-VG-Base-SHA256"))?;
-        let base_sha = decode_sha256_hex(base_hex)
-            .map_err(|e| simple_response(StatusCode::BAD_REQUEST, &e.to_string()))?;
-        match state.base_cache.get(tenant_scope, base_sha) {
-            Some(b) => Some(b),
-            None => return Err(conflict_response(RetryReason::MissingBase, None)),
-        }
+        Some(
+            decode_sha256_hex(base_hex)
+                .map_err(|e| simple_response(StatusCode::BAD_REQUEST, &e.to_string()))?,
+        )
     } else {
         None
     };
@@ -373,6 +493,78 @@ async fn decode_and_verify(
         Vec::new()
     };
 
+    let new_blob_hints: Vec<BlobSpan> = headers
+        .get(X_VG_NEW_BLOBS)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| decode_blob_spans(s).ok())
+        .unwrap_or_default();
+
+    let wire_bytes = collect_bounded(body, state.max_decompressed_bytes + 2 * 1024 * 1024).await?;
+
+    let input = DecodeInput {
+        enc,
+        tenant_scope,
+        expected_body_sha,
+        expected_skel_sha,
+        base_sha,
+        stripped_spans,
+        new_blob_hints,
+        wire_bytes,
+    };
+
+    decode_vg_payload(state, input)
+        .await
+        .map_err(|rej| match rej {
+            DecodeRejection::Conflict {
+                reason,
+                missing_indices,
+            } => {
+                let opt = if missing_indices.is_empty() {
+                    None
+                } else {
+                    Some(missing_indices.as_slice())
+                };
+                conflict_response(reason, opt)
+            }
+            DecodeRejection::Http { status, message } => simple_response(status, &message),
+        })
+}
+
+pub(crate) async fn decode_vg_payload(
+    state: &Arc<OriginState>,
+    input: DecodeInput,
+) -> Result<DecodedRequest, DecodeRejection> {
+    let DecodeInput {
+        enc,
+        tenant_scope,
+        expected_body_sha,
+        expected_skel_sha,
+        base_sha,
+        stripped_spans,
+        new_blob_hints,
+        wire_bytes,
+    } = input;
+
+    let base_bytes = if enc.has_delta() {
+        let Some(sha) = base_sha else {
+            return Err(DecodeRejection::Http {
+                status: StatusCode::BAD_REQUEST,
+                message: "missing base_sha256".into(),
+            });
+        };
+        match state.base_cache.get(tenant_scope, sha) {
+            Some(b) => Some(b),
+            None => {
+                return Err(DecodeRejection::Conflict {
+                    reason: RetryReason::MissingBase,
+                    missing_indices: Vec::new(),
+                });
+            }
+        }
+    } else {
+        None
+    };
+
     let mut fetched_blobs: Vec<(BlobSpan, Bytes)> = Vec::with_capacity(stripped_spans.len());
     let mut missing_indices: Vec<usize> = Vec::new();
     for (idx, span) in stripped_spans.iter().enumerate() {
@@ -383,59 +575,102 @@ async fn decode_and_verify(
         }
     }
     if !missing_indices.is_empty() {
-        return Err(conflict_response(
-            RetryReason::MissingBlob,
-            Some(&missing_indices),
-        ));
+        return Err(DecodeRejection::Conflict {
+            reason: RetryReason::MissingBlob,
+            missing_indices,
+        });
     }
 
-    let new_blob_hints: Vec<BlobSpan> = headers
-        .get(X_VG_NEW_BLOBS)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| decode_blob_spans(s).ok())
-        .unwrap_or_default();
-
-    // Collect wire body with strict upper bound.
-    let wire_bytes = collect_bounded(body, state.max_decompressed_bytes + 1024 * 1024).await?;
-
     let pool = Arc::clone(&state.zstd_pool);
+    let chunk_cache = Arc::clone(&state.chunk_cache);
     let max_out = state.max_decompressed_bytes;
-    let decode_task = move || -> Result<(Bytes, Bytes), Response<BoxedBody>> {
-        let wire_plain = if enc.has_zstd() {
-            pool.decompress_sync(&wire_bytes, base_bytes.as_deref(), max_out)
+
+    type DecodeTaskOutput = (Bytes, Bytes, Vec<([u8; 32], Bytes)>);
+    let decode_task = move || -> Result<DecodeTaskOutput, DecodeRejection> {
+        let zstd_decoded = if enc.has_zstd() {
+            // For CDC packets, the postcard manifest + inline data can slightly exceed raw body
+            // only by small header overhead (~0.5%). Allow +2 MiB headroom on the packet buffer.
+            let zstd_limit = if enc.has_cdc() {
+                max_out.saturating_add(2 * 1024 * 1024)
+            } else {
+                max_out
+            };
+            pool.decompress_sync(&wire_bytes, base_bytes.as_deref(), zstd_limit)
                 .map_err(|e| match e {
                     CodecError::DecompressionBomb(_) | CodecError::PayloadTooLarge { .. } => {
-                        simple_response(StatusCode::PAYLOAD_TOO_LARGE, &msg_of(e))
+                        DecodeRejection::Http {
+                            status: StatusCode::PAYLOAD_TOO_LARGE,
+                            message: msg_of(e),
+                        }
                     }
                     other => {
                         warn!(error = %other, "Origin zstd decode failed, requesting retry");
-                        conflict_response(RetryReason::HashMismatch, None)
+                        DecodeRejection::Conflict {
+                            reason: RetryReason::HashMismatch,
+                            missing_indices: Vec::new(),
+                        }
                     }
                 })?
         } else {
             if wire_bytes.len() > max_out {
-                return Err(simple_response(
-                    StatusCode::PAYLOAD_TOO_LARGE,
-                    "skeleton exceeds max_decompressed_bytes",
-                ));
+                return Err(DecodeRejection::Http {
+                    status: StatusCode::PAYLOAD_TOO_LARGE,
+                    message: "skeleton exceeds max_decompressed_bytes".into(),
+                });
             }
             wire_bytes
+        };
+
+        let (wire_plain, new_chunks) = if enc.has_cdc() {
+            match decode_cdc_packet(&zstd_decoded, max_out, |sha| {
+                chunk_cache.get(tenant_scope, *sha)
+            }) {
+                Ok(CdcDecodeOutcome::Reassembled { body, new_chunks }) => (body, new_chunks),
+                Ok(CdcDecodeOutcome::MissingChunks(missing)) => {
+                    return Err(DecodeRejection::Conflict {
+                        reason: RetryReason::MissingChunk,
+                        missing_indices: missing,
+                    });
+                }
+                Err(CodecError::PayloadTooLarge { .. }) => {
+                    return Err(DecodeRejection::Http {
+                        status: StatusCode::PAYLOAD_TOO_LARGE,
+                        message: "cdc body exceeds max_decompressed_bytes".into(),
+                    });
+                }
+                Err(other) => {
+                    warn!(error = %other, "Origin CDC decode failed");
+                    return Err(DecodeRejection::Conflict {
+                        reason: RetryReason::HashMismatch,
+                        missing_indices: Vec::new(),
+                    });
+                }
+            }
+        } else {
+            (zstd_decoded, Vec::new())
         };
 
         if let Some(skel_sha) = expected_skel_sha
             && compute_sha256(&wire_plain) != skel_sha
         {
-            return Err(conflict_response(RetryReason::HashMismatch, None));
+            return Err(DecodeRejection::Conflict {
+                reason: RetryReason::HashMismatch,
+                missing_indices: Vec::new(),
+            });
         }
 
         let full_body = if enc.has_skeleton() {
             reassemble_body(&wire_plain, &fetched_blobs, max_out).map_err(|e| match e {
-                CodecError::PayloadTooLarge { .. } => {
-                    simple_response(StatusCode::PAYLOAD_TOO_LARGE, &e.to_string())
-                }
+                CodecError::PayloadTooLarge { .. } => DecodeRejection::Http {
+                    status: StatusCode::PAYLOAD_TOO_LARGE,
+                    message: e.to_string(),
+                },
                 other => {
                     warn!(error = %other, "Origin blob reassembly failed");
-                    conflict_response(RetryReason::HashMismatch, None)
+                    DecodeRejection::Conflict {
+                        reason: RetryReason::HashMismatch,
+                        missing_indices: Vec::new(),
+                    }
                 }
             })?
         } else {
@@ -445,24 +680,40 @@ async fn decode_and_verify(
         // Mandatory L3 end-to-end byte-exact SHA-256 verification.
         if compute_sha256(&full_body) != expected_body_sha {
             warn!("Origin full-body SHA-256 mismatch — blocking upstream forward");
-            return Err(conflict_response(RetryReason::HashMismatch, None));
+            return Err(DecodeRejection::Conflict {
+                reason: RetryReason::HashMismatch,
+                missing_indices: Vec::new(),
+            });
         }
 
-        Ok((wire_plain, full_body))
+        Ok((wire_plain, full_body, new_chunks))
     };
 
-    let (wire_plain, full_body) = if enc.has_zstd() {
+    let (wire_plain, full_body, new_chunks) = if enc.has_zstd() {
         let _permit = state
             .zstd_pool
             .acquire_decompress_slot()
             .await
-            .map_err(|e| simple_response(StatusCode::SERVICE_UNAVAILABLE, &e.to_string()))?;
+            .map_err(|e| DecodeRejection::Http {
+                status: StatusCode::SERVICE_UNAVAILABLE,
+                message: e.to_string(),
+            })?;
         tokio::task::spawn_blocking(decode_task)
             .await
-            .map_err(|e| simple_response(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()))??
+            .map_err(|e| DecodeRejection::Http {
+                status: StatusCode::INTERNAL_SERVER_ERROR,
+                message: e.to_string(),
+            })??
     } else {
         decode_task()?
     };
+
+    // Persist newly received FastCDC chunks into OriginChunkCache.
+    let mut acked_chunks = Vec::with_capacity(new_chunks.len());
+    for (sha, bytes) in new_chunks {
+        state.chunk_cache.insert(tenant_scope, sha, bytes);
+        acked_chunks.push(sha);
+    }
 
     // Verify and cache inline new blobs (`X-VG-New-Blobs`), then align canonical skeleton in BaseCache.
     let mut acked_blobs = Vec::new();
@@ -507,6 +758,7 @@ async fn decode_and_verify(
         full_body,
         acked_base: Some(canonical_sha),
         acked_blobs,
+        acked_chunks,
     })
 }
 
@@ -533,16 +785,19 @@ async fn collect_bounded(mut body: Incoming, limit: usize) -> Result<Bytes, Resp
     Ok(Bytes::from(buf))
 }
 
-fn build_return_response(
+pub(crate) fn build_return_response(
     upstream_resp: Response<Incoming>,
     resp_pref: &RespPref,
     acked_base: Option<[u8; 32]>,
     acked_blobs: &[[u8; 32]],
+    acked_chunks: &[[u8; 32]],
 ) -> Response<BoxedBody> {
     let (mut parts, incoming) = upstream_resp.into_parts();
-    // Always speak HTTP/1.1 on the Edge<->Origin link so an upstream HTTP/1.0 response
-    // cannot force EOF-close teardown of persistent cross-ocean Keep-Alive sockets.
-    parts.version = http::Version::HTTP_11;
+    // Upgrade any upstream HTTP/1.0 response to HTTP/1.1 so it cannot force EOF-close teardown
+    // of persistent cross-ocean Keep-Alive sockets, while preserving HTTP/2 when active.
+    if parts.version == http::Version::HTTP_10 {
+        parts.version = http::Version::HTTP_11;
+    }
     strip_hop_by_hop(&mut parts.headers);
     strip_vg_headers(&mut parts.headers);
 
@@ -556,6 +811,11 @@ fn build_return_response(
     {
         parts.headers.insert(X_VG_ACK_BLOBS, hv);
     }
+    if !acked_chunks.is_empty()
+        && let Ok(hv) = HeaderValue::from_str(&encode_ack_blobs(acked_chunks))
+    {
+        parts.headers.insert(X_VG_ACK_CHUNKS, hv);
+    }
 
     let already_encoded = parts
         .headers
@@ -567,15 +827,38 @@ fn build_return_response(
         && parts.status != StatusCode::NO_CONTENT
         && parts.status != StatusCode::NOT_MODIFIED;
 
-    let boxed = boxed_incoming(incoming);
+    let is_sse = parts
+        .headers
+        .get(CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|ct| ct.to_ascii_lowercase().contains("text/event-stream"));
+
+    let mut boxed = boxed_incoming(incoming);
+
+    // M3 SSE micro-batching coalescer + heartbeat throttling BEFORE streaming compression.
+    if is_sse
+        && !already_encoded
+        && status_allows_body
+        && let Some((delay_ms, max_bytes)) = resp_pref.batch
+        && delay_ms > 0
+    {
+        boxed = SseCoalescerBody::wrap(
+            boxed,
+            SseCoalesceConfig {
+                max_delay_ms: delay_ms,
+                max_bytes,
+                keepalive_min_interval_secs: 15,
+            },
+        );
+    }
+
     if already_encoded || !status_allows_body {
         return Response::from_parts(parts, boxed);
     }
 
     match resp_pref.encoding {
         RespEncoding::Raw => Response::from_parts(parts, boxed),
-        RespEncoding::Gzip(level) | RespEncoding::Br(level) => {
-            // M1 safe baseline: Gzip level 1 + Z_SYNC_FLUSH (Br whitelist lands in M3).
+        RespEncoding::Gzip(level) => {
             parts.headers.remove(CONTENT_LENGTH);
             parts
                 .headers
@@ -585,23 +868,50 @@ fn build_return_response(
                 TransformBody::wrap(boxed, StreamTransform::gzip_encode(level)),
             )
         }
-        RespEncoding::Zstd(level) => match StreamTransform::zstd_encode(level as i32) {
-            Ok(transform) => {
-                parts.headers.remove(CONTENT_LENGTH);
-                parts
-                    .headers
-                    .insert(CONTENT_ENCODING, HeaderValue::from_static("zstd"));
-                Response::from_parts(parts, TransformBody::wrap(boxed, transform))
+        RespEncoding::Br(level) => {
+            parts.headers.remove(CONTENT_LENGTH);
+            parts
+                .headers
+                .insert(CONTENT_ENCODING, HeaderValue::from_static("br"));
+            Response::from_parts(
+                parts,
+                TransformBody::wrap(boxed, StreamTransform::brotli_encode(level)),
+            )
+        }
+        RespEncoding::Zstd(level) => {
+            let resolved_dict = resp_pref
+                .dict
+                .as_deref()
+                .and_then(|id| resolve_resp_dict(id).map(|bytes| (id, bytes)));
+            let transform_res = match resolved_dict {
+                Some((_, dict_bytes)) => {
+                    StreamTransform::zstd_encode_with_dict(level as i32, Some(dict_bytes))
+                }
+                None => StreamTransform::zstd_encode(level as i32),
+            };
+            match transform_res {
+                Ok(transform) => {
+                    parts.headers.remove(CONTENT_LENGTH);
+                    parts
+                        .headers
+                        .insert(CONTENT_ENCODING, HeaderValue::from_static("zstd"));
+                    if let Some((dict_id, _)) = resolved_dict
+                        && let Ok(hv) = HeaderValue::from_str(dict_id)
+                    {
+                        parts.headers.insert(X_VG_RESP_DICT, hv);
+                    }
+                    Response::from_parts(parts, TransformBody::wrap(boxed, transform))
+                }
+                Err(e) => {
+                    warn!(error = %e, "Failed to init streaming zstd encoder, falling back to raw");
+                    Response::from_parts(parts, boxed)
+                }
             }
-            Err(e) => {
-                warn!(error = %e, "Failed to init streaming zstd encoder, falling back to raw");
-                Response::from_parts(parts, boxed)
-            }
-        },
+        }
     }
 }
 
-fn strip_hop_by_hop(headers: &mut HeaderMap) {
+pub(crate) fn strip_hop_by_hop(headers: &mut HeaderMap) {
     headers.remove(CONNECTION);
     headers.remove(TRANSFER_ENCODING);
     headers.remove("keep-alive");
@@ -612,12 +922,19 @@ fn strip_hop_by_hop(headers: &mut HeaderMap) {
     headers.remove("upgrade");
 }
 
-fn conflict_response(reason: RetryReason, missing_blobs: Option<&[usize]>) -> Response<BoxedBody> {
+fn conflict_response(
+    reason: RetryReason,
+    missing_indices: Option<&[usize]>,
+) -> Response<BoxedBody> {
     let mut builder = Response::builder()
         .status(StatusCode::CONFLICT)
         .header(X_VG_RETRY, reason.as_str());
-    if let Some(indices) = missing_blobs {
-        builder = builder.header(X_VG_MISSING_BLOBS, encode_missing_blobs(indices));
+    if let Some(indices) = missing_indices {
+        let hdr = match reason {
+            RetryReason::MissingChunk => X_VG_MISSING_CHUNKS,
+            _ => X_VG_MISSING_BLOBS,
+        };
+        builder = builder.header(hdr, encode_missing_blobs(indices));
     }
     builder
         .body(boxed_full(Bytes::from_static(b"velogate cache miss")))
@@ -639,6 +956,3 @@ fn json_response(status: StatusCode, json: &str) -> Response<BoxedBody> {
         .body(boxed_full(Bytes::from(json.to_string())))
         .unwrap()
 }
-
-#[allow(dead_code)]
-const _OFFLOAD_GUARD: usize = OFFLOAD_THRESHOLD_BYTES;

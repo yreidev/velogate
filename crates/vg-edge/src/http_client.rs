@@ -7,7 +7,7 @@ use std::time::Duration;
 use http::Uri;
 use hyper_util::client::legacy::Client;
 use hyper_util::client::legacy::connect::{Connected, Connection};
-use hyper_util::rt::{TokioExecutor, TokioIo};
+use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
 use parking_lot::Mutex;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpStream;
@@ -189,7 +189,17 @@ impl hyper::rt::Write for MaybeTlsStream {
 
 impl Connection for MaybeTlsStream {
     fn connected(&self) -> Connected {
-        Connected::new()
+        match self {
+            MaybeTlsStream::Tls { io, .. } => {
+                let (_, conn) = io.inner().get_ref();
+                if conn.alpn_protocol() == Some(b"h2") {
+                    Connected::new().negotiated_h2()
+                } else {
+                    Connected::new()
+                }
+            }
+            MaybeTlsStream::Plain { .. } => Connected::new(),
+        }
     }
 }
 
@@ -203,13 +213,14 @@ impl PlainOrTlsConnector {
     pub fn new(monitor: Option<Arc<SocketMonitor>>) -> Self {
         let mut roots = RootCertStore::empty();
         roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-        let cfg = ClientConfig::builder_with_provider(Arc::new(
+        let mut cfg = ClientConfig::builder_with_provider(Arc::new(
             tokio_rustls::rustls::crypto::aws_lc_rs::default_provider(),
         ))
         .with_safe_default_protocol_versions()
         .expect("valid default TLS versions")
         .with_root_certificates(roots)
         .with_no_client_auth();
+        cfg.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
         Self {
             tls: TlsConnector::from(Arc::new(cfg)),
             monitor,
@@ -288,5 +299,18 @@ pub fn build_monitored_origin_client(monitor: Option<Arc<SocketMonitor>>) -> Ori
         .pool_idle_timeout(Duration::from_secs(90))
         .pool_max_idle_per_host(128)
         .http1_title_case_headers(false)
+        .build(PlainOrTlsConnector::new(monitor))
+}
+
+/// Persistent HTTP/2 (`origin-link` H2) multiplexed client with HPACK header compression
+/// and periodic HTTP/2 PING keepalive frames.
+pub fn build_h2_origin_client(monitor: Option<Arc<SocketMonitor>>) -> OriginHttpClient {
+    Client::builder(TokioExecutor::new())
+        .timer(TokioTimer::new())
+        .pool_idle_timeout(Duration::from_secs(120))
+        .http2_only(true)
+        .http2_keep_alive_interval(Some(Duration::from_secs(15)))
+        .http2_keep_alive_timeout(Duration::from_secs(10))
+        .http2_keep_alive_while_idle(true)
         .build(PlainOrTlsConnector::new(monitor))
 }

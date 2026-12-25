@@ -1,4 +1,5 @@
 pub mod blobs;
+pub mod cdc;
 pub mod spill;
 pub mod zstd_pool;
 
@@ -7,6 +8,9 @@ use thiserror::Error;
 pub use blobs::{
     BlobScanConfig, DEFAULT_MIN_BLOB_BYTES, SkeletonPlan, partition_and_build_skeletons,
     reassemble_body, scan_blobs, strip_blobs,
+};
+pub use cdc::{
+    CdcConfig, CdcDecodeOutcome, CdcEncodedPlan, CdcOp, decode_cdc_packet, encode_cdc_packet,
 };
 pub use spill::{BodyStore, BodyWriter, InflightBudget};
 pub use zstd_pool::{CompressOutcome, ZstdPool, compute_window_log};

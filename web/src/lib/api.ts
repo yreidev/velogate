@@ -1,6 +1,16 @@
 export type BillingMode = 'out_only' | 'bidirectional';
 export type NodeStatus = 'online' | 'bypass' | 'draining' | 'offline';
 export type OverrideMode = 'auto' | 'off';
+export type OriginTransportMode = 'http1' | 'origin_link_h2' | 'origin_link_quic';
+
+export interface OriginEndpointConfig {
+  id: string;
+  url: string;
+  shared_secret?: string;
+  weight: number;
+  transport: OriginTransportMode;
+  quic_addr?: string | null;
+}
 
 export interface RuntimeNodeStats {
   rss_bytes: number;
@@ -156,6 +166,14 @@ export interface RuntimePolicySnapshot {
   key_overrides: KeyOverrideRule[];
   bypass_all: boolean;
   draining: boolean;
+  fastcdc_enabled: boolean;
+  br_ua_whitelist: string[];
+  zstd_ua_whitelist: string[];
+  sse_batch_max_delay_ms: number;
+  sse_batch_max_bytes: number;
+  sse_keepalive_min_interval_secs: number;
+  resp_dict_enabled: boolean;
+  origins: OriginEndpointConfig[];
 }
 
 export interface PolicyVersionRecord {

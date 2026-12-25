@@ -1,3 +1,5 @@
+mod doctor;
+
 use std::path::PathBuf;
 
 use anyhow::Result;
@@ -51,6 +53,12 @@ enum Commands {
         /// Initial admin password (only used on first boot)
         #[arg(long, env = "VG_PANEL_ADMIN_PASSWORD")]
         admin_password: Option<String>,
+    },
+    /// Run host kernel and network stack health diagnostics (BBR/fq/nofile/buffers)
+    Doctor {
+        /// Emit machine-readable JSON diagnostics
+        #[arg(long, default_value_t = false)]
+        json: bool,
     },
     /// Print battle-tested Nginx golden configuration snippet for Edge integration
     NginxSnippet {
@@ -119,6 +127,9 @@ async fn main() -> Result<()> {
             };
             info!(listen = %panel_cfg.listen_addr, data_dir = %dir.display(), "Starting VeloGate Panel");
             vg_panel::run_panel(dir, panel_cfg).await?;
+        }
+        Commands::Doctor { json } => {
+            doctor::run_doctor(json)?;
         }
         Commands::NginxSnippet {
             port,

@@ -47,6 +47,10 @@ impl CapabilityTracker {
         self.caps.load_full()
     }
 
+    pub fn set_caps(&self, negotiated: NegotiatedCaps) {
+        self.caps.store(Arc::new(negotiated));
+    }
+
     pub fn mark_incompatible(&self) {
         warn!(origin = %self.origin_base_url, "Marking Origin incompatible; switching to passthrough");
         self.caps

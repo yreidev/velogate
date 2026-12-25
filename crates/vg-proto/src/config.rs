@@ -20,6 +20,30 @@ pub enum EdgeRole {
     LocalAgent,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OriginTransportMode {
+    #[default]
+    Http1,
+    OriginLinkH2,
+    OriginLinkQuic,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OriginEndpointConfig {
+    pub id: String,
+    pub url: String,
+    #[serde(default)]
+    pub shared_secret: String,
+    #[serde(default = "default_origin_weight")]
+    pub weight: u32,
+    #[serde(default)]
+    pub transport: OriginTransportMode,
+    /// Optional QUIC UDP address (e.g. `127.0.0.1:9444`) when `transport = "origin_link_quic"`.
+    #[serde(default)]
+    pub quic_addr: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EdgeConfig {
     pub node: EdgeNodeConfig,
@@ -27,6 +51,9 @@ pub struct EdgeConfig {
     #[serde(default)]
     pub mode: EdgeModeConfig,
     pub origin: EdgeOriginLinkConfig,
+    /// M3 multi-origin consistent-hash pool; when empty, uses `[origin]` as the single pool entry.
+    #[serde(default)]
+    pub origins: Vec<OriginEndpointConfig>,
     #[serde(default)]
     pub hub: Option<EdgeHubConfig>,
     #[serde(default)]
@@ -87,6 +114,18 @@ pub struct EdgeOriginLinkConfig {
     /// Optional request timeout in seconds (0 = default 900s for long reasoning models).
     #[serde(default = "default_request_timeout_secs")]
     pub request_timeout_secs: u64,
+    /// M3 transport backend (`http1` | `origin_link_h2` | `origin_link_quic`).
+    #[serde(default)]
+    pub transport: OriginTransportMode,
+    /// Optional QUIC UDP address for `origin_link_quic` mode (e.g. `127.0.0.1:9444`).
+    #[serde(default)]
+    pub quic_addr: Option<String>,
+    /// Consecutive transport failures before temporarily ejecting an unhealthy Origin.
+    #[serde(default = "default_origin_fail_threshold")]
+    pub fail_threshold: u32,
+    /// Cooldown seconds before re-admitting an ejected Origin after health probe succeeds.
+    #[serde(default = "default_origin_cooldown_secs")]
+    pub cooldown_secs: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -113,6 +152,17 @@ pub struct EdgeLimitsConfig {
     pub decode_client_encoding: bool,
     #[serde(default = "default_session_headers")]
     pub session_headers: Vec<String>,
+    /// M3 FastCDC hybrid content-defined chunking engine.
+    #[serde(default = "default_true")]
+    pub fastcdc_enabled: bool,
+    #[serde(default = "default_chunk_index_entries")]
+    pub chunk_index_entries: u64,
+    #[serde(default = "default_fastcdc_min_chunk")]
+    pub fastcdc_min_chunk: usize,
+    #[serde(default = "default_fastcdc_avg_chunk")]
+    pub fastcdc_avg_chunk: usize,
+    #[serde(default = "default_fastcdc_max_chunk")]
+    pub fastcdc_max_chunk: usize,
 }
 
 impl Default for EdgeLimitsConfig {
@@ -129,6 +179,11 @@ impl Default for EdgeLimitsConfig {
             max_bases_per_session: default_max_bases_per_session(),
             decode_client_encoding: false,
             session_headers: default_session_headers(),
+            fastcdc_enabled: true,
+            chunk_index_entries: default_chunk_index_entries(),
+            fastcdc_min_chunk: default_fastcdc_min_chunk(),
+            fastcdc_avg_chunk: default_fastcdc_avg_chunk(),
+            fastcdc_max_chunk: default_fastcdc_max_chunk(),
         }
     }
 }
@@ -137,19 +192,46 @@ impl Default for EdgeLimitsConfig {
 pub struct ReturnPolicyConfig {
     #[serde(default = "default_gzip_ua_whitelist")]
     pub gzip_ua_whitelist: Vec<String>,
+    /// Independent verified streaming Brotli UA whitelist (M3; opt-in for safety).
+    #[serde(default)]
+    pub br_ua_whitelist: Vec<String>,
+    /// Independent verified streaming Zstd UA whitelist (M3; opt-in for safety).
+    #[serde(default)]
+    pub zstd_ua_whitelist: Vec<String>,
     /// Raw API key strings or `sha256:<hex>` hashes forced to plaintext `identity`.
     #[serde(default)]
     pub kill_switch_keys: Vec<String>,
     #[serde(default = "default_gzip_level")]
     pub gzip_level: u32,
+    #[serde(default = "default_br_level")]
+    pub br_level: u32,
+    /// M3 SSE micro-batching window in ms (`0` = disabled, recommended `15`~`20`).
+    #[serde(default)]
+    pub sse_batch_max_delay_ms: u32,
+    /// M3 SSE micro-batching flush threshold in bytes (default `1536`).
+    #[serde(default = "default_sse_batch_max_bytes")]
+    pub sse_batch_max_bytes: usize,
+    /// M3 SSE `: keep-alive` heartbeat throttling minimum interval in seconds (default `15`).
+    #[serde(default = "default_sse_keepalive_min_secs")]
+    pub sse_keepalive_min_interval_secs: u64,
+    /// M3 static Zstd dictionary ID for bidirectional Origin -> Edge leg (`sse-v1`).
+    #[serde(default = "default_resp_dict_id")]
+    pub resp_dict_id: Option<String>,
 }
 
 impl Default for ReturnPolicyConfig {
     fn default() -> Self {
         Self {
             gzip_ua_whitelist: default_gzip_ua_whitelist(),
+            br_ua_whitelist: Vec::new(),
+            zstd_ua_whitelist: Vec::new(),
             kill_switch_keys: Vec::new(),
             gzip_level: default_gzip_level(),
+            br_level: default_br_level(),
+            sse_batch_max_delay_ms: 0,
+            sse_batch_max_bytes: default_sse_batch_max_bytes(),
+            sse_keepalive_min_interval_secs: default_sse_keepalive_min_secs(),
+            resp_dict_id: default_resp_dict_id(),
         }
     }
 }
@@ -234,6 +316,12 @@ pub struct OriginServerConfig {
     pub base_cache_mb: usize,
     #[serde(default = "default_origin_blob_cache_mb")]
     pub blob_cache_mb: usize,
+    /// M3 Origin FastCDC chunk cache budget in MiB.
+    #[serde(default = "default_origin_chunk_cache_mb")]
+    pub chunk_cache_mb: usize,
+    /// M3 Optional QUIC UDP listen address for `origin-link` multiplexed tunnel (e.g. `0.0.0.0:9444`).
+    #[serde(default)]
+    pub quic_listen_addr: Option<String>,
     #[serde(default = "default_max_decompressed_mb")]
     pub max_decompressed_mb: usize,
     #[serde(default = "default_origin_decompress_concurrency")]
@@ -340,6 +428,45 @@ fn default_panel_listen_addr() -> String {
 }
 fn default_panel_admin_user() -> String {
     "admin".into()
+}
+fn default_true() -> bool {
+    true
+}
+fn default_origin_weight() -> u32 {
+    100
+}
+fn default_origin_fail_threshold() -> u32 {
+    2
+}
+fn default_origin_cooldown_secs() -> u64 {
+    15
+}
+fn default_chunk_index_entries() -> u64 {
+    500_000
+}
+fn default_fastcdc_min_chunk() -> usize {
+    4 * 1024
+}
+fn default_fastcdc_avg_chunk() -> usize {
+    8 * 1024
+}
+fn default_fastcdc_max_chunk() -> usize {
+    16 * 1024
+}
+fn default_origin_chunk_cache_mb() -> usize {
+    1024
+}
+fn default_br_level() -> u32 {
+    4
+}
+fn default_sse_batch_max_bytes() -> usize {
+    1536
+}
+fn default_sse_keepalive_min_secs() -> u64 {
+    15
+}
+fn default_resp_dict_id() -> Option<String> {
+    Some("sse-v1".into())
 }
 
 fn default_session_headers() -> Vec<String> {

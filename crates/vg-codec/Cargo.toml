@@ -7,8 +7,11 @@ license.workspace = true
 
 [dependencies]
 bytes.workspace = true
+fastcdc.workspace = true
 memchr.workspace = true
 parking_lot.workspace = true
+postcard.workspace = true
+serde.workspace = true
 sha2.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true

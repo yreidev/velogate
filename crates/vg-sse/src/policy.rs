@@ -3,7 +3,7 @@ use std::collections::HashSet;
 use globset::{Glob, GlobSet, GlobSetBuilder};
 use http::HeaderMap;
 use vg_proto::config::ReturnPolicyConfig;
-use vg_proto::{BillingMode, RespPref, compute_sha256, decode_sha256_hex};
+use vg_proto::{BillingMode, RespEncoding, RespPref, compute_sha256, decode_sha256_hex};
 
 use crate::SseError;
 
@@ -11,7 +11,7 @@ use crate::SseError;
 pub enum EdgeReturnAction {
     /// Stream response bytes directly to Nginx/Client without decompression.
     Passthrough,
-    /// Origin sends `zstd:1` (bidirectional line) and Edge stream-decompresses to plaintext.
+    /// Origin sends `zstd:1` (optionally with `sse-v1` dict) and Edge stream-decompresses to plaintext.
     StreamDecompressZstd,
 }
 
@@ -22,28 +22,42 @@ pub struct ReturnDecision {
     pub kill_switched: bool,
 }
 
-/// Evaluates API Key kill-switches, UA whitelist, `Accept-Encoding`, and `billing_mode`.
+/// Evaluates API Key kill-switches, independent `zstd`/`br`/`gzip` UA whitelists,
+/// `Accept-Encoding`, `billing_mode`, SSE micro-batching params, and static response dicts.
 pub struct ReturnPolicyEngine {
     gzip_ua_matcher: GlobSet,
+    br_ua_matcher: GlobSet,
+    zstd_ua_matcher: GlobSet,
     kill_switch_hashes: HashSet<[u8; 32]>,
     gzip_level: u32,
+    br_level: u32,
+    sse_batch_max_delay_ms: u32,
+    sse_batch_max_bytes: usize,
+    sse_keepalive_min_interval_secs: u64,
+    resp_dict_id: Option<String>,
+}
+
+fn compile_globset(patterns: &[String]) -> Result<GlobSet, SseError> {
+    let mut builder = GlobSetBuilder::new();
+    for pat in patterns {
+        let lower = pat.trim().to_ascii_lowercase();
+        if lower.is_empty() {
+            continue;
+        }
+        let glob = Glob::new(&lower)
+            .map_err(|e| SseError::Policy(format!("invalid UA glob '{pat}': {e}")))?;
+        builder.add(glob);
+    }
+    builder
+        .build()
+        .map_err(|e| SseError::Policy(format!("failed to compile UA globset: {e}")))
 }
 
 impl ReturnPolicyEngine {
     pub fn from_config(cfg: &ReturnPolicyConfig) -> Result<Self, SseError> {
-        let mut builder = GlobSetBuilder::new();
-        for pat in &cfg.gzip_ua_whitelist {
-            let lower = pat.trim().to_ascii_lowercase();
-            if lower.is_empty() {
-                continue;
-            }
-            let glob = Glob::new(&lower)
-                .map_err(|e| SseError::Policy(format!("invalid UA glob '{pat}': {e}")))?;
-            builder.add(glob);
-        }
-        let gzip_ua_matcher = builder
-            .build()
-            .map_err(|e| SseError::Policy(format!("failed to compile UA globset: {e}")))?;
+        let gzip_ua_matcher = compile_globset(&cfg.gzip_ua_whitelist)?;
+        let br_ua_matcher = compile_globset(&cfg.br_ua_whitelist)?;
+        let zstd_ua_matcher = compile_globset(&cfg.zstd_ua_whitelist)?;
 
         let mut kill_switch_hashes = HashSet::new();
         for entry in &cfg.kill_switch_keys {
@@ -67,9 +81,20 @@ impl ReturnPolicyEngine {
 
         Ok(Self {
             gzip_ua_matcher,
+            br_ua_matcher,
+            zstd_ua_matcher,
             kill_switch_hashes,
             gzip_level: cfg.gzip_level.clamp(1, 9),
+            br_level: cfg.br_level.clamp(1, 11),
+            sse_batch_max_delay_ms: cfg.sse_batch_max_delay_ms,
+            sse_batch_max_bytes: cfg.sse_batch_max_bytes.max(256),
+            sse_keepalive_min_interval_secs: cfg.sse_keepalive_min_interval_secs,
+            resp_dict_id: cfg.resp_dict_id.clone().filter(|s| !s.trim().is_empty()),
         })
+    }
+
+    pub fn sse_keepalive_min_interval_secs(&self) -> u64 {
+        self.sse_keepalive_min_interval_secs
     }
 
     pub fn is_key_kill_switched(&self, headers: &HeaderMap) -> bool {
@@ -106,52 +131,114 @@ impl ReturnPolicyEngine {
     }
 
     pub fn decide(&self, billing_mode: BillingMode, req_headers: &HeaderMap) -> ReturnDecision {
+        self.decide_with_caps(billing_mode, req_headers, &[], false)
+    }
+
+    pub fn decide_with_caps(
+        &self,
+        billing_mode: BillingMode,
+        req_headers: &HeaderMap,
+        origin_resp_dicts: &[String],
+        origin_sse_microbatch: bool,
+    ) -> ReturnDecision {
+        let batch_param = if origin_sse_microbatch && self.sse_batch_max_delay_ms > 0 {
+            Some((self.sse_batch_max_delay_ms, self.sse_batch_max_bytes))
+        } else {
+            None
+        };
+
+        let negotiated_dict = self.resp_dict_id.as_ref().and_then(|wanted| {
+            if origin_resp_dicts.iter().any(|d| d == wanted) {
+                Some(wanted.clone())
+            } else {
+                None
+            }
+        });
+
+        let make_plaintext_decision = |kill_switched: bool| match billing_mode {
+            BillingMode::OutOnly => ReturnDecision {
+                resp_pref: RespPref {
+                    encoding: RespEncoding::Raw,
+                    dict: None,
+                    batch: batch_param,
+                },
+                edge_action: EdgeReturnAction::Passthrough,
+                kill_switched,
+            },
+            BillingMode::Bidirectional => ReturnDecision {
+                resp_pref: RespPref {
+                    encoding: RespEncoding::Zstd(1),
+                    dict: negotiated_dict.clone(),
+                    batch: batch_param,
+                },
+                edge_action: EdgeReturnAction::StreamDecompressZstd,
+                kill_switched,
+            },
+        };
+
         if self.is_key_kill_switched(req_headers) {
-            return match billing_mode {
-                BillingMode::OutOnly => ReturnDecision {
-                    resp_pref: RespPref::raw(),
-                    edge_action: EdgeReturnAction::Passthrough,
-                    kill_switched: true,
+            return make_plaintext_decision(true);
+        }
+
+        let ua_lower = req_headers
+            .get(http::header::USER_AGENT)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_ascii_lowercase)
+            .unwrap_or_default();
+
+        // Priority 1: Independent verified streaming Zstd UA whitelist
+        if !ua_lower.is_empty()
+            && self.zstd_ua_matcher.is_match(&ua_lower)
+            && header_accepts_alg(req_headers, "zstd")
+        {
+            return ReturnDecision {
+                resp_pref: RespPref {
+                    encoding: RespEncoding::Zstd(1),
+                    dict: None,
+                    batch: batch_param,
                 },
-                BillingMode::Bidirectional => ReturnDecision {
-                    resp_pref: RespPref::zstd(1),
-                    edge_action: EdgeReturnAction::StreamDecompressZstd,
-                    kill_switched: true,
-                },
+                edge_action: EdgeReturnAction::Passthrough,
+                kill_switched: false,
             };
         }
 
-        let client_accepts_gzip = header_accepts_gzip(req_headers);
-        let ua_whitelisted = req_headers
-            .get(http::header::USER_AGENT)
-            .and_then(|v| v.to_str().ok())
-            .map(|ua| self.gzip_ua_matcher.is_match(ua.to_ascii_lowercase()))
-            .unwrap_or(false);
-
-        if client_accepts_gzip && ua_whitelisted {
-            ReturnDecision {
-                resp_pref: RespPref::gzip(self.gzip_level),
+        // Priority 2: Independent verified streaming Brotli UA whitelist
+        if !ua_lower.is_empty()
+            && self.br_ua_matcher.is_match(&ua_lower)
+            && header_accepts_alg(req_headers, "br")
+        {
+            return ReturnDecision {
+                resp_pref: RespPref {
+                    encoding: RespEncoding::Br(self.br_level),
+                    dict: None,
+                    batch: batch_param,
+                },
                 edge_action: EdgeReturnAction::Passthrough,
                 kill_switched: false,
-            }
-        } else {
-            match billing_mode {
-                BillingMode::OutOnly => ReturnDecision {
-                    resp_pref: RespPref::raw(),
-                    edge_action: EdgeReturnAction::Passthrough,
-                    kill_switched: false,
-                },
-                BillingMode::Bidirectional => ReturnDecision {
-                    resp_pref: RespPref::zstd(1),
-                    edge_action: EdgeReturnAction::StreamDecompressZstd,
-                    kill_switched: false,
-                },
-            }
+            };
         }
+
+        // Priority 3: Safe baseline Gzip level 1 + Z_SYNC_FLUSH UA whitelist
+        if !ua_lower.is_empty()
+            && self.gzip_ua_matcher.is_match(&ua_lower)
+            && header_accepts_alg(req_headers, "gzip")
+        {
+            return ReturnDecision {
+                resp_pref: RespPref {
+                    encoding: RespEncoding::Gzip(self.gzip_level),
+                    dict: None,
+                    batch: batch_param,
+                },
+                edge_action: EdgeReturnAction::Passthrough,
+                kill_switched: false,
+            };
+        }
+
+        make_plaintext_decision(false)
     }
 }
 
-fn header_accepts_gzip(headers: &HeaderMap) -> bool {
+fn header_accepts_alg(headers: &HeaderMap, target: &str) -> bool {
     for val in headers.get_all(http::header::ACCEPT_ENCODING) {
         let Ok(s) = val.to_str() else {
             continue;
@@ -161,7 +248,7 @@ fn header_accepts_gzip(headers: &HeaderMap) -> bool {
             let Some(alg) = parts.next() else {
                 continue;
             };
-            if alg.eq_ignore_ascii_case("gzip") {
+            if alg.eq_ignore_ascii_case(target) {
                 let disabled = parts.any(|p| {
                     p.strip_prefix("q=")
                         .and_then(|q| q.parse::<f32>().ok())
@@ -180,17 +267,20 @@ fn header_accepts_gzip(headers: &HeaderMap) -> bool {
 mod tests {
     use super::*;
     use http::HeaderValue;
-    use vg_proto::RespEncoding;
 
     #[test]
-    fn billing_matrix_and_kill_switch() {
+    fn billing_matrix_kill_switch_and_m3_whitelists() {
         let cfg = ReturnPolicyConfig {
             kill_switch_keys: vec!["sk-broken-relay".into()],
+            br_ua_whitelist: vec!["*verified-br-sdk*".into()],
+            sse_batch_max_delay_ms: 15,
+            sse_batch_max_bytes: 1536,
             ..Default::default()
         };
         let engine = ReturnPolicyEngine::from_config(&cfg).unwrap();
+        let dicts = vec!["sse-v1".to_string()];
 
-        // Whitelisted UA + Accept-Encoding: gzip -> Origin pre-compresses gzip:1, Edge passthrough
+        // Whitelisted Gzip UA + Accept-Encoding: gzip -> gzip:1 + batch
         let mut h = HeaderMap::new();
         h.insert(
             http::header::USER_AGENT,
@@ -205,23 +295,28 @@ mod tests {
             HeaderValue::from_static("Bearer sk-good"),
         );
 
-        let d_out = engine.decide(BillingMode::OutOnly, &h);
+        let d_out = engine.decide_with_caps(BillingMode::OutOnly, &h, &dicts, true);
         assert_eq!(d_out.resp_pref.encoding, RespEncoding::Gzip(1));
+        assert_eq!(d_out.resp_pref.batch, Some((15, 1536)));
         assert_eq!(d_out.edge_action, EdgeReturnAction::Passthrough);
 
-        // Kill-switched key overrides whitelisted UA -> plaintext to client
+        // Verified Brotli UA -> br:4
+        h.insert(
+            http::header::USER_AGENT,
+            HeaderValue::from_static("verified-br-sdk/3.0"),
+        );
+        let d_br = engine.decide_with_caps(BillingMode::OutOnly, &h, &dicts, true);
+        assert_eq!(d_br.resp_pref.encoding, RespEncoding::Br(4));
+
+        // Kill-switched key overrides even Brotli whitelist -> bidirectional uses zstd:1;dict=sse-v1
         h.insert(
             http::header::AUTHORIZATION,
             HeaderValue::from_static("Bearer sk-broken-relay"),
         );
-        let d_ks_out = engine.decide(BillingMode::OutOnly, &h);
-        assert!(d_ks_out.kill_switched);
-        assert_eq!(d_ks_out.resp_pref.encoding, RespEncoding::Raw);
-        assert_eq!(d_ks_out.edge_action, EdgeReturnAction::Passthrough);
-
-        let d_ks_bi = engine.decide(BillingMode::Bidirectional, &h);
+        let d_ks_bi = engine.decide_with_caps(BillingMode::Bidirectional, &h, &dicts, true);
         assert!(d_ks_bi.kill_switched);
         assert_eq!(d_ks_bi.resp_pref.encoding, RespEncoding::Zstd(1));
+        assert_eq!(d_ks_bi.resp_pref.dict.as_deref(), Some("sse-v1"));
         assert_eq!(d_ks_bi.edge_action, EdgeReturnAction::StreamDecompressZstd);
     }
 }

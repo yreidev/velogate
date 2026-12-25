@@ -1,12 +1,18 @@
+pub mod coalescer;
+pub mod dict;
 pub mod policy;
 pub mod stream;
 
 use thiserror::Error;
 
+pub use coalescer::{
+    SseCoalesceConfig, SseCoalescerBody, has_hard_flush_marker, is_pure_sse_keepalive,
+};
+pub use dict::resolve_resp_dict;
 pub use policy::{EdgeReturnAction, ReturnDecision, ReturnPolicyEngine};
 pub use stream::{
-    BoxedBody, StreamTransform, StreamingGzipEncoder, StreamingZstdDecoder, StreamingZstdEncoder,
-    TransformBody, boxed_full, boxed_incoming,
+    BoxedBody, StreamTransform, StreamingBrotliEncoder, StreamingGzipEncoder, StreamingZstdDecoder,
+    StreamingZstdEncoder, TransformBody, boxed_full, boxed_incoming,
 };
 
 #[derive(Debug, Error)]

@@ -50,11 +50,11 @@ VeloGate 采用务实的 **3 阶段里程碑** 推进，优先以最短路径跑
 **目标**：补齐冷启动、多分支、高并发 SSE 小包头与复用长隧道能力，压榨最后 2% 边缘成本并强化多源站高可用。
 
 **核心交付物**：
-- `crates/vg-sse`：SSE 微批合包器（首块零延迟直吐、可配时间/字节窗、关键事件硬 flush）+ `: keep-alive` 心跳降频 + 独立实测白名单 `br`/`zstd` 流式支持 + 双向回程内部静态 Zstd 字典（`X-VG-Resp-Dict`）。
-- `crates/vg-cache` & `vg-codec`：无会话头 `xxh3` 前缀指纹聚类 + 多基准选择；基于 `fastcdc` 的内容寻址分块 + 尾部 Delta 混合引擎（一并解决超 4 MB 窗口上限、小内存 `BaseCache` 上限、中间编辑裁剪与新会话首轮公共 `system`/`tools` 去重）。
-- 传输与高可用：`origin-link` 常驻复用长隧道（`h2` / `quinn` QUIC + Header 字典 + 二进制紧凑帧 + 异步 `AckBlobs`/`HasBlobs` 控制帧）、多源站按会话键一致性哈希与故障自动摘除。
-- `velogate doctor`：宿主机内核与网络栈体检（BBR/fq、文件句柄、TCP Timestamps、`rmem`/`wmem`）。
+- `crates/vg-sse`：SSE 微批合包器（`SseCoalescerBody`：首块零延迟直吐、可配时间/字节窗、关键事件 `[DONE]`/`message_stop`/`tool_use`/`error` 硬 flush）+ `: keep-alive` / `: ping` 心跳降频 + 独立实测白名单 `br`/`zstd` 流式支持 + 双向回程内置静态 Zstd 字典（`sse-v1` / `X-VG-Resp-Dict`）。
+- `crates/vg-cache` & `vg-codec`：无会话头 `xxh3` 前缀指纹聚类 + 多基准选择；基于 `fastcdc 5.0` 的内容寻址分块 + 尾部 Delta 混合引擎（`x-vg-cdc+zstd` / `x-vg-skel+cdc+zstd` + `EdgeChunkIndex` 零原文索引 + `OriginChunkCache` + `409 missing-chunk` 自愈），一并解决超 4 MB 窗口上限、小内存 `BaseCache` 上限、中间编辑裁剪与新会话首轮公共 `system`/`tools` 去重。
+- 传输与高可用：`origin-link` 常驻复用长隧道（HTTP/2 `origin_link_h2` + `quinn` QUIC `origin_link_quic` + 动态 Header 字典 + `postcard` 二进制紧凑帧 + 异步 `AckBlobs`/`HasBlobs` 控制帧）、多源站按会话键 HRW 一致性哈希与故障自动摘除恢复。
+- `velogate doctor`：宿主机内核与网络栈体检（BBR/fq、文件句柄、TCP Timestamps、`rmem`/`wmem` 与硬件档位推荐，支持 `--json`）。
 
 **验收标准**：
-- [ ] 新会话首轮公共提示词与多分支 Agent 场景下去程体积进一步显著下降；长 SSE 响应出站 TCP 段数与 L3 包头显著降低且体感无卡顿。
-- [ ] 多源站场景下模拟单源站宕机自动摘除，客户端零报错切换。
+- [x] 新会话首轮公共提示词与多分支 Agent 场景下去程体积显著下降（CNB `m3_bench` 实测 9 组全新会话首轮 180 KiB 公共提示词经 QUIC `origin-link` + FastCDC 从 `1.58 MiB -> 15.29 KiB`，达 **`106.0×` / 省流 `99.06%`**）；80-token 高频 SSE 流开启 `15 ms` 微批合包后出站帧数从 **`90 -> 17`（降 `5.3×`）**、压缩后净荷从 `1107 B -> 594 B`（降 `46.3%`）且首字 0ms 直吐无卡顿。
+- [x] 多源站场景下模拟单源站宕机（含强断已建 Keep-Alive 长连接）自动摘除，客户端零报错切换（`e2e_m3_multi_origin_consistent_hash_and_automatic_failover` 与 42/42 全量测试通过）。

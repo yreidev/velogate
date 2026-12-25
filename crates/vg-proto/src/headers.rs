@@ -21,6 +21,8 @@ pub const X_VG_RETRY: &str = "x-vg-retry";
 pub const X_VG_MISSING_BLOBS: &str = "x-vg-missing-blobs";
 pub const X_VG_ACK_BASE: &str = "x-vg-ack-base";
 pub const X_VG_ACK_BLOBS: &str = "x-vg-ack-blobs";
+pub const X_VG_ACK_CHUNKS: &str = "x-vg-ack-chunks";
+pub const X_VG_MISSING_CHUNKS: &str = "x-vg-missing-chunks";
 
 /// Fail-Closed custom Content-Encoding variants used between Edge and Origin.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -35,15 +37,21 @@ pub enum VgEncoding {
     XvgSkelDeltaZstd,
     /// Stripped skeleton without Zstd (negative-compression guard).
     XvgSkel,
+    /// M3 FastCDC content-defined chunk hybrid encoding + Zstd (unstripped body).
+    XvgCdcZstd,
+    /// M3 Stripped skeleton + FastCDC content-defined chunk hybrid encoding + Zstd.
+    XvgSkelCdcZstd,
 }
 
 impl VgEncoding {
-    pub const ALL: [VgEncoding; 5] = [
+    pub const ALL: [VgEncoding; 7] = [
         VgEncoding::XvgZstd,
         VgEncoding::XvgDeltaZstd,
         VgEncoding::XvgSkelZstd,
         VgEncoding::XvgSkelDeltaZstd,
         VgEncoding::XvgSkel,
+        VgEncoding::XvgCdcZstd,
+        VgEncoding::XvgSkelCdcZstd,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -53,6 +61,8 @@ impl VgEncoding {
             VgEncoding::XvgSkelZstd => "x-vg-skel+zstd",
             VgEncoding::XvgSkelDeltaZstd => "x-vg-skel+delta+zstd",
             VgEncoding::XvgSkel => "x-vg-skel",
+            VgEncoding::XvgCdcZstd => "x-vg-cdc+zstd",
+            VgEncoding::XvgSkelCdcZstd => "x-vg-skel+cdc+zstd",
         }
     }
 
@@ -80,6 +90,8 @@ impl VgEncoding {
             "x-vg-skel+zstd" => Ok(Some(VgEncoding::XvgSkelZstd)),
             "x-vg-skel+delta+zstd" => Ok(Some(VgEncoding::XvgSkelDeltaZstd)),
             "x-vg-skel" => Ok(Some(VgEncoding::XvgSkel)),
+            "x-vg-cdc+zstd" => Ok(Some(VgEncoding::XvgCdcZstd)),
+            "x-vg-skel+cdc+zstd" => Ok(Some(VgEncoding::XvgSkelCdcZstd)),
             _ => Err(ProtoError::UnsupportedVgEncoding(trimmed.to_string())),
         }
     }
@@ -87,7 +99,10 @@ impl VgEncoding {
     pub const fn has_skeleton(self) -> bool {
         matches!(
             self,
-            VgEncoding::XvgSkelZstd | VgEncoding::XvgSkelDeltaZstd | VgEncoding::XvgSkel
+            VgEncoding::XvgSkelZstd
+                | VgEncoding::XvgSkelDeltaZstd
+                | VgEncoding::XvgSkel
+                | VgEncoding::XvgSkelCdcZstd
         )
     }
 
@@ -96,6 +111,10 @@ impl VgEncoding {
             self,
             VgEncoding::XvgDeltaZstd | VgEncoding::XvgSkelDeltaZstd
         )
+    }
+
+    pub const fn has_cdc(self) -> bool {
+        matches!(self, VgEncoding::XvgCdcZstd | VgEncoding::XvgSkelCdcZstd)
     }
 
     pub const fn has_zstd(self) -> bool {
@@ -113,6 +132,7 @@ impl fmt::Display for VgEncoding {
 pub enum RetryReason {
     MissingBase,
     MissingBlob,
+    MissingChunk,
     HashMismatch,
 }
 
@@ -121,6 +141,7 @@ impl RetryReason {
         match self {
             RetryReason::MissingBase => "missing-base",
             RetryReason::MissingBlob => "missing-blob",
+            RetryReason::MissingChunk => "missing-chunk",
             RetryReason::HashMismatch => "hash-mismatch",
         }
     }
@@ -129,6 +150,7 @@ impl RetryReason {
         match raw.trim().to_ascii_lowercase().as_str() {
             "missing-base" => Ok(RetryReason::MissingBase),
             "missing-blob" => Ok(RetryReason::MissingBlob),
+            "missing-chunk" => Ok(RetryReason::MissingChunk),
             "hash-mismatch" => Ok(RetryReason::HashMismatch),
             other => Err(ProtoError::InvalidHeader {
                 name: X_VG_RETRY,

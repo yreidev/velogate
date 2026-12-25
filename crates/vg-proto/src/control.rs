@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::config::{BillingMode, EdgeLimitsConfig, ReturnPolicyConfig};
+use crate::config::{BillingMode, EdgeLimitsConfig, OriginEndpointConfig, ReturnPolicyConfig};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -59,6 +59,33 @@ pub struct RuntimePolicySnapshot {
     pub bypass_all: bool,
     #[serde(default)]
     pub draining: bool,
+    /// M3 hot-configurable FastCDC, SSE micro-batching, static response dict, br/zstd whitelists & origin pool.
+    #[serde(default = "default_true_pol")]
+    pub fastcdc_enabled: bool,
+    #[serde(default)]
+    pub br_ua_whitelist: Vec<String>,
+    #[serde(default)]
+    pub zstd_ua_whitelist: Vec<String>,
+    #[serde(default)]
+    pub sse_batch_max_delay_ms: u32,
+    #[serde(default = "default_sse_batch_bytes_pol")]
+    pub sse_batch_max_bytes: usize,
+    #[serde(default = "default_sse_keepalive_secs_pol")]
+    pub sse_keepalive_min_interval_secs: u64,
+    #[serde(default = "default_true_pol")]
+    pub resp_dict_enabled: bool,
+    #[serde(default)]
+    pub origins: Vec<OriginEndpointConfig>,
+}
+
+fn default_true_pol() -> bool {
+    true
+}
+fn default_sse_batch_bytes_pol() -> usize {
+    1536
+}
+fn default_sse_keepalive_secs_pol() -> u64 {
+    15
 }
 
 impl Default for RuntimePolicySnapshot {
@@ -67,7 +94,7 @@ impl Default for RuntimePolicySnapshot {
         let ret = ReturnPolicyConfig::default();
         Self {
             version: 1,
-            summary: "Default M2 baseline policy".into(),
+            summary: "Default M3 baseline policy".into(),
             min_compress_bytes: limits.min_compress_bytes,
             max_window_log: limits.max_window_log,
             compress_concurrency: limits.compress_concurrency,
@@ -77,6 +104,14 @@ impl Default for RuntimePolicySnapshot {
             key_overrides: Vec::new(),
             bypass_all: false,
             draining: false,
+            fastcdc_enabled: limits.fastcdc_enabled,
+            br_ua_whitelist: ret.br_ua_whitelist,
+            zstd_ua_whitelist: ret.zstd_ua_whitelist,
+            sse_batch_max_delay_ms: ret.sse_batch_max_delay_ms,
+            sse_batch_max_bytes: ret.sse_batch_max_bytes,
+            sse_keepalive_min_interval_secs: ret.sse_keepalive_min_interval_secs,
+            resp_dict_enabled: ret.resp_dict_id.is_some(),
+            origins: Vec::new(),
         }
     }
 }

@@ -9,7 +9,7 @@ use crate::headers::{X_VG_ACK_BLOBS, X_VG_MISSING_BLOBS, decode_sha256_hex, enco
 /// Using original body coordinates for both `X-VG-Blobs` (stripped blobs) and
 /// `X-VG-New-Blobs` (inline blobs) ensures a deterministic, off-by-one-free
 /// reconstruction and Turn-1 canonical skeleton alignment.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct BlobSpan {
     pub offset: usize,
     pub len: usize,

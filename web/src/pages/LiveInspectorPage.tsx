@@ -282,10 +282,21 @@ export function LiveInspectorPage() {
                             ) : null}
                           </div>
                           <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted">
-                            <span className="rounded bg-surface-secondary px-1.5 py-0.5 font-mono text-foreground/80">
+                            <span
+                              className={`rounded px-1.5 py-0.5 font-mono ${
+                                item.mode.includes('cdc')
+                                  ? 'bg-accent/15 text-accent'
+                                  : 'bg-surface-secondary text-foreground/80'
+                              }`}
+                            >
                               {item.mode}
                             </span>
                             <span>回程: {item.return_encoding}</span>
+                            {item.conn_card.scope === 'conn_shared' ? (
+                              <span className="rounded bg-warning/15 px-1.5 py-0.5 font-mono text-warning">
+                                origin-link
+                              </span>
+                            ) : null}
                             <span className="font-mono">{item.key_fp}</span>
                             <span>{formatTimeShort(item.ts_ms, true)}</span>
                           </div>

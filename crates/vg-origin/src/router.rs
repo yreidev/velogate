@@ -112,6 +112,8 @@ mod tests {
                 tls_key_path: None,
                 base_cache_mb: 16,
                 blob_cache_mb: 16,
+                chunk_cache_mb: 16,
+                quic_listen_addr: None,
                 max_decompressed_mb: 64,
                 decompress_concurrency: 2,
                 auth_max_skew_secs: 120,

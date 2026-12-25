@@ -3,6 +3,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
 
+use brotli::CompressorWriter;
 use bytes::Bytes;
 use flate2::Compression;
 use flate2::write::GzEncoder;
@@ -80,7 +81,40 @@ impl StreamingGzipEncoder {
     }
 }
 
-/// Streaming Zstd encoder with per-chunk flush (for bidirectional Origin -> Edge leg).
+/// Streaming Brotli encoder (M3 independent verified UA whitelist) with per-chunk flush.
+pub struct StreamingBrotliEncoder {
+    buf: SharedBuf,
+    encoder: Option<CompressorWriter<SharedBuf>>,
+}
+
+impl StreamingBrotliEncoder {
+    pub fn new(quality: u32) -> Self {
+        let buf = SharedBuf::default();
+        let encoder = CompressorWriter::new(buf.clone(), 4096, quality.clamp(1, 11), 20);
+        Self {
+            buf,
+            encoder: Some(encoder),
+        }
+    }
+
+    pub fn push_chunk(&mut self, data: &[u8]) -> Result<Bytes, SseError> {
+        if let Some(enc) = self.encoder.as_mut() {
+            enc.write_all(data)?;
+            enc.flush()?;
+        }
+        Ok(self.buf.take_bytes())
+    }
+
+    pub fn finish(&mut self) -> Result<Bytes, SseError> {
+        if let Some(mut enc) = self.encoder.take() {
+            enc.flush()?;
+            drop(enc);
+        }
+        Ok(self.buf.take_bytes())
+    }
+}
+
+/// Streaming Zstd encoder with per-chunk flush and optional static dictionary (`sse-v1`).
 pub struct StreamingZstdEncoder {
     buf: SharedBuf,
     encoder: Option<zstd::stream::write::Encoder<'static, SharedBuf>>,
@@ -88,8 +122,16 @@ pub struct StreamingZstdEncoder {
 
 impl StreamingZstdEncoder {
     pub fn new(level: i32) -> Result<Self, SseError> {
+        Self::new_with_dict(level, None)
+    }
+
+    pub fn new_with_dict(level: i32, dict: Option<&[u8]>) -> Result<Self, SseError> {
         let buf = SharedBuf::default();
-        let encoder = zstd::stream::write::Encoder::new(buf.clone(), level.clamp(1, 19))?;
+        let lvl = level.clamp(1, 19);
+        let encoder = match dict {
+            Some(d) => zstd::stream::write::Encoder::with_dictionary(buf.clone(), lvl, d)?,
+            None => zstd::stream::write::Encoder::new(buf.clone(), lvl)?,
+        };
         Ok(Self {
             buf,
             encoder: Some(encoder),
@@ -112,7 +154,8 @@ impl StreamingZstdEncoder {
     }
 }
 
-/// Streaming Zstd decoder that emits decoded plaintext immediately per incoming chunk.
+/// Streaming Zstd decoder that emits decoded plaintext immediately per incoming chunk
+/// and supports optional static response dictionary (`sse-v1`).
 pub struct StreamingZstdDecoder {
     buf: SharedBuf,
     decoder: Option<zstd::stream::write::Decoder<'static, SharedBuf>>,
@@ -120,8 +163,15 @@ pub struct StreamingZstdDecoder {
 
 impl StreamingZstdDecoder {
     pub fn new() -> Result<Self, SseError> {
+        Self::new_with_dict(None)
+    }
+
+    pub fn new_with_dict(dict: Option<&[u8]>) -> Result<Self, SseError> {
         let buf = SharedBuf::default();
-        let decoder = zstd::stream::write::Decoder::new(buf.clone())?;
+        let decoder = match dict {
+            Some(d) => zstd::stream::write::Decoder::with_dictionary(buf.clone(), d)?,
+            None => zstd::stream::write::Decoder::new(buf.clone())?,
+        };
         Ok(Self {
             buf,
             decoder: Some(decoder),
@@ -146,6 +196,7 @@ impl StreamingZstdDecoder {
 
 pub enum StreamTransform {
     GzipEncode(StreamingGzipEncoder),
+    BrotliEncode(Box<StreamingBrotliEncoder>),
     ZstdEncode(StreamingZstdEncoder),
     ZstdDecode(StreamingZstdDecoder),
 }
@@ -155,17 +206,32 @@ impl StreamTransform {
         Self::GzipEncode(StreamingGzipEncoder::new(level))
     }
 
+    pub fn brotli_encode(quality: u32) -> Self {
+        Self::BrotliEncode(Box::new(StreamingBrotliEncoder::new(quality)))
+    }
+
     pub fn zstd_encode(level: i32) -> Result<Self, SseError> {
         Ok(Self::ZstdEncode(StreamingZstdEncoder::new(level)?))
+    }
+
+    pub fn zstd_encode_with_dict(level: i32, dict: Option<&[u8]>) -> Result<Self, SseError> {
+        Ok(Self::ZstdEncode(StreamingZstdEncoder::new_with_dict(
+            level, dict,
+        )?))
     }
 
     pub fn zstd_decode() -> Result<Self, SseError> {
         Ok(Self::ZstdDecode(StreamingZstdDecoder::new()?))
     }
 
+    pub fn zstd_decode_with_dict(dict: Option<&[u8]>) -> Result<Self, SseError> {
+        Ok(Self::ZstdDecode(StreamingZstdDecoder::new_with_dict(dict)?))
+    }
+
     fn push_chunk(&mut self, data: &[u8]) -> Result<Bytes, SseError> {
         match self {
             StreamTransform::GzipEncode(e) => e.push_chunk(data),
+            StreamTransform::BrotliEncode(e) => e.push_chunk(data),
             StreamTransform::ZstdEncode(e) => e.push_chunk(data),
             StreamTransform::ZstdDecode(d) => d.push_chunk(data),
         }
@@ -174,6 +240,7 @@ impl StreamTransform {
     fn finish(&mut self) -> Result<Bytes, SseError> {
         match self {
             StreamTransform::GzipEncode(e) => e.finish(),
+            StreamTransform::BrotliEncode(e) => e.finish(),
             StreamTransform::ZstdEncode(e) => e.finish(),
             StreamTransform::ZstdDecode(d) => d.finish(),
         }

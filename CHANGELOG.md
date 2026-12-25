@@ -5,6 +5,11 @@
 ## [Unreleased]
 
 ### Added
+- 完成 **M3 极致省流、复用长隧道与多源站高可用** 全量实现并在 CNB 16 核环境与真实浏览器验证通过（工作空间 **42/42** 全绿，单二进制 `21 MiB`，HeroUI v3 Pro WebUI `489 KB` gzip）：
+  - **FastCDC 混合分块引擎 (`vg-codec/src/cdc.rs`, `vg-cache/src/edge_chunk.rs`)**：新增 Fail-Closed `x-vg-cdc+zstd` / `x-vg-skel+cdc+zstd` 编码、`EdgeChunkIndex` 零原文块哈希索引、`OriginChunkCache` 及 `409 missing-chunk` 精准自愈；当冷启动新会话、超 4 MiB 滑动窗口或中间编辑裁剪触发时自动切换 FastCDC 混合模式，CNB 实测 9 组全新会话首轮 180 KiB 公共提示词达 **`106.0×`（省流 `99.06%`）**
+  - **SSE 微批合包、心跳降频、流式 Brotli 与静态 Zstd 字典 (`vg-sse`)**：实现 `SseCoalescerBody`（首块 0ms 直吐、可配延迟/字节窗、关键事件硬 flush、`: keep-alive` 降频）、`StreamingBrotliEncoder`（独立实测 UA 白名单）与内置只读静态字典 `sse-v1`（`X-VG-Resp-Dict`）；实测 80-token 高频 SSE 爆发帧数从 `90 -> 17`（降 `5.3×`），净荷再降 `46.3%`
+  - **`origin-link` 复用长隧道与多源站高可用 (`vg-proto/src/tunnel.rs`, `vg-origin/src/quic_link.rs`, `vg-edge/src/{quic_client,origin_pool}.rs`)**：支持 HTTP/2（`origin_link_h2`）与 QUIC（`quinn` `origin_link_quic`，含动态 Header 字典、单次握手鉴权、异步 `AckBlobs` 推送与 `HasBlobs` 大附件预探）；新增基于 HRW 一致性哈希的多源站池与故障自动摘除/零报错切换
+  - **宿主机体检命令与 WebUI M3 升级 (`vg-cli/src/doctor.rs`, `web/`)**：新增 `velogate doctor`（支持 `--json` 与 `/etc/sysctl.d/99-velogate.conf` 调优建议）；WebUI 策略页新增 FastCDC、SSE 微批、静态字典 `sse-v1`、独立 `br`/`zstd` 白名单及多源站池热编辑，Live Inspector 高亮 `x-vg-cdc+zstd`、`origin-link` 与 `conn_shared`
 - 完成 **M2 零偷流控制面 + 账单级观测 + HeroUI v3 Pro 4 页 WebUI** 实现并在 CNB 16 核容器与真实浏览器验证通过：
   - **解耦控制面 (`crates/vg-panel`)**：支持 `velogate origin --with-panel` 内嵌与 `velogate panel` 独立运行；SQLite WAL 持久化（`admin_users` Argon2id、`bootstrap_tokens`、`nodes`、`config_versions`、`key_overrides`、`metric_rollups`、`anomaly_events`）、Bootstrap Token 注册换发持久节点凭据、版本化热策略推送与一键回滚、WSS 按需订阅代理（`LiveViewerGuard` RAII 自动开/停推）、`rust-embed` 内嵌静态前端
   - **Edge 控制代理与账单观测 (`crates/vg-edge`)**：Linux `/proc/net/dev` 外网网卡增量采集 + `/proc/self/statm` RSS + 回源 Socket `getsockopt(IPPROTO_TCP, TCP_INFO)` 精确单请求/共享连接流量卡（含精确 `socket_id` 复连接追踪与 HTTP/1.1 Keep-Alive 协议规范化）、5,000 条本地脱敏环形诊断缓冲 + 60s Zstd 预聚合上报、`ArcSwap<ActivePolicy>` 无锁秒级 API Key 熔断与离线策略持久化、以及 `409 missing-blob` 按缺失下标精准增量补传
