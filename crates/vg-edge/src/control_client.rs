@@ -327,7 +327,7 @@ mod tests {
     #[test]
     fn default_rustls_provider_supports_wss_client_builder() {
         ensure_default_rustls_provider();
-        let _builder = tokio_rustls::rustls::ClientConfig::builder();
+        assert!(tokio_rustls::rustls::crypto::CryptoProvider::get_default().is_some());
         assert_eq!(
             build_ws_url("https://panel.example.com", "node_1", "tok_1"),
             "wss://panel.example.com/control/ws?node_id=node_1&token=tok_1"
