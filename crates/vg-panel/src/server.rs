@@ -643,12 +643,22 @@ async fn live_ws_handler(
     if node_id.is_empty() {
         return (StatusCode::BAD_REQUEST, "missing node_id").into_response();
     }
-    ws.on_upgrade(move |socket| handle_browser_live_ws(state, node_id, socket))
+    let backfill = q
+        .get("backfill")
+        .and_then(|s| s.parse::<usize>().ok())
+        .unwrap_or(50)
+        .clamp(1, 2000);
+    ws.on_upgrade(move |socket| handle_browser_live_ws(state, node_id, backfill, socket))
 }
 
-async fn handle_browser_live_ws(state: Arc<PanelState>, node_id: String, socket: WebSocket) {
+async fn handle_browser_live_ws(
+    state: Arc<PanelState>,
+    node_id: String,
+    backfill: usize,
+    socket: WebSocket,
+) {
     let (mut ws_tx, mut ws_rx) = socket.split();
-    let (mut rx, _viewer_guard) = state.hub.subscribe_viewer(&node_id);
+    let (mut rx, _viewer_guard) = state.hub.subscribe_viewer(&node_id, backfill);
 
     let send_task = tokio::spawn(async move {
         while let Ok(sample) = rx.recv().await {

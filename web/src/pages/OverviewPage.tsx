@@ -47,6 +47,50 @@ export function OverviewPage() {
     nicTxKiB: Number((p.nic_tx_bytes / 1024).toFixed(2)),
   }));
 
+  // Sparkline series for the 4 KPI cards (last 24 points)
+  const sparkSlice = (data?.series ?? []).slice(-24);
+  const sparkRaw = sparkSlice.map((p) => p.raw_up_bytes + p.raw_down_bytes);
+  const sparkWire = sparkSlice.map((p) => p.wire_up_bytes + p.wire_down_bytes);
+  const sparkRatio = sparkSlice.map((p) =>
+    p.wire_up_bytes > 0 ? p.raw_up_bytes / p.wire_up_bytes : 1,
+  );
+  const sparkVgOut = sparkSlice.map(
+    (p) => p.origin_l3_out_est_bytes + (p.client_out_bytes ?? 0),
+  );
+
+  // Proportional savings breakdown segments (CCHP-style contribution bar)
+  const blobSaved = totals?.blob_saved_bytes ?? 0;
+  const upTotalSaved = Math.max(0, (totals?.raw_up_bytes ?? 0) - (totals?.wire_up_bytes ?? 0));
+  const deltaSaved = Math.max(0, upTotalSaved - blobSaved);
+  const downSaved = Math.max(0, (totals?.raw_down_bytes ?? 0) - (totals?.wire_down_bytes ?? 0));
+  const breakdownSegments = [
+    {
+      id: 'delta',
+      label: '去程 Delta / FastCDC 省流',
+      bytes: deltaSaved,
+      color: 'var(--chart-1)',
+    },
+    {
+      id: 'blob',
+      label: 'L1 附件抠图省流',
+      bytes: blobSaved,
+      color: 'var(--chart-4)',
+    },
+    {
+      id: 'down',
+      label: '回程字典压缩省流',
+      bytes: downSaved,
+      color: 'var(--chart-2)',
+    },
+    {
+      id: 'wire',
+      label: '实际线上传输',
+      bytes: totalWire,
+      color: 'var(--chart-3)',
+    },
+  ].filter((s) => s.bytes > 0);
+  const breakdownSum = breakdownSegments.reduce((acc, s) => acc + s.bytes, 0);
+
   const lbChartData = (data?.leaderboard ?? []).slice(0, 8).map((n) => ({
     name: n.name,
     rawMiB: Number((n.raw_up_bytes / (1024 * 1024)).toFixed(3)),
@@ -97,13 +141,16 @@ export function OverviewPage() {
               原始业务总流量
             </KPI.Title>
           </KPI.Header>
-          <KPI.Content>
-            <div className="text-2xl font-semibold tracking-tight text-foreground tabular-nums">
-              {formatBytes(totalRaw)}
+          <KPI.Content className="flex-col items-stretch gap-2">
+            <div className="flex items-center justify-between gap-2">
+              <div className="text-2xl font-semibold tracking-tight text-foreground tabular-nums">
+                {formatBytes(totalRaw)}
+              </div>
+              <Chip color="default" size="sm" variant="soft">
+                {(totals?.req_count ?? 0).toLocaleString()} 请求
+              </Chip>
             </div>
-            <Chip color="default" size="sm" variant="soft">
-              {(totals?.req_count ?? 0).toLocaleString()} 请求
-            </Chip>
+            <MiniSparkline color="var(--chart-1)" values={sparkRaw} />
           </KPI.Content>
           <KPI.Footer className="text-xs text-muted tabular-nums">
             去程 {formatBytes(totals?.raw_up_bytes ?? 0)} · 回程{' '}
@@ -118,13 +165,16 @@ export function OverviewPage() {
               实际回源线上传输
             </KPI.Title>
           </KPI.Header>
-          <KPI.Content>
-            <div className="text-2xl font-semibold tracking-tight text-foreground tabular-nums">
-              {formatBytes(totalWire)}
+          <KPI.Content className="flex-col items-stretch gap-2">
+            <div className="flex items-center justify-between gap-2">
+              <div className="text-2xl font-semibold tracking-tight text-foreground tabular-nums">
+                {formatBytes(totalWire)}
+              </div>
+              <TrendChip trend="up">
+                省 {formatSavedPct(totalRaw, totalWire)}
+              </TrendChip>
             </div>
-            <TrendChip trend="up">
-              省 {formatSavedPct(totalRaw, totalWire)}
-            </TrendChip>
+            <MiniSparkline color="var(--chart-2)" values={sparkWire} />
           </KPI.Content>
           <KPI.Footer className="text-xs text-muted tabular-nums">
             Delta 命中 {totals?.delta_hits ?? 0} · 抠图省{' '}
@@ -142,18 +192,21 @@ export function OverviewPage() {
               去程压缩比（综合 / 稳态）
             </KPI.Title>
           </KPI.Header>
-          <KPI.Content>
-            <div className="text-2xl font-semibold tracking-tight text-foreground tabular-nums">
-              {formatRatio(totals?.raw_up_bytes ?? 0, totals?.wire_up_bytes ?? 0)}
+          <KPI.Content className="flex-col items-stretch gap-2">
+            <div className="flex items-center justify-between gap-2">
+              <div className="text-2xl font-semibold tracking-tight text-foreground tabular-nums">
+                {formatRatio(totals?.raw_up_bytes ?? 0, totals?.wire_up_bytes ?? 0)}
+              </div>
+              <Chip color="success" size="sm" variant="soft">
+                {hasSteadyStats
+                  ? `稳态 ${formatRatio(
+                      totals?.steady_raw_up_bytes ?? 0,
+                      totals?.steady_wire_up_bytes ?? 0,
+                    )}`
+                  : `已省 ${formatBytes(savedBytes)}`}
+              </Chip>
             </div>
-            <Chip color="success" size="sm" variant="soft">
-              {hasSteadyStats
-                ? `稳态 ${formatRatio(
-                    totals?.steady_raw_up_bytes ?? 0,
-                    totals?.steady_wire_up_bytes ?? 0,
-                  )}`
-                : `已省 ${formatBytes(savedBytes)}`}
-            </Chip>
+            <MiniSparkline color="var(--chart-4)" values={sparkRatio} />
           </KPI.Content>
           <KPI.Footer className="text-xs text-muted tabular-nums">
             已省 {formatBytes(savedBytes)} · 回源 L3 出站{' '}
@@ -168,17 +221,20 @@ export function OverviewPage() {
               VeloGate 出站 vs 整机网卡
             </KPI.Title>
           </KPI.Header>
-          <KPI.Content>
-            <div className="text-2xl font-semibold tracking-tight text-foreground tabular-nums">
-              {formatBytes(vgL3OutTotal)}
+          <KPI.Content className="flex-col items-stretch gap-2">
+            <div className="flex items-center justify-between gap-2">
+              <div className="text-2xl font-semibold tracking-tight text-foreground tabular-nums">
+                {formatBytes(vgL3OutTotal)}
+              </div>
+              <Chip
+                color={(totals?.origin_retrans_segs ?? 0) > 5 ? 'warning' : 'success'}
+                size="sm"
+                variant="soft"
+              >
+                在线 {data?.online_nodes ?? 0}/{data?.total_nodes ?? 0}
+              </Chip>
             </div>
-            <Chip
-              color={(totals?.origin_retrans_segs ?? 0) > 5 ? 'warning' : 'success'}
-              size="sm"
-              variant="soft"
-            >
-              在线 {data?.online_nodes ?? 0}/{data?.total_nodes ?? 0}
-            </Chip>
+            <MiniSparkline color="var(--chart-3)" values={sparkVgOut} />
           </KPI.Content>
           <KPI.Footer className="text-xs text-muted tabular-nums">
             整机 TX {formatBytes(nicTxTotal)}
@@ -187,6 +243,53 @@ export function OverviewPage() {
           </KPI.Footer>
         </KPI>
       </div>
+
+      {/* Savings Contribution Breakdown Bar (CCHP-style proportional strip) */}
+      {breakdownSum > 0 ? (
+        <Card className="rounded-2xl">
+          <Card.Content className="space-y-2.5 py-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="font-medium text-foreground">
+                省流贡献构成（总原始流量 {formatBytes(breakdownSum)} · 累计节省{' '}
+                <span className="text-success">{formatBytes(savedBytes)}</span>）
+              </span>
+              <div className="flex flex-wrap items-center gap-3 text-muted tabular-nums">
+                {breakdownSegments.map((seg) => {
+                  const pct = (seg.bytes / breakdownSum) * 100;
+                  return (
+                    <span key={seg.id} className="inline-flex items-center gap-1.5">
+                      <span
+                        className="size-2 rounded-full"
+                        style={{ backgroundColor: seg.color }}
+                      />
+                      <span>{seg.label}</span>
+                      <span className="font-medium text-foreground">
+                        {formatBytes(seg.bytes)} ({pct >= 10 ? pct.toFixed(0) : pct.toFixed(1)}%)
+                      </span>
+                    </span>
+                  );
+                })}
+              </div>
+            </div>
+            <div className="flex h-2.5 w-full overflow-hidden rounded-full bg-surface-secondary">
+              {breakdownSegments.map((seg) => {
+                const pct = (seg.bytes / breakdownSum) * 100;
+                return (
+                  <div
+                    key={seg.id}
+                    className="h-full transition-all first:rounded-l-full last:rounded-r-full"
+                    style={{
+                      width: `${Math.max(pct, 1.2)}%`,
+                      backgroundColor: seg.color,
+                    }}
+                    title={`${seg.label}: ${formatBytes(seg.bytes)} (${pct.toFixed(1)}%)`}
+                  />
+                );
+              })}
+            </div>
+          </Card.Content>
+        </Card>
+      ) : null}
 
       {/* Main Comparison Chart */}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
@@ -409,6 +512,48 @@ export function OverviewPage() {
         </Card.Content>
       </Card>
     </div>
+  );
+}
+
+function MiniSparkline({
+  values,
+  color,
+}: {
+  values: number[];
+  color: string;
+}) {
+  if (values.length < 2) {
+    return <div className="h-7 w-full rounded-md bg-surface-secondary/40" />;
+  }
+  const max = Math.max(...values, 1);
+  const min = Math.min(...values, 0);
+  const span = Math.max(max - min, 0.0001);
+  const w = 180;
+  const h = 28;
+  const pts = values.map((v, i) => {
+    const x = (i / (values.length - 1)) * w;
+    const y = h - 3 - ((v - min) / span) * (h - 6);
+    return `${x.toFixed(1)},${y.toFixed(1)}`;
+  });
+  const line = pts.join(' ');
+  const area = `0,${h} ${line} ${w},${h}`;
+  return (
+    <svg
+      aria-hidden="true"
+      className="h-7 w-full overflow-visible"
+      preserveAspectRatio="none"
+      viewBox={`0 0 ${w} ${h}`}
+    >
+      <polygon fill={color} fillOpacity={0.14} points={area} />
+      <polyline
+        fill="none"
+        points={line}
+        stroke={color}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        strokeWidth={1.8}
+      />
+    </svg>
   );
 }
 

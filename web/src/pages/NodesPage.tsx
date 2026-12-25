@@ -11,12 +11,14 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Check,
   Copy,
+  LayoutGrid,
   PauseCircle,
   PlayCircle,
   Plus,
   RefreshCw,
   Server,
   ShieldAlert,
+  Table2,
 } from 'lucide-react';
 import { useState } from 'react';
 import {
@@ -38,6 +40,8 @@ export function NodesPage() {
   const [port, setPort] = useState('18080');
   const [bundle, setBundle] = useState<OnboardingBundle | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [viewLayout, setViewLayout] = useState<'cards' | 'table'>('cards');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'online' | 'degraded' | 'offline'>('all');
 
   const { data, isFetching, refetch } = useQuery({
     queryKey: ['nodes'],
@@ -74,6 +78,23 @@ export function NodesPage() {
   };
 
   const nodes = data?.nodes ?? [];
+  const onlineCount = nodes.filter((n) => n.status === 'online').length;
+  const totalRss = nodes.reduce((a, n) => a + n.runtime_stats.rss_bytes, 0);
+  const totalBaseCache = nodes.reduce((a, n) => a + n.runtime_stats.base_cache_bytes, 0);
+  const totalBypasses = nodes.reduce((a, n) => a + n.runtime_stats.queue_bypasses, 0);
+  const rttSamples = nodes.map((n) => n.runtime_stats.rtt_ms).filter((v) => v > 0);
+  const avgRtt =
+    rttSamples.length > 0
+      ? rttSamples.reduce((a, b) => a + b, 0) / rttSamples.length
+      : 0;
+
+  const visibleNodes = nodes.filter((n) => {
+    if (statusFilter === 'online') return n.status === 'online';
+    if (statusFilter === 'degraded')
+      return n.status === 'bypass' || n.status === 'draining';
+    if (statusFilter === 'offline') return n.status === 'offline';
+    return true;
+  });
 
   return (
     <div className="mx-auto flex max-w-7xl flex-col gap-5 px-5 py-5">
@@ -81,7 +102,43 @@ export function NodesPage() {
         <p className="text-sm text-muted">
           管理单向 OUT 与双向 IN+OUT 前置节点，监控 RSS / LZ4 缓存水位并执行一键旁路或排水。
         </p>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <select
+            aria-label="按状态筛选节点"
+            className="h-8 rounded-lg border border-border bg-surface px-2.5 text-xs text-foreground"
+            value={statusFilter}
+            onChange={(e) =>
+              setStatusFilter(
+                e.target.value as 'all' | 'online' | 'degraded' | 'offline',
+              )
+            }
+          >
+            <option value="all">全部状态 ({nodes.length})</option>
+            <option value="online">仅在线 ({onlineCount})</option>
+            <option value="degraded">旁路 / 排水</option>
+            <option value="offline">仅离线</option>
+          </select>
+
+          <Segment
+            aria-label="视图切换"
+            selectedKey={viewLayout}
+            size="sm"
+            onSelectionChange={(k) => setViewLayout(String(k) as 'cards' | 'table')}
+          >
+            <Segment.Item id="cards">
+              <span className="inline-flex items-center gap-1">
+                <LayoutGrid className="size-3.5" />
+                卡片
+              </span>
+            </Segment.Item>
+            <Segment.Item id="table">
+              <span className="inline-flex items-center gap-1">
+                <Table2 className="size-3.5" />
+                表格
+              </span>
+            </Segment.Item>
+          </Segment>
+
           <Button
             isDisabled={isFetching}
             size="sm"
@@ -104,6 +161,42 @@ export function NodesPage() {
           </Button>
         </div>
       </div>
+
+      {/* Fleet Summary Strip (CCHP-style) */}
+      {nodes.length > 0 ? (
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5 tabular-nums">
+          <div className="rounded-2xl border border-border/80 bg-surface px-4 py-3">
+            <div className="text-[11px] text-muted">节点在线率</div>
+            <div className="mt-1 text-lg font-semibold text-foreground">
+              {onlineCount} / {nodes.length}
+            </div>
+          </div>
+          <div className="rounded-2xl border border-border/80 bg-surface px-4 py-3">
+            <div className="text-[11px] text-muted">平均回源 RTT</div>
+            <div className="mt-1 text-lg font-semibold text-foreground">
+              {avgRtt > 0 ? `${avgRtt.toFixed(1)} ms` : '—'}
+            </div>
+          </div>
+          <div className="rounded-2xl border border-border/80 bg-surface px-4 py-3">
+            <div className="text-[11px] text-muted">集群总 RSS 内存</div>
+            <div className="mt-1 text-lg font-semibold text-foreground">
+              {formatBytes(totalRss)}
+            </div>
+          </div>
+          <div className="rounded-2xl border border-border/80 bg-surface px-4 py-3">
+            <div className="text-[11px] text-muted">LZ4 BaseCache 占用</div>
+            <div className="mt-1 text-lg font-semibold text-foreground">
+              {formatBytes(totalBaseCache)}
+            </div>
+          </div>
+          <div className="rounded-2xl border border-border/80 bg-surface px-4 py-3">
+            <div className="text-[11px] text-muted">队列超时降级</div>
+            <div className="mt-1 text-lg font-semibold text-foreground">
+              {totalBypasses}
+            </div>
+          </div>
+        </div>
+      ) : null}
 
       {/* Onboarding Wizard */}
       {showWizard ? (
@@ -194,22 +287,147 @@ export function NodesPage() {
         </Card>
       ) : null}
 
-      {/* Nodes Grid */}
-      {nodes.length === 0 ? (
+      {/* Nodes Cards or Table View */}
+      {visibleNodes.length === 0 ? (
         <Card className="rounded-2xl">
           <Card.Content>
             <EmptyState className="py-14">
-              <EmptyState.Title>尚未接入任何节点</EmptyState.Title>
+              <EmptyState.Title>
+                {nodes.length > 0 ? '没有匹配该状态的节点' : '尚未接入任何节点'}
+              </EmptyState.Title>
               <EmptyState.Description>
-                点击右上角「一键接入前置节点」生成配置，在贵线前置机上运行{' '}
-                <code>velogate edge</code> 即可自动注册上线。
+                {nodes.length > 0
+                  ? '切换顶部状态筛选查看全部节点。'
+                  : '点击右上角「一键接入前置节点」生成配置，在贵线前置机上运行 velogate edge 即可自动注册上线。'}
               </EmptyState.Description>
             </EmptyState>
           </Card.Content>
         </Card>
+      ) : viewLayout === 'table' ? (
+        <Card className="rounded-2xl">
+          <Card.Content className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead>
+                <tr className="border-b border-border text-[11px] text-muted">
+                  <th className="py-2.5 pr-3 font-medium">节点名称 / ID</th>
+                  <th className="py-2.5 pr-3 font-medium">计费模式</th>
+                  <th className="py-2.5 pr-3 font-medium">状态</th>
+                  <th className="py-2.5 pr-3 text-right font-medium">RTT</th>
+                  <th className="py-2.5 pr-3 text-right font-medium">RSS 内存</th>
+                  <th className="py-2.5 pr-3 font-medium">BaseCache 水位</th>
+                  <th className="py-2.5 pr-3 text-right font-medium">Blob 索引</th>
+                  <th className="py-2.5 pr-3 text-right font-medium">策略 / 心跳</th>
+                  <th className="py-2.5 text-right font-medium">操作</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-border/60 tabular-nums">
+                {visibleNodes.map((node) => {
+                  const s = node.runtime_stats;
+                  const basePct =
+                    s.base_cache_max_bytes > 0
+                      ? Math.min(
+                          100,
+                          Math.round((s.base_cache_bytes / s.base_cache_max_bytes) * 100),
+                        )
+                      : 0;
+                  return (
+                    <tr key={node.id} className="hover:bg-surface-secondary/40">
+                      <td className="py-3 pr-3">
+                        <div className="font-semibold text-foreground">{node.name}</div>
+                        <div className="font-mono text-[11px] text-muted">{node.id}</div>
+                      </td>
+                      <td className="py-3 pr-3">
+                        <Chip
+                          color={node.billing_mode === 'bidirectional' ? 'accent' : 'default'}
+                          size="sm"
+                          variant="soft"
+                        >
+                          {node.billing_mode === 'bidirectional' ? '双向 IN+OUT' : '单向 OUT'}
+                        </Chip>
+                      </td>
+                      <td className="py-3 pr-3">
+                        <StatusChip status={node.status} />
+                      </td>
+                      <td className="py-3 pr-3 text-right font-medium text-foreground">
+                        {s.rtt_ms > 0 ? `${s.rtt_ms.toFixed(1)} ms` : '—'}
+                      </td>
+                      <td className="py-3 pr-3 text-right">
+                        {formatBytes(s.rss_bytes)}
+                      </td>
+                      <td className="min-w-40 py-3 pr-3">
+                        <div className="mb-1 flex justify-between text-[11px]">
+                          <span className="text-muted">{formatBytes(s.base_cache_bytes)}</span>
+                          <span className="font-medium text-foreground">{basePct}%</span>
+                        </div>
+                        <ProgressBar
+                          aria-label="BaseCache 水位"
+                          color={basePct > 85 ? 'warning' : 'accent'}
+                          size="sm"
+                          value={basePct}
+                        >
+                          <ProgressBar.Track>
+                            <ProgressBar.Fill />
+                          </ProgressBar.Track>
+                        </ProgressBar>
+                      </td>
+                      <td className="py-3 pr-3 text-right text-muted">
+                        {s.blob_index_entries.toLocaleString()}
+                      </td>
+                      <td className="py-3 pr-3 text-right text-muted">
+                        <div>v{node.synced_version}</div>
+                        <div className="font-mono text-[11px]">
+                          {node.last_heartbeat_ms > 0
+                            ? formatTimeShort(node.last_heartbeat_ms, true)
+                            : '—'}
+                        </div>
+                      </td>
+                      <td className="whitespace-nowrap py-3 text-right">
+                        <div className="inline-flex items-center gap-1">
+                          {node.status !== 'online' ? (
+                            <Button
+                              isDisabled={node.status === 'offline' || actionMut.isPending}
+                              size="sm"
+                              variant="primary"
+                              onPress={() =>
+                                actionMut.mutate({ id: node.id, action: 'resume' })
+                              }
+                            >
+                              恢复
+                            </Button>
+                          ) : (
+                            <Button
+                              isDisabled={actionMut.isPending}
+                              size="sm"
+                              variant="secondary"
+                              onPress={() =>
+                                actionMut.mutate({ id: node.id, action: 'bypass' })
+                              }
+                            >
+                              旁路
+                            </Button>
+                          )}
+                          <Button
+                            isDisabled={node.status === 'offline' || actionMut.isPending}
+                            size="sm"
+                            variant="tertiary"
+                            onPress={() =>
+                              actionMut.mutate({ id: node.id, action: 'drain' })
+                            }
+                          >
+                            排水
+                          </Button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </Card.Content>
+        </Card>
       ) : (
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-          {nodes.map((node) => {
+          {visibleNodes.map((node) => {
             const s = node.runtime_stats;
             const basePct =
               s.base_cache_max_bytes > 0

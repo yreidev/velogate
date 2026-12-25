@@ -109,12 +109,13 @@ impl ControlHub {
     pub fn subscribe_viewer(
         self: &Arc<Self>,
         node_id: &str,
+        backfill: usize,
     ) -> (broadcast::Receiver<LiveTraceSample>, LiveViewerGuard) {
         let ch = self
             .live_channels
             .entry(node_id.to_string())
             .or_insert_with(|| {
-                let (tx, _) = broadcast::channel(512);
+                let (tx, _) = broadcast::channel(4096);
                 Arc::new(LiveChannel {
                     tx,
                     viewers: AtomicUsize::new(0),
@@ -122,13 +123,11 @@ impl ControlHub {
             })
             .clone();
 
-        let prev = ch.viewers.fetch_add(1, Ordering::AcqRel);
-        if prev == 0
-            && let Some(node_conn) = self.nodes.get(node_id)
-        {
+        ch.viewers.fetch_add(1, Ordering::AcqRel);
+        if let Some(node_conn) = self.nodes.get(node_id) {
             let _ = node_conn.tx.try_send(PanelToNodeMsg::SubscribeLive {
                 enabled: true,
-                backfill: 50,
+                backfill: backfill.clamp(1, 2000),
             });
         }
 

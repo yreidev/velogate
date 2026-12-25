@@ -12,7 +12,7 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import { LoginView } from './components/LoginView';
-import { api } from './lib/api';
+import { api, formatBytes, formatRatio } from './lib/api';
 import { LiveInspectorPage } from './pages/LiveInspectorPage';
 import { NodesPage } from './pages/NodesPage';
 import { OverviewPage } from './pages/OverviewPage';
@@ -78,6 +78,14 @@ export default function App() {
     queryKey: ['auth-me'],
     queryFn: api.me,
     retry: false,
+  });
+
+  // Shared 24h overview cache for the global Topbar live health strip (zero extra requests on OverviewPage)
+  const { data: healthOverview } = useQuery({
+    queryKey: ['overview', '24h'],
+    queryFn: () => api.overview('24h'),
+    enabled: Boolean(me),
+    refetchInterval: 15_000,
   });
 
   const navigate = useCallback((href: string) => {
@@ -181,6 +189,17 @@ export default function App() {
     </>
   );
 
+  const ht = healthOverview?.totals;
+  const hTotalRaw = (ht?.raw_up_bytes ?? 0) + (ht?.raw_down_bytes ?? 0);
+  const hTotalWire = (ht?.wire_up_bytes ?? 0) + (ht?.wire_down_bytes ?? 0);
+  const hSaved = Math.max(0, hTotalRaw - hTotalWire);
+  const hHasSteady =
+    (ht?.steady_raw_up_bytes ?? 0) > 0 && (ht?.steady_wire_up_bytes ?? 0) > 0;
+  const hRetrans = ht?.origin_retrans_segs ?? 0;
+  const h409 = ht?.retry_409_count ?? 0;
+  const hOnline = healthOverview?.online_nodes ?? 0;
+  const hTotalNodes = healthOverview?.total_nodes ?? 0;
+
   const navbar = (
     <Navbar maxWidth="full">
       <Navbar.Header>
@@ -190,12 +209,60 @@ export default function App() {
           <h1 className="truncate text-lg font-semibold text-foreground">
             {activeNav.label}
           </h1>
-          <span className="hidden text-xs text-muted sm:inline">
+          <span className="hidden text-xs text-muted lg:inline">
             {activeNav.subtitle}
           </span>
         </div>
         <Navbar.Spacer />
         <div className="flex items-center gap-2">
+          {healthOverview ? (
+            <button
+              className="hidden items-center gap-2.5 rounded-full border border-border/80 bg-surface-secondary/60 px-3 py-1 text-xs tabular-nums transition-colors hover:bg-surface-secondary md:flex"
+              title="点击前往实时诊断"
+              type="button"
+              onClick={() => setRoute(route === '/live' ? '/' : '/live')}
+            >
+              <span className="inline-flex items-center gap-1.5 font-medium text-foreground">
+                <span
+                  className={`size-2 rounded-full ${
+                    hOnline > 0 && hOnline === hTotalNodes
+                      ? 'bg-success'
+                      : hOnline > 0
+                        ? 'bg-warning'
+                        : 'bg-danger'
+                  }`}
+                />
+                在线 {hOnline}/{hTotalNodes}
+              </span>
+              <span className="text-border">|</span>
+              <span className="text-muted">
+                已省{' '}
+                <span className="font-semibold text-success">
+                  {formatBytes(hSaved)}
+                </span>
+              </span>
+              <span className="text-border">|</span>
+              <span className="text-muted">
+                {hHasSteady ? '稳态 ' : '去程 '}
+                <span className="font-semibold text-foreground">
+                  {hHasSteady
+                    ? formatRatio(
+                        ht?.steady_raw_up_bytes ?? 0,
+                        ht?.steady_wire_up_bytes ?? 0,
+                      )
+                    : formatRatio(ht?.raw_up_bytes ?? 0, ht?.wire_up_bytes ?? 0)}
+                </span>
+              </span>
+              <span className="hidden text-border xl:inline">|</span>
+              <span
+                className={`hidden xl:inline ${
+                  h409 > 0 || hRetrans > 5 ? 'font-medium text-warning' : 'text-muted'
+                }`}
+              >
+                409 {h409} · 重传 {hRetrans}
+              </span>
+            </button>
+          ) : null}
           <Button
             isIconOnly
             aria-label="切换明暗主题"
