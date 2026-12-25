@@ -8,7 +8,7 @@ pub mod tunnel;
 
 use thiserror::Error;
 
-pub use auth::{sign_auth, verify_auth};
+pub use auth::{sign_auth, sign_server_challenge, verify_auth, verify_server_challenge};
 pub use blobs::{
     BlobSpan, decode_ack_blobs, decode_blob_spans, decode_missing_blobs, encode_ack_blobs,
     encode_blob_spans, encode_missing_blobs,

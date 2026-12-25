@@ -4,6 +4,18 @@
 
 ## [Unreleased]
 
+## [0.1.5] - 2026-12-25
+
+### Security
+- **公网 Panel 登录防爆破与安全加固**：`/api/auth/login` 与 `/api/nodes/register` 新增按客户端 IP 滑动窗口防爆破限流（在 Argon2id 校验前拦截，10 分钟内失败 8 次锁定 5 分钟并返回 `429 Too Many Requests` + `Retry-After`，彻底阻断公网 Argon2 CPU DoS），Argon2 校验迁移至阻塞线程池不卡事件循环；HTTPS 场景自动启用 `HttpOnly; Secure; SameSite=Lax` Cookie；移除宽泛的 `CorsLayer::allow_origin(Any)` 收紧为同源策略；新增 `POST /api/auth/change-password` 接口及策略页在线修改管理员密码卡片。
+- **QUIC `origin-link` 双向 HMAC 挑战互认（`AuthHelloV2` / `AuthOkV2`）**：Edge 握手时附带 16 字节随机 nonce，Origin 校验客户端后回传基于 `shared_secret` 的常量时间 HMAC-SHA256 服务端签名（`AuthOkV2`），阻断跨国 UDP 中间人伪装 Origin；Origin 同时后向兼容旧版 `AuthHello` 以支持零中断滚动升级。
+
+### Fixed
+- **修复 A/B 双槽热切期间旧槽退出误删新槽控制面连接的竞态 Bug**：`ControlHub` 为每条 Edge WSS 连接分配单调递增 `conn_id`，旧槽 15 秒排空退出时仅在 `conn_id` 仍为当前活跃槽位时才移除句柄并标记 `Offline`，确保 A/B 热切后 Live Inspector 按需订阅与秒级热推策略 100% 持续可用。
+
+### Added
+- **SQLite WAL 长期运行自动小时归档与过期清理**：Panel 后台每小时自动将超过 7 天的 60s 细粒度 `metric_rollups` 原子聚合成 `3600s` 小时桶（零字节损失），并清理超过 365 天的小时历史、30 天以上的异常事件与 7 天以上过期 Bootstrap Token，同时执行 `PRAGMA optimize` 与被动 WAL checkpoint；Overview 总览页新增「近 30 天」时间范围视图。
+
 ## [0.1.4] - 2026-12-25
 
 ### Added

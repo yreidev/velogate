@@ -307,6 +307,30 @@ impl PanelDb {
             .is_ok()
     }
 
+    pub fn change_admin_password(
+        &self,
+        username: &str,
+        old_password: &str,
+        new_password: &str,
+    ) -> anyhow::Result<()> {
+        if new_password.len() < 10 {
+            bail!("new password must be at least 10 characters");
+        }
+        if !self.verify_admin_login(username, old_password) {
+            bail!("current password is incorrect");
+        }
+        let new_hash = hash_password(new_password)?;
+        let conn = self.conn.lock();
+        let updated = conn.execute(
+            "UPDATE admin_users SET password_hash = ?1 WHERE username = ?2",
+            params![new_hash, username],
+        )?;
+        if updated == 0 {
+            bail!("admin user not found");
+        }
+        Ok(())
+    }
+
     pub fn create_bootstrap_token(
         &self,
         label: &str,
@@ -594,6 +618,7 @@ impl PanelDb {
         let window_secs: i64 = match range {
             "1h" => 3600,
             "7d" => 7 * 86400,
+            "30d" => 30 * 86400,
             _ => 86400,
         };
         let now_secs = now_ms() / 1000;
@@ -884,6 +909,117 @@ impl PanelDb {
         let summary = format!("Remove key override {}", &key_hash[..8.min(key_hash.len())]);
         self.save_new_policy(&summary, snap, created_by)
     }
+
+    /// Periodic SQLite WAL maintenance:
+    /// 1. Downsample fine-grained (`bucket_sec < 3600`) rollups older than `fine_retention_secs`
+    ///    into exact `3600s` hourly buckets without losing any byte totals;
+    /// 2. Delete compacted fine rows and hourly rows older than `hourly_retention_secs`;
+    /// 3. Prune expired anomalies and old bootstrap tokens, then run `PRAGMA optimize`.
+    pub fn run_maintenance(
+        &self,
+        now_secs: i64,
+        fine_retention_secs: i64,
+        hourly_retention_secs: i64,
+        anomaly_retention_secs: i64,
+    ) -> anyhow::Result<MaintenanceReport> {
+        let fine_cutoff = now_secs.saturating_sub(fine_retention_secs.max(3600));
+        let hourly_cutoff = now_secs.saturating_sub(hourly_retention_secs.max(86400));
+        let anomaly_cutoff_ms = now_secs
+            .saturating_sub(anomaly_retention_secs.max(86400))
+            .saturating_mul(1000);
+        let token_cutoff_ms = now_secs.saturating_sub(7 * 86400).saturating_mul(1000);
+
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction()?;
+
+        let compacted_hourly_rows = tx.execute(
+            "INSERT INTO metric_rollups (
+                node_id, bucket_ts, bucket_sec, req_count, raw_up_bytes, blob_saved_bytes, wire_up_bytes,
+                raw_down_bytes, wire_down_bytes, client_out_bytes, steady_raw_up_bytes, steady_wire_up_bytes,
+                nic_tx_bytes, nic_rx_bytes, origin_l3_out_est_bytes,
+                origin_retrans_segs, retry_409_count, delta_hits, blob_hits
+             )
+             SELECT
+                node_id,
+                (bucket_ts / 3600) * 3600 AS hour_ts,
+                3600,
+                SUM(req_count),
+                SUM(raw_up_bytes),
+                SUM(blob_saved_bytes),
+                SUM(wire_up_bytes),
+                SUM(raw_down_bytes),
+                SUM(wire_down_bytes),
+                SUM(client_out_bytes),
+                SUM(steady_raw_up_bytes),
+                SUM(steady_wire_up_bytes),
+                SUM(nic_tx_bytes),
+                SUM(nic_rx_bytes),
+                SUM(origin_l3_out_est_bytes),
+                SUM(origin_retrans_segs),
+                SUM(retry_409_count),
+                SUM(delta_hits),
+                SUM(blob_hits)
+             FROM metric_rollups
+             WHERE bucket_sec < 3600 AND bucket_ts < ?1
+             GROUP BY node_id, hour_ts
+             ON CONFLICT(node_id, bucket_ts, bucket_sec) DO UPDATE SET
+                req_count = req_count + excluded.req_count,
+                raw_up_bytes = raw_up_bytes + excluded.raw_up_bytes,
+                blob_saved_bytes = blob_saved_bytes + excluded.blob_saved_bytes,
+                wire_up_bytes = wire_up_bytes + excluded.wire_up_bytes,
+                raw_down_bytes = raw_down_bytes + excluded.raw_down_bytes,
+                wire_down_bytes = wire_down_bytes + excluded.wire_down_bytes,
+                client_out_bytes = client_out_bytes + excluded.client_out_bytes,
+                steady_raw_up_bytes = steady_raw_up_bytes + excluded.steady_raw_up_bytes,
+                steady_wire_up_bytes = steady_wire_up_bytes + excluded.steady_wire_up_bytes,
+                nic_tx_bytes = nic_tx_bytes + excluded.nic_tx_bytes,
+                nic_rx_bytes = nic_rx_bytes + excluded.nic_rx_bytes,
+                origin_l3_out_est_bytes = origin_l3_out_est_bytes + excluded.origin_l3_out_est_bytes,
+                origin_retrans_segs = origin_retrans_segs + excluded.origin_retrans_segs,
+                retry_409_count = retry_409_count + excluded.retry_409_count,
+                delta_hits = delta_hits + excluded.delta_hits,
+                blob_hits = blob_hits + excluded.blob_hits",
+            params![fine_cutoff],
+        )?;
+
+        let deleted_fine_rows = tx.execute(
+            "DELETE FROM metric_rollups WHERE bucket_sec < 3600 AND bucket_ts < ?1",
+            params![fine_cutoff],
+        )?;
+
+        let deleted_hourly_rows = tx.execute(
+            "DELETE FROM metric_rollups WHERE bucket_sec >= 3600 AND bucket_ts < ?1",
+            params![hourly_cutoff],
+        )?;
+
+        let deleted_anomalies = tx.execute(
+            "DELETE FROM anomaly_events WHERE ts_ms < ?1",
+            params![anomaly_cutoff_ms],
+        )?;
+
+        let _ = tx.execute(
+            "DELETE FROM bootstrap_tokens WHERE expires_at_ms < ?1",
+            params![token_cutoff_ms],
+        )?;
+
+        tx.commit()?;
+        let _ = conn.execute_batch("PRAGMA optimize; PRAGMA wal_checkpoint(PASSIVE);");
+
+        Ok(MaintenanceReport {
+            compacted_hourly_rows,
+            deleted_fine_rows,
+            deleted_hourly_rows,
+            deleted_anomalies,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct MaintenanceReport {
+    pub compacted_hourly_rows: usize,
+    pub deleted_fine_rows: usize,
+    pub deleted_hourly_rows: usize,
+    pub deleted_anomalies: usize,
 }
 
 fn map_anomaly_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<AnomalyEventPayload> {
@@ -1044,6 +1180,101 @@ mod tests {
         let (db2, _) = PanelDb::open(&dir, "admin", Some("secret")).unwrap();
         let ov2 = db2.query_overview("1h").unwrap();
         assert_eq!(ov2.totals.client_out_bytes, 16_000);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn downsamples_old_60s_rollups_into_3600s_hourly_buckets_and_prunes_expired() {
+        let dir = std::env::temp_dir().join(format!("vg-db-maint-{}", Ulid::generate()));
+        let (db, _) = PanelDb::open(&dir, "admin", Some("old-secret-123")).unwrap();
+
+        let now_sec = (now_ms() / 1000 / 3600) * 3600;
+        let old_hour = now_sec - 10 * 86400; // 10 days ago -> compacted to 3600s
+        let ancient_hour = now_sec - 400 * 86400; // 400 days ago -> deleted
+
+        for minute in [0, 60, 120] {
+            db.upsert_rollup(&MetricRollupPayload {
+                node_id: "node_m".into(),
+                bucket_ts: old_hour + minute,
+                bucket_sec: 60,
+                req_count: 10,
+                raw_up_bytes: 100_000,
+                blob_saved_bytes: 20_000,
+                wire_up_bytes: 1_000,
+                raw_down_bytes: 15_000,
+                wire_down_bytes: 3_000,
+                client_out_bytes: 4_000,
+                steady_raw_up_bytes: 90_000,
+                steady_wire_up_bytes: 900,
+                nic_tx_bytes: 50_000,
+                nic_rx_bytes: 20_000,
+                origin_l3_out_est_bytes: 1_400,
+                origin_retrans_segs: 1,
+                retry_409_count: 0,
+                delta_hits: 9,
+                blob_hits: 1,
+            })
+            .unwrap();
+        }
+        // Ancient hourly row + old anomaly
+        db.upsert_rollup(&MetricRollupPayload {
+            node_id: "node_m".into(),
+            bucket_ts: ancient_hour,
+            bucket_sec: 3600,
+            req_count: 5,
+            raw_up_bytes: 50_000,
+            ..Default::default()
+        })
+        .unwrap();
+        db.insert_anomaly(&AnomalyEventPayload {
+            req_id: "old-anom".into(),
+            node_id: "node_m".into(),
+            ts_ms: (now_sec - 45 * 86400) * 1000,
+            event_type: "retry_409".into(),
+            path: "/v1/messages".into(),
+            key_fp: "k:12345".into(),
+            detail: serde_json::json!({}),
+        })
+        .unwrap();
+
+        let rep = db
+            .run_maintenance(now_sec, 7 * 86400, 365 * 86400, 30 * 86400)
+            .unwrap();
+        assert_eq!(rep.compacted_hourly_rows, 1);
+        assert_eq!(rep.deleted_fine_rows, 3);
+        assert_eq!(rep.deleted_hourly_rows, 1);
+        assert_eq!(rep.deleted_anomalies, 1);
+
+        // Totals across 30d window preserve exact sum of the 3 compacted minute buckets!
+        let ov = db.query_overview("30d").unwrap();
+        assert_eq!(ov.totals.req_count, 30);
+        assert_eq!(ov.totals.raw_up_bytes, 300_000);
+        assert_eq!(ov.totals.client_out_bytes, 12_000);
+        assert_eq!(ov.totals.steady_raw_up_bytes, 270_000);
+        assert_eq!(ov.series.len(), 1);
+        assert_eq!(ov.series[0].bucket_ts, old_hour);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn changes_admin_password_with_old_password_verification() {
+        let dir = std::env::temp_dir().join(format!("vg-db-pwd-{}", Ulid::generate()));
+        let (db, _) = PanelDb::open(&dir, "admin", Some("initial-pass-001")).unwrap();
+
+        assert!(
+            db.change_admin_password("admin", "wrong-pass", "brand-new-pass-002")
+                .is_err()
+        );
+        assert!(
+            db.change_admin_password("admin", "initial-pass-001", "short")
+                .is_err()
+        );
+        db.change_admin_password("admin", "initial-pass-001", "brand-new-pass-002")
+            .unwrap();
+        assert!(!db.verify_admin_login("admin", "initial-pass-001"));
+        assert!(db.verify_admin_login("admin", "brand-new-pass-002"));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

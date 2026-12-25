@@ -246,6 +246,18 @@ pub enum ControlFrame {
         req_id: String,
         raw_down_bytes: u64,
     },
+    /// Mutually-authenticated QUIC handshake (v0.1.5+): Edge supplies a 16-byte nonce so Origin
+    /// proves possession of `shared_secret` in `AuthOkV2`, blocking UDP MitM impersonation.
+    AuthHelloV2 {
+        node_id: String,
+        req_id: String,
+        auth_token: String,
+        client_nonce: [u8; 16],
+    },
+    AuthOkV2 {
+        capabilities: Capabilities,
+        server_sig: [u8; 32],
+    },
 }
 
 /// Binary request header frame sent at the start of each QUIC bidirectional request stream.

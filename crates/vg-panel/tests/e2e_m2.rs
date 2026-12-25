@@ -342,5 +342,53 @@ async fn e2e_m2_panel_onboarding_live_inspector_hot_kill_switch_and_rollup() {
         "expected rolled-up requests in /api/overview, got {got_reqs}"
     );
 
+    // 9. Verify Panel auth hardening: brute-force login rate limit (429) & password rotation
+    for _ in 0..8 {
+        let bad_req = Request::builder()
+            .method(Method::POST)
+            .uri(format!("http://{panel_addr}/api/auth/login"))
+            .header(CONTENT_TYPE, "application/json")
+            .header("x-real-ip", "203.0.113.77")
+            .body(boxed_full(Bytes::from(
+                r#"{"username":"admin","password":"wrong-password"}"#,
+            )))
+            .unwrap();
+        let bad_resp = client.request(bad_req).await.unwrap();
+        assert_eq!(bad_resp.status(), StatusCode::UNAUTHORIZED);
+    }
+    let blocked_req = Request::builder()
+        .method(Method::POST)
+        .uri(format!("http://{panel_addr}/api/auth/login"))
+        .header(CONTENT_TYPE, "application/json")
+        .header("x-real-ip", "203.0.113.77")
+        .body(boxed_full(Bytes::from(
+            r#"{"username":"admin","password":"test-pass-123"}"#,
+        )))
+        .unwrap();
+    let blocked_resp = client.request(blocked_req).await.unwrap();
+    assert_eq!(blocked_resp.status(), StatusCode::TOO_MANY_REQUESTS);
+
+    let chg_req = Request::builder()
+        .method(Method::POST)
+        .uri(format!("http://{panel_addr}/api/auth/change-password"))
+        .header(CONTENT_TYPE, "application/json")
+        .header(AUTHORIZATION, format!("Bearer {admin_token}"))
+        .header("x-forwarded-proto", "https")
+        .body(boxed_full(Bytes::from(
+            r#"{"old_password":"test-pass-123","new_password":"rotated-pass-456"}"#,
+        )))
+        .unwrap();
+    let chg_resp = client.request(chg_req).await.unwrap();
+    assert_eq!(chg_resp.status(), StatusCode::OK);
+    let set_cookie = chg_resp
+        .headers()
+        .get(http::header::SET_COOKIE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    assert!(
+        set_cookie.contains("Secure") && set_cookie.contains("HttpOnly"),
+        "HTTPS forwarded login/password-change must set Secure + HttpOnly cookie: {set_cookie}"
+    );
+
     let _ = std::fs::remove_dir_all(&tmp_root);
 }

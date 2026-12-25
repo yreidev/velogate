@@ -24,6 +24,7 @@ use vg_proto::auth::now_unix_secs;
 use vg_proto::{
     ControlFrame, HeaderDictEncoder, NegotiatedCaps, ORIGIN_LINK_ALPN, TunnelRequestHead,
     TunnelResponseHead, TunnelVgMeta, decode_payload, encode_framed, sign_auth,
+    verify_server_challenge,
 };
 use vg_sse::{BoxedBody, SseError};
 
@@ -240,13 +241,15 @@ impl OriginQuicLink {
             .context("failed opening QUIC control stream 0")?;
 
         let req_id = Ulid::generate().to_string();
+        let client_nonce = Ulid::generate().0.to_be_bytes();
         let auth_token = sign_auth(&self.shared_secret, &self.node_id, &req_id, now_unix_secs());
         write_framed(
             &mut ctrl_send,
-            &ControlFrame::AuthHello {
+            &ControlFrame::AuthHelloV2 {
                 node_id: self.node_id.clone(),
-                req_id,
+                req_id: req_id.clone(),
                 auth_token,
+                client_nonce,
             },
         )
         .await?;
@@ -259,7 +262,38 @@ impl OriginQuicLink {
         .context("QUIC AuthOk timed out")??;
 
         match reply {
+            ControlFrame::AuthOkV2 {
+                capabilities,
+                server_sig,
+            } => {
+                if !self.shared_secret.is_empty()
+                    && let Err(e) = verify_server_challenge(
+                        &self.shared_secret,
+                        &self.node_id,
+                        &req_id,
+                        &client_nonce,
+                        &server_sig,
+                    )
+                {
+                    conn.close(1u32.into(), b"server-auth-failed");
+                    anyhow::bail!("QUIC origin mutual-auth verification failed: {e}");
+                }
+                let negotiated = NegotiatedCaps::from_origin(&capabilities);
+                self.caps.set_caps(negotiated);
+                info!(
+                    origin = %self.origin_id,
+                    addr = %target,
+                    mutual_auth = true,
+                    "Connected persistent QUIC origin-link tunnel"
+                );
+            }
             ControlFrame::AuthOk { capabilities } => {
+                if !self.shared_secret.is_empty() {
+                    conn.close(1u32.into(), b"mutual-auth-required");
+                    anyhow::bail!(
+                        "QUIC origin returned unauthenticated AuthOk while shared_secret is configured (upgrade Origin to v0.1.5+)"
+                    );
+                }
                 let negotiated = NegotiatedCaps::from_origin(&capabilities);
                 self.caps.set_caps(negotiated);
                 info!(origin = %self.origin_id, addr = %target, "Connected persistent QUIC origin-link tunnel");

@@ -82,6 +82,44 @@ pub fn verify_auth(
     Ok(())
 }
 
+/// Compute mutual-authentication challenge response proving Origin possesses `shared_secret`.
+pub fn sign_server_challenge(
+    secret: &str,
+    node_id: &str,
+    req_id: &str,
+    client_nonce: &[u8; 16],
+) -> [u8; 32] {
+    let mut mac =
+        HmacSha256::new_from_slice(secret.as_bytes()).expect("HMAC accepts keys of any length");
+    mac.update(b"vg-quic-server-v2\n");
+    mac.update(node_id.as_bytes());
+    mac.update(b"\n");
+    mac.update(req_id.as_bytes());
+    mac.update(b"\n");
+    mac.update(client_nonce);
+    let bytes = mac.finalize().into_bytes();
+    let mut out = [0u8; 32];
+    out.copy_from_slice(&bytes);
+    out
+}
+
+/// Constant-time verification of Origin's `AuthOkV2` challenge signature on Edge.
+pub fn verify_server_challenge(
+    secret: &str,
+    node_id: &str,
+    req_id: &str,
+    client_nonce: &[u8; 16],
+    provided: &[u8; 32],
+) -> Result<(), ProtoError> {
+    let expected = sign_server_challenge(secret, node_id, req_id, client_nonce);
+    if !bool::from(provided.ct_eq(&expected)) {
+        return Err(ProtoError::AuthFailed(
+            "origin mutual-auth server signature mismatch".into(),
+        ));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -132,6 +170,18 @@ mod tests {
                 120
             )
             .is_err()
+        );
+    }
+
+    #[test]
+    fn server_challenge_roundtrip_and_tamper_rejection() {
+        let nonce = [0x42u8; 16];
+        let sig = sign_server_challenge("shared-sec", "edge-01", "req-1", &nonce);
+        assert!(verify_server_challenge("shared-sec", "edge-01", "req-1", &nonce, &sig).is_ok());
+        assert!(verify_server_challenge("wrong-sec", "edge-01", "req-1", &nonce, &sig).is_err());
+        let bad_nonce = [0x43u8; 16];
+        assert!(
+            verify_server_challenge("shared-sec", "edge-01", "req-1", &bad_nonce, &sig).is_err()
         );
     }
 }

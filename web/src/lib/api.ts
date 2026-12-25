@@ -258,6 +258,19 @@ export const api = {
     await apiFetch('/api/auth/logout', { method: 'POST' });
     setSavedToken(null);
   },
+  changePassword: async (old_password: string, new_password: string) => {
+    const res = await apiFetch<{ ok: boolean; token: string }>(
+      '/api/auth/change-password',
+      {
+        method: 'POST',
+        body: JSON.stringify({ old_password, new_password }),
+      }
+    );
+    if (res.token) {
+      setSavedToken(res.token);
+    }
+    return res;
+  },
   overview: (range: string) =>
     apiFetch<OverviewResponse>(`/api/overview?range=${encodeURIComponent(range)}`),
   nodes: () => apiFetch<{ nodes: NodeRecord[] }>('/api/nodes'),

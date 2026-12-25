@@ -19,7 +19,7 @@ import {
 import { AreaChart, BarChart, EmptyState, KPI, Segment, TrendChip } from '../ui-pro';
 
 export function OverviewPage() {
-  const [range, setRange] = useState<'1h' | '24h' | '7d'>('24h');
+  const [range, setRange] = useState<'1h' | '24h' | '7d' | '30d'>('24h');
   const [showHostNic, setShowHostNic] = useState(false);
   const { data, isLoading, isFetching, refetch } = useQuery({
     queryKey: ['overview', range],
@@ -67,11 +67,14 @@ export function OverviewPage() {
             aria-label="时间范围"
             selectedKey={range}
             size="sm"
-            onSelectionChange={(k) => setRange(String(k) as '1h' | '24h' | '7d')}
+            onSelectionChange={(k) =>
+              setRange(String(k) as '1h' | '24h' | '7d' | '30d')
+            }
           >
             <Segment.Item id="1h">近 1 小时</Segment.Item>
             <Segment.Item id="24h">近 24 小时</Segment.Item>
             <Segment.Item id="7d">近 7 天</Segment.Item>
+            <Segment.Item id="30d">近 30 天</Segment.Item>
           </Segment>
           <Button
             isDisabled={isFetching}

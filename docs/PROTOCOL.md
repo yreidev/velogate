@@ -180,7 +180,7 @@ sequenceDiagram
 
 在保持上层编解码器、全文 `SHA-256` 验真与 `409` 自愈语义完全不变的前提下，新增可选长隧道后端：
 - Edge 与 Origin 间维持常驻 TLS 1.3 + HTTP/2（`h2`）或 QUIC（`quinn`）多路复用连接；
-- 建连握手一次完成节点认证（省掉每请求 `X-VG-Auth`）；
+- 建连握手一次完成双向 HMAC 挑战互认（`v0.1.5` `AuthHelloV2` + 16 字节随机数 / `AuthOkV2` 服务端常量时间回签，省掉每请求 `X-VG-Auth` 同时防 UDP 中间人伪装，Origin 向后兼容旧版 `AuthHello` 以支持零中断滚动升级）；
 - 静态 + 动态高频请求头字典编码（`Authorization`、`User-Agent`、API 版本头压为 2 字节 ID）；
 - 二进制紧凑帧头（`postcard`）+ 短 Blob ID / 原始 32 字节摘要，将元数据压至几十字节级，冲击 150×~200× 综合去程压缩比；
 - 内置控制帧支持 Origin 入库后即时异步回推 `AckBlobs`（取代 `103 Early Hints`）、流结束后经 Stream 0 回报精确压缩前明文字节的 `RespStats`，并支持对超大单附件（如 `>= 2 MiB`）发起轻量 `HasBlobs` 预探；

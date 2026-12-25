@@ -12,6 +12,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Flame,
   History,
+  KeyRound,
   Network,
   Plus,
   RotateCcw,
@@ -59,6 +60,12 @@ export function PoliciesPage() {
   const [newOrigTransport, setNewOrigTransport] =
     useState<OriginTransportMode>('origin_link_h2');
   const [newOrigQuic, setNewOrigQuic] = useState('');
+
+  // Admin password rotation form
+  const [oldPwd, setOldPwd] = useState('');
+  const [newPwd, setNewPwd] = useState('');
+  const [confirmPwd, setConfirmPwd] = useState('');
+  const [pwdErr, setPwdErr] = useState<string | null>(null);
 
   useEffect(() => {
     if (data?.current) {
@@ -140,6 +147,29 @@ export function PoliciesPage() {
     onSuccess: (res) => {
       qc.invalidateQueries({ queryKey: ['policies'] });
       flash(`已一键回滚并下发新版本 v${res.snapshot.version}（推送 ${res.pushed_nodes} 台节点）`);
+    },
+  });
+
+  const pwdMut = useMutation({
+    mutationFn: () => {
+      setPwdErr(null);
+      if (newPwd.length < 10) {
+        throw new Error('新密码长度至少 10 位');
+      }
+      if (newPwd !== confirmPwd) {
+        throw new Error('两次输入的新密码不一致');
+      }
+      return api.changePassword(oldPwd, newPwd);
+    },
+    onSuccess: () => {
+      setOldPwd('');
+      setNewPwd('');
+      setConfirmPwd('');
+      setPwdErr(null);
+      flash('管理员登录密码已更新，当前会话已自动刷新');
+    },
+    onError: (err) => {
+      setPwdErr(err instanceof Error ? err.message : '修改密码失败');
     },
   });
 
@@ -644,6 +674,51 @@ export function PoliciesPage() {
           </Card.Content>
         </Card>
       </div>
+
+      {/* Admin Password Rotation */}
+      <Card className="rounded-2xl">
+        <Card.Header>
+          <Card.Title className="flex items-center gap-2 text-base">
+            <KeyRound className="size-4 text-accent" />
+            管理员密码安全（Argon2id + 防爆破限流）
+          </Card.Title>
+          <Card.Description>
+            支持在线轮换控制台密码（至少 10 位）；公网登录接口内置按 IP 防爆破限流与 HTTPS Secure Cookie。
+          </Card.Description>
+        </Card.Header>
+        <Card.Content className="space-y-3">
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+            <TextField name="old-pwd" value={oldPwd} onChange={setOldPwd}>
+              <Label>当前密码</Label>
+              <Input fullWidth placeholder="输入当前登录密码" type="password" />
+            </TextField>
+            <TextField name="new-pwd" value={newPwd} onChange={setNewPwd}>
+              <Label>新密码（至少 10 位）</Label>
+              <Input fullWidth placeholder="建议字母 + 数字 + 符号" type="password" />
+            </TextField>
+            <TextField name="confirm-pwd" value={confirmPwd} onChange={setConfirmPwd}>
+              <Label>确认新密码</Label>
+              <Input fullWidth placeholder="再次输入新密码" type="password" />
+            </TextField>
+          </div>
+          {pwdErr ? (
+            <div className="rounded-xl bg-danger/10 px-3 py-2 text-xs text-danger">
+              {pwdErr}
+            </div>
+          ) : null}
+          <div>
+            <Button
+              isDisabled={!oldPwd || !newPwd || pwdMut.isPending}
+              size="sm"
+              variant="secondary"
+              onPress={() => pwdMut.mutate()}
+            >
+              <KeyRound className="size-3.5" />
+              {pwdMut.isPending ? '正在更新…' : '更新管理员密码'}
+            </Button>
+          </div>
+        </Card.Content>
+      </Card>
     </div>
   );
 }

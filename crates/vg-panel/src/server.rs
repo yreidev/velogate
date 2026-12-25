@@ -1,7 +1,8 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use anyhow::Context;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
@@ -12,12 +13,12 @@ use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use futures_util::{SinkExt, StreamExt};
 use hmac::{Hmac, KeyInit, Mac};
+use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 use subtle::ConstantTimeEq;
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
-use tower_http::cors::{Any, CorsLayer};
 use tracing::{debug, info, warn};
 use vg_proto::{
     BillingMode, KeyOverrideRule, NodeStatus, NodeToPanelMsg, OverrideMode, PanelConfig,
@@ -31,12 +32,92 @@ use crate::hub::ControlHub;
 type HmacSha256 = Hmac<Sha256>;
 const SESSION_COOKIE: &str = "vg_session";
 const SESSION_TTL_MS: i64 = 7 * 24 * 3600 * 1000;
+const AUTH_FAIL_WINDOW: Duration = Duration::from_secs(600);
+const AUTH_LOCKOUT_DURATION: Duration = Duration::from_secs(300);
+const AUTH_MAX_FAILURES: usize = 8;
+
+struct AuthBucket {
+    failures: VecDeque<Instant>,
+    locked_until: Option<Instant>,
+}
+
+/// Sliding-window per-client-IP rate limiter checked BEFORE Argon2id password verification
+/// to stop brute-force attacks and Argon2 CPU exhaustion DoS on public Panel domains.
+struct LoginRateLimiter {
+    buckets: Mutex<HashMap<String, AuthBucket>>,
+}
+
+impl LoginRateLimiter {
+    fn new() -> Self {
+        Self {
+            buckets: Mutex::new(HashMap::new()),
+        }
+    }
+
+    fn check_allowed(&self, key: &str) -> Result<(), u64> {
+        let now = Instant::now();
+        let mut map = self.buckets.lock();
+        if let Some(bucket) = map.get_mut(key) {
+            if let Some(until) = bucket.locked_until {
+                if now < until {
+                    return Err((until - now).as_secs().max(1));
+                }
+                bucket.locked_until = None;
+                bucket.failures.clear();
+            }
+            while let Some(&front) = bucket.failures.front() {
+                if now.duration_since(front) > AUTH_FAIL_WINDOW {
+                    bucket.failures.pop_front();
+                } else {
+                    break;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn record_failure(&self, key: &str) {
+        let now = Instant::now();
+        let mut map = self.buckets.lock();
+        if map.len() >= 4096 && !map.contains_key(key) {
+            map.retain(|_, b| {
+                b.locked_until.is_some_and(|u| u > now)
+                    || b.failures
+                        .back()
+                        .is_some_and(|t| now.duration_since(*t) <= AUTH_FAIL_WINDOW)
+            });
+            if map.len() >= 4096 {
+                map.clear();
+            }
+        }
+        let bucket = map.entry(key.to_string()).or_insert_with(|| AuthBucket {
+            failures: VecDeque::new(),
+            locked_until: None,
+        });
+        while let Some(&front) = bucket.failures.front() {
+            if now.duration_since(front) > AUTH_FAIL_WINDOW {
+                bucket.failures.pop_front();
+            } else {
+                break;
+            }
+        }
+        bucket.failures.push_back(now);
+        if bucket.failures.len() >= AUTH_MAX_FAILURES {
+            bucket.locked_until = Some(now + AUTH_LOCKOUT_DURATION);
+        }
+    }
+
+    fn reset(&self, key: &str) {
+        self.buckets.lock().remove(key);
+    }
+}
 
 pub struct PanelState {
     pub db: Arc<PanelDb>,
     pub hub: Arc<ControlHub>,
     pub config: PanelConfig,
     pub session_secret: String,
+    auth_limiter: LoginRateLimiter,
 }
 
 impl PanelState {
@@ -70,7 +151,35 @@ impl PanelState {
             hub: ControlHub::new(),
             config,
             session_secret,
+            auth_limiter: LoginRateLimiter::new(),
         }))
+    }
+
+    fn is_https_request(&self, headers: &HeaderMap) -> bool {
+        if let Some(proto) = headers
+            .get("x-forwarded-proto")
+            .and_then(|v| v.to_str().ok())
+            && proto
+                .split(',')
+                .next()
+                .is_some_and(|p| p.trim().eq_ignore_ascii_case("https"))
+        {
+            return true;
+        }
+        self.config
+            .public_hub_url
+            .as_deref()
+            .is_some_and(|u| u.trim().starts_with("https://"))
+    }
+
+    fn format_session_cookie(&self, token: &str, max_age: u64, secure: bool) -> String {
+        if secure {
+            format!(
+                "{SESSION_COOKIE}={token}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age={max_age}"
+            )
+        } else {
+            format!("{SESSION_COOKIE}={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={max_age}")
+        }
     }
 
     fn sign_session_token(&self, username: &str) -> String {
@@ -155,6 +264,39 @@ impl PanelServer {
     }
 
     pub async fn serve(self) -> anyhow::Result<()> {
+        // Spawn periodic SQLite WAL maintenance (hourly downsampling >7d + retention pruning).
+        let maint_db = Arc::clone(&self.state.db);
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(30)).await;
+            let mut ticker = tokio::time::interval(Duration::from_secs(3600));
+            loop {
+                ticker.tick().await;
+                let db_ref = Arc::clone(&maint_db);
+                let now_secs = now_ms() / 1000;
+                match tokio::task::spawn_blocking(move || {
+                    db_ref.run_maintenance(now_secs, 7 * 86400, 365 * 86400, 30 * 86400)
+                })
+                .await
+                {
+                    Ok(Ok(rep))
+                        if rep.deleted_fine_rows > 0
+                            || rep.deleted_hourly_rows > 0
+                            || rep.deleted_anomalies > 0 =>
+                    {
+                        info!(
+                            compacted_hours = rep.compacted_hourly_rows,
+                            deleted_fine = rep.deleted_fine_rows,
+                            deleted_hourly = rep.deleted_hourly_rows,
+                            deleted_anomalies = rep.deleted_anomalies,
+                            "SQLite maintenance compacted & pruned historical rollups"
+                        );
+                    }
+                    Ok(Err(e)) => warn!(error = %e, "SQLite periodic maintenance failed"),
+                    _ => {}
+                }
+            }
+        });
+
         let app = build_router(Arc::clone(&self.state));
         info!(addr = %self.local_addr, "VeloGate Panel listening");
         axum::serve(self.listener, app).await?;
@@ -168,16 +310,12 @@ pub async fn run_panel(data_dir: PathBuf, config: PanelConfig) -> anyhow::Result
 }
 
 pub fn build_router(state: Arc<PanelState>) -> Router {
-    let cors = CorsLayer::new()
-        .allow_origin(Any)
-        .allow_methods(Any)
-        .allow_headers(Any);
-
     Router::new()
         .route("/healthz", get(healthz))
         .route("/api/auth/login", post(api_login))
         .route("/api/auth/logout", post(api_logout))
         .route("/api/auth/me", get(api_me))
+        .route("/api/auth/change-password", post(api_change_password))
         .route("/api/nodes/register", post(api_node_register))
         .route("/control/ws", get(control_ws_handler))
         .route("/api/overview", get(api_overview))
@@ -197,7 +335,6 @@ pub fn build_router(state: Arc<PanelState>) -> Router {
             post(api_rollback_policy),
         )
         .fallback(static_fallback)
-        .layer(cors)
         .with_state(state)
 }
 
@@ -209,23 +346,77 @@ async fn static_fallback(uri: Uri) -> Response {
     serve_static(uri.path())
 }
 
+fn client_ip_key(headers: &HeaderMap) -> String {
+    if let Some(ip) = headers
+        .get("cf-connecting-ip")
+        .or_else(|| headers.get("x-real-ip"))
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return ip.to_string();
+    }
+    if let Some(xff) = headers
+        .get("x-forwarded-for")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.split(',').next())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return xff.to_string();
+    }
+    "direct".into()
+}
+
+fn rate_limited_response(retry_after_secs: u64) -> Response {
+    let mut resp = (
+        StatusCode::TOO_MANY_REQUESTS,
+        Json(serde_json::json!({
+            "error": format!("too many failed attempts; retry in {retry_after_secs}s")
+        })),
+    )
+        .into_response();
+    if let Ok(hv) = HeaderValue::from_str(&retry_after_secs.to_string()) {
+        resp.headers_mut().insert(header::RETRY_AFTER, hv);
+    }
+    resp
+}
+
 #[derive(Deserialize)]
 struct LoginReq {
     username: String,
     password: String,
 }
 
-async fn api_login(State(state): State<Arc<PanelState>>, Json(req): Json<LoginReq>) -> Response {
-    if !state.db.verify_admin_login(&req.username, &req.password) {
+async fn api_login(
+    State(state): State<Arc<PanelState>>,
+    headers: HeaderMap,
+    Json(req): Json<LoginReq>,
+) -> Response {
+    let ip_key = format!("login:{}", client_ip_key(&headers));
+    if let Err(retry_after) = state.auth_limiter.check_allowed(&ip_key) {
+        return rate_limited_response(retry_after);
+    }
+
+    let db = Arc::clone(&state.db);
+    let user = req.username.clone();
+    let pass = req.password.clone();
+    let ok = tokio::task::spawn_blocking(move || db.verify_admin_login(&user, &pass))
+        .await
+        .unwrap_or(false);
+
+    if !ok {
+        state.auth_limiter.record_failure(&ip_key);
         return (
             StatusCode::UNAUTHORIZED,
             Json(serde_json::json!({ "error": "invalid credentials" })),
         )
             .into_response();
     }
+
+    state.auth_limiter.reset(&ip_key);
     let token = state.sign_session_token(&req.username);
-    let cookie =
-        format!("{SESSION_COOKIE}={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=604800");
+    let cookie = state.format_session_cookie(&token, 604800, state.is_https_request(&headers));
     let mut resp = Json(serde_json::json!({
         "username": req.username,
         "token": token
@@ -237,14 +428,59 @@ async fn api_login(State(state): State<Arc<PanelState>>, Json(req): Json<LoginRe
     resp
 }
 
-async fn api_logout() -> Response {
+async fn api_logout(State(state): State<Arc<PanelState>>, headers: HeaderMap) -> Response {
     let mut resp = Json(serde_json::json!({ "ok": true })).into_response();
-    if let Ok(hv) = HeaderValue::from_str(&format!(
-        "{SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0"
-    )) {
+    let cookie = state.format_session_cookie("", 0, state.is_https_request(&headers));
+    if let Ok(hv) = HeaderValue::from_str(&cookie) {
         resp.headers_mut().insert(header::SET_COOKIE, hv);
     }
     resp
+}
+
+#[derive(Deserialize)]
+struct ChangePasswordReq {
+    old_password: String,
+    new_password: String,
+}
+
+async fn api_change_password(
+    State(state): State<Arc<PanelState>>,
+    headers: HeaderMap,
+    Json(req): Json<ChangePasswordReq>,
+) -> Response {
+    let username = match state.require_admin(&headers) {
+        Ok(u) => u,
+        Err(r) => return r,
+    };
+    let db = Arc::clone(&state.db);
+    let user_clone = username.clone();
+    let res = tokio::task::spawn_blocking(move || {
+        db.change_admin_password(&user_clone, &req.old_password, &req.new_password)
+    })
+    .await;
+
+    match res {
+        Ok(Ok(())) => {
+            let token = state.sign_session_token(&username);
+            let cookie =
+                state.format_session_cookie(&token, 604800, state.is_https_request(&headers));
+            let mut resp = Json(serde_json::json!({ "ok": true, "token": token })).into_response();
+            if let Ok(hv) = HeaderValue::from_str(&cookie) {
+                resp.headers_mut().insert(header::SET_COOKIE, hv);
+            }
+            resp
+        }
+        Ok(Err(e)) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
 }
 
 async fn api_me(State(state): State<Arc<PanelState>>, headers: HeaderMap) -> Response {
@@ -256,15 +492,26 @@ async fn api_me(State(state): State<Arc<PanelState>>, headers: HeaderMap) -> Res
 
 async fn api_node_register(
     State(state): State<Arc<PanelState>>,
+    headers: HeaderMap,
     Json(req): Json<RegisterNodeRequest>,
 ) -> Response {
+    let ip_key = format!("reg:{}", client_ip_key(&headers));
+    if let Err(retry_after) = state.auth_limiter.check_allowed(&ip_key) {
+        return rate_limited_response(retry_after);
+    }
     match state.db.register_node_with_bootstrap(&req) {
-        Ok(res) => Json(res).into_response(),
-        Err(e) => (
-            StatusCode::UNAUTHORIZED,
-            Json(serde_json::json!({ "error": e.to_string() })),
-        )
-            .into_response(),
+        Ok(res) => {
+            state.auth_limiter.reset(&ip_key);
+            Json(res).into_response()
+        }
+        Err(e) => {
+            state.auth_limiter.record_failure(&ip_key);
+            (
+                StatusCode::UNAUTHORIZED,
+                Json(serde_json::json!({ "error": e.to_string() })),
+            )
+                .into_response()
+        }
     }
 }
 
@@ -284,7 +531,7 @@ async fn control_ws_handler(
 async fn handle_node_control_ws(state: Arc<PanelState>, node_id: String, socket: WebSocket) {
     let (mut ws_tx, mut ws_rx) = socket.split();
     let (cmd_tx, mut cmd_rx) = mpsc::channel::<PanelToNodeMsg>(64);
-    state.hub.register_connection(&node_id, cmd_tx.clone());
+    let conn_id = state.hub.register_connection(&node_id, cmd_tx.clone());
 
     // Push latest policy immediately upon connect so node converges fast.
     if let Ok(latest) = state.db.latest_policy() {
@@ -370,9 +617,12 @@ async fn handle_node_control_ws(state: Arc<PanelState>, node_id: String, socket:
     }
 
     writer_task.abort();
-    state.hub.unregister_connection(&node_id);
-    let _ = state.db.set_node_status(&node_id, NodeStatus::Offline);
-    debug!(node_id = %node_id, "Edge node disconnected from Panel control WSS");
+    if state.hub.unregister_connection(&node_id, conn_id) {
+        let _ = state.db.set_node_status(&node_id, NodeStatus::Offline);
+        debug!(node_id = %node_id, conn_id, "Edge node disconnected from Panel control WSS");
+    } else {
+        debug!(node_id = %node_id, conn_id, "Superseded Edge WSS slot closed; active slot remains online");
+    }
 }
 
 async fn live_ws_handler(

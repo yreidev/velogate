@@ -14,7 +14,8 @@ use vg_proto::auth::now_unix_secs;
 use vg_proto::headers::{X_VG_ACK_BASE, X_VG_ACK_BLOBS, X_VG_ACK_CHUNKS, X_VG_RESP_DICT};
 use vg_proto::{
     ControlFrame, HeaderDictDecoder, RespPref, TunnelRequestHead, TunnelResponseHead, VgEncoding,
-    decode_payload, encode_framed, strip_vg_headers, tenant_scope_from_headers, verify_auth,
+    decode_payload, encode_framed, sign_server_challenge, strip_vg_headers,
+    tenant_scope_from_headers, verify_auth,
 };
 use vg_sse::{BoxedBody, boxed_full};
 
@@ -134,7 +135,7 @@ async fn handle_quic_connection(
         .await
         .context("failed accepting control stream")?;
     let hello: ControlFrame = read_framed(&mut ctrl_recv, MAX_CONTROL_FRAME_BYTES).await?;
-    let node_id = match hello {
+    let (node_id, server_sig_opt) = match hello {
         ControlFrame::AuthHello {
             node_id,
             req_id,
@@ -160,7 +161,41 @@ async fn handle_quic_connection(
                 let _ = ctrl_send.finish();
                 anyhow::bail!("QUIC origin-link auth failed: {e}");
             }
-            node_id
+            (node_id, None)
+        }
+        ControlFrame::AuthHelloV2 {
+            node_id,
+            req_id,
+            auth_token,
+            client_nonce,
+        } => {
+            if !state.config.origin.shared_secret.is_empty()
+                && let Err(e) = verify_auth(
+                    &state.config.origin.shared_secret,
+                    &node_id,
+                    &req_id,
+                    &auth_token,
+                    now_unix_secs(),
+                    state.config.origin.auth_max_skew_secs,
+                )
+            {
+                let _ = write_framed(
+                    &mut ctrl_send,
+                    &ControlFrame::AuthErr {
+                        reason: e.to_string(),
+                    },
+                )
+                .await;
+                let _ = ctrl_send.finish();
+                anyhow::bail!("QUIC origin-link mutual auth failed: {e}");
+            }
+            let sig = sign_server_challenge(
+                &state.config.origin.shared_secret,
+                &node_id,
+                &req_id,
+                &client_nonce,
+            );
+            (node_id, Some(sig))
         }
         _ => {
             let _ = write_framed(
@@ -175,14 +210,22 @@ async fn handle_quic_connection(
         }
     };
 
-    write_framed(
-        &mut ctrl_send,
-        &ControlFrame::AuthOk {
+    let ok_frame = match server_sig_opt {
+        Some(server_sig) => ControlFrame::AuthOkV2 {
+            capabilities: state.capabilities.clone(),
+            server_sig,
+        },
+        None => ControlFrame::AuthOk {
             capabilities: state.capabilities.clone(),
         },
-    )
-    .await?;
-    info!(node = %node_id, %remote, "Authenticated Edge QUIC origin-link tunnel");
+    };
+    write_framed(&mut ctrl_send, &ok_frame).await?;
+    info!(
+        node = %node_id,
+        %remote,
+        mutual_auth = server_sig_opt.is_some(),
+        "Authenticated Edge QUIC origin-link tunnel"
+    );
 
     let (ctrl_tx, mut ctrl_rx) = mpsc::channel::<ControlFrame>(256);
 
