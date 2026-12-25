@@ -823,6 +823,24 @@ async fn e2e_m3_bidirectional_zstd_to_gzip_transcode_and_passthrough_raw_down_by
     let bi_trace = bi_traces.first().expect("live trace emitted");
     assert_eq!(bi_trace.return_encoding, "zstd(sse-v1)->gzip");
     assert_eq!(
+        bi_trace.conn_card.transport, "quic",
+        "QUIC origin-link trace must report transport=quic"
+    );
+    assert!(
+        bi_trace.conn_card.tcp_out_bytes > 0 && bi_trace.conn_card.segs_out > 0,
+        "QUIC trace must capture real non-zero quinn UDP TX bytes & datagrams: {:?}",
+        bi_trace.conn_card
+    );
+    assert!(
+        bi_trace.conn_card.l3_out_est >= bi_trace.conn_card.tcp_out_bytes,
+        "QUIC L3 OUT estimate must include IP+UDP header overhead"
+    );
+    assert_eq!(
+        bi_trace.client_out_bytes,
+        gz_bytes.len() as u64,
+        "leg 4 client_out_bytes must match exact gzipped wire bytes delivered to client"
+    );
+    assert_eq!(
         bi_trace.raw_down_bytes,
         plain_bi.len() as u64,
         "transcode mode must record exact plaintext SSE bytes"
@@ -917,6 +935,8 @@ async fn e2e_m3_bidirectional_zstd_to_gzip_transcode_and_passthrough_raw_down_by
     let out_traces = out_state.telemetry.recent_traces(5);
     let out_trace = out_traces.first().expect("passthrough trace emitted");
     assert_eq!(out_trace.return_encoding, "gzip");
+    assert_eq!(out_trace.conn_card.transport, "tcp");
+    assert_eq!(out_trace.client_out_bytes, gz_out_bytes.len() as u64);
     assert_eq!(
         out_trace.raw_down_bytes,
         plain_out.len() as u64,
@@ -929,4 +949,123 @@ async fn e2e_m3_bidirectional_zstd_to_gzip_transcode_and_passthrough_raw_down_by
         out_trace.raw_down_bytes,
         out_trace.wire_down_bytes
     );
+}
+
+#[tokio::test]
+async fn e2e_m3_quic_origin_restart_zero_502_auto_reconnect() {
+    let recorded = Arc::new(Mutex::new(Vec::new()));
+    let gw_addr = start_echo_gw(Arc::clone(&recorded)).await;
+
+    // 1. Start Origin #1 on ephemeral TCP & UDP ports
+    let origin1 = OriginServer::bind(make_origin_cfg(gw_addr, true))
+        .await
+        .unwrap();
+    let origin_http_addr = origin1.local_addr;
+    let origin_quic_addr = origin1.quic_local_addr.expect("QUIC listener bound");
+    let (stop1_tx, stop1_rx) = tokio::sync::oneshot::channel();
+    let origin1_task = tokio::spawn(async move {
+        let _ = origin1.serve_until(stop1_rx).await;
+    });
+
+    let edge_cfg = EdgeConfig {
+        node: EdgeNodeConfig {
+            name: "edge-m3-quic-restart".into(),
+            billing_mode: BillingMode::Bidirectional,
+            wan_iface: "lo".into(),
+            state_dir: std::env::temp_dir().join("vg-m3-edge-quic-restart"),
+        },
+        listen: ListenConfig {
+            addr: "127.0.0.1:0".into(),
+        },
+        mode: EdgeModeConfig {
+            role: EdgeRole::ServerProxy,
+        },
+        origin: EdgeOriginLinkConfig {
+            url: format!("http://{origin_http_addr}"),
+            shared_secret: SECRET.into(),
+            id: Some("origin-restart-test".into()),
+            capability_refresh_secs: 60,
+            request_timeout_secs: 15,
+            transport: OriginTransportMode::OriginLinkQuic,
+            quic_addr: Some(origin_quic_addr.to_string()),
+            fail_threshold: 2,
+            cooldown_secs: 15,
+        },
+        origins: Vec::new(),
+        hub: None,
+        limits: EdgeLimitsConfig {
+            base_cache_mb: 16,
+            min_compress_bytes: 1024,
+            ..Default::default()
+        },
+        return_policy: ReturnPolicyConfig::default(),
+    };
+    let edge = EdgeServer::bind(edge_cfg).await.unwrap();
+    let edge_addr = edge.local_addr;
+    let edge_state = Arc::clone(&edge.state);
+    tokio::spawn(async move {
+        let _ = edge.serve().await;
+    });
+
+    let client = build_origin_client();
+    let payload = Bytes::from("QUIC Origin restart zero-502 verification payload. ".repeat(120));
+
+    // Request #1 establishes live QUIC session with Origin #1
+    let req1 = Request::builder()
+        .method(Method::POST)
+        .uri(format!("http://{edge_addr}/v1/messages"))
+        .header(CONTENT_TYPE, "application/json")
+        .header(AUTHORIZATION, "Bearer sk-quic-restart")
+        .body(boxed_full(payload.clone()))
+        .unwrap();
+    let r1 = client.request(req1).await.unwrap();
+    assert_eq!(r1.status(), StatusCode::OK);
+    let _ = r1.into_body().collect().await.unwrap();
+
+    // 2. Gracefully stop Origin #1 (sends QUIC CONNECTION_CLOSE) and restart Origin #2 on exact same ports
+    let _ = stop1_tx.send(());
+    let _ = origin1_task.await;
+
+    let mut cfg2 = make_origin_cfg(gw_addr, true);
+    cfg2.origin.listen_addr = origin_http_addr.to_string();
+    cfg2.origin.quic_listen_addr = Some(origin_quic_addr.to_string());
+    let origin2 = OriginServer::bind(cfg2).await.unwrap();
+    tokio::spawn(async move {
+        let _ = origin2.serve().await;
+    });
+
+    // 3. Immediately send Request #2 -> MUST return 200 OK with ZERO 502!
+    let req2 = Request::builder()
+        .method(Method::POST)
+        .uri(format!("http://{edge_addr}/v1/messages"))
+        .header(CONTENT_TYPE, "application/json")
+        .header(AUTHORIZATION, "Bearer sk-quic-restart")
+        .body(boxed_full(payload.clone()))
+        .unwrap();
+    let r2 = client.request(req2).await.unwrap();
+    assert_eq!(
+        r2.status(),
+        StatusCode::OK,
+        "First request immediately after Origin QUIC restart must auto-reconnect with zero 502"
+    );
+    let b2 = r2.into_body().collect().await.unwrap().to_bytes();
+    assert!(std::str::from_utf8(&b2).unwrap().contains("M3 verified ok"));
+
+    // 4. Request #3 reuses the fresh QUIC tunnel cleanly with real quinn stats
+    let req3 = Request::builder()
+        .method(Method::POST)
+        .uri(format!("http://{edge_addr}/v1/messages"))
+        .header(CONTENT_TYPE, "application/json")
+        .header(AUTHORIZATION, "Bearer sk-quic-restart")
+        .body(boxed_full(payload))
+        .unwrap();
+    let r3 = client.request(req3).await.unwrap();
+    assert_eq!(r3.status(), StatusCode::OK);
+    let _ = r3.into_body().collect().await.unwrap();
+
+    let traces = edge_state.telemetry.recent_traces(5);
+    let latest = traces.first().expect("trace recorded");
+    assert_eq!(latest.conn_card.transport, "quic");
+    assert!(latest.conn_card.connection_reused);
+    assert!(latest.conn_card.tcp_out_bytes > 0);
 }

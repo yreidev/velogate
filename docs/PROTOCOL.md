@@ -66,6 +66,8 @@
 | `x-vg-delta+zstd` | 未抠图，Zstd Prefix Delta 压缩 |
 | `x-vg-skel+zstd` | 已抠图骨架 + 普通 Zstd |
 | `x-vg-skel+delta+zstd` | 已抠图骨架 + Zstd Prefix Delta |
+| `x-vg-cdc+zstd` | 未抠图，M3 FastCDC 内容寻址分块 + Zstd（冷启动/超窗/中段编辑） |
+| `x-vg-skel+cdc+zstd` | 已抠图骨架 + M3 FastCDC 内容寻址分块 + Zstd |
 | `x-vg-skel` | 已抠图骨架（未压缩，命中负压缩保护） |
 
 ### 2.2 能力探活与自动降级透传（`GET /__vg/capabilities`）
@@ -98,10 +100,13 @@
 | `X-VG-New-Blobs` | Edge -> Origin | 正文内联的新附件切点 `offset:len:sha256,...`（可选；供 Origin 零重新扫描校验入库并与 Edge 对齐去图骨架缓存） |
 | `X-VG-Resp-Pref` | Edge -> Origin | 告知源站回程编码偏好：`raw` / `gzip:1` / `br:4` / `zstd:1` + 可选 `;dict=<id>` 与 `;batch=20,1536` |
 | `X-VG-Resp-Dict` | Origin -> Edge | 确认本次回程实际启用的静态 Zstd 字典 ID（Origin 不识别请求字典时省略该头并降级回无字典 `zstd:1`） |
-| `X-VG-Retry` | Origin -> Edge | 随 `409 Conflict` 返回：`missing-base` / `missing-blob` / `hash-mismatch` |
+| `X-VG-Raw-Down-Bytes` | Origin -> Edge | 精确上报回程压缩前原始明文字节数（已知长度走响应头、HTTP/1.1 & H2 流式走 `Trailer` 配合 Edge 注入 `TE: trailers`，QUIC 走 Stream 0 `ControlFrame::RespStats`；Edge 拦截消费后剥离不透传客户端） |
+| `X-VG-Retry` | Origin -> Edge | 随 `409 Conflict` 返回：`missing-base` / `missing-blob` / `missing-chunk` / `hash-mismatch` |
 | `X-VG-Missing-Blobs` | Origin -> Edge | `missing-blob` 时精确列出缺失附件下标，避免整批失效并支持 M2 精细增量补传 |
+| `X-VG-Missing-Chunks` | Origin -> Edge | `missing-chunk` 时精确列出缺失 FastCDC 块下标，供 Edge 精准清理 `EdgeChunkIndex` 并静默自愈 |
 | `X-VG-Ack-Base` | Origin -> Edge | 显式确认本次已实际写入 Origin `BaseCache` 的去图骨架 `SHA-256`，供 Edge 标记可引用基准（未存则省略） |
 | `X-VG-Ack-Blobs` | Origin -> Edge | 确认本次已成功入库的附件摘要，供 Edge 更新索引（M2 直连支持经 `103 Early Hints` 提前返回，否则随正式响应头返回） |
+| `X-VG-Ack-Chunks` | Origin -> Edge | 确认本次已成功入库 Origin `ChunkCache` 的 FastCDC 分块摘要，供 Edge 更新零原文 `EdgeChunkIndex` |
 
 ### 2.4 端到端时序与 409 自愈流程
 
@@ -151,7 +156,8 @@ sequenceDiagram
 
 | 场景 | Edge `billing_mode` | `X-VG-Resp-Pref` | Edge 回程动作 | 收益 |
 |---|---|---|---|---|
-| 客户端命中回程压缩 | `out_only` 或 `bidirectional` | `<client_enc>`（双向且开微批时附 `;batch=...`） | **零解压直接流式透传** | 双向省 IN+OUT；单向省 Edge 压缩 CPU（特别适合低配前置） |
+| 客户端命中 `br`/`zstd` 实测白名单，或单向计费命中 `gzip` 白名单 | `out_only` 或 `bidirectional` | `<client_enc>`（开微批时附 `;batch=...`） | **零解压直接流式透传**（通过 `X-VG-Raw-Down-Bytes` / Trailer / `RespStats` 精确记账压缩前明文字节） | 双向省 IN+OUT；单向省 Edge 压缩 CPU（特别适合低配前置） |
+| 客户端命中 `gzip` 白名单且源站支持 `sse-v1` 字典 | `bidirectional` | `zstd:1;dict=sse-v1;batch=...` | **实时流式转码 `zstd(sse-v1) → gzip`**（`Z_SYNC_FLUSH`） | 回程 IN 吃满 `zstd(sse-v1)` 高压缩比，回程 OUT 继续吐 `gzip` 省双计费出站 |
 | 客户端需吐明文 | `out_only` | `raw` | 原样流式透传 | IN 免费，零延迟与 CPU |
 | 客户端需吐明文 | `bidirectional` | `zstd:1`（可选 `;dict=<id>`） | **Edge 流式解压后吐明文** | 省掉双向机 80%~95% 回程 IN |
 
@@ -177,4 +183,5 @@ sequenceDiagram
 - 建连握手一次完成节点认证（省掉每请求 `X-VG-Auth`）；
 - 静态 + 动态高频请求头字典编码（`Authorization`、`User-Agent`、API 版本头压为 2 字节 ID）；
 - 二进制紧凑帧头（`postcard`）+ 短 Blob ID / 原始 32 字节摘要，将元数据压至几十字节级，冲击 150×~200× 综合去程压缩比；
-- 内置控制帧支持 Origin 入库后即时异步回推 `AckBlobs`（取代 `103 Early Hints`），并支持对超大单附件（如 `>= 2 MiB`）发起轻量 `HasBlobs` 预探。
+- 内置控制帧支持 Origin 入库后即时异步回推 `AckBlobs`（取代 `103 Early Hints`）、流结束后经 Stream 0 回报精确压缩前明文字节的 `RespStats`，并支持对超大单附件（如 `>= 2 MiB`）发起轻量 `HasBlobs` 预探；
+- **零 502 平滑重启与断链自愈（`v0.1.4`）**：Origin 收到 `SIGTERM`/`SIGINT` 时主动发送 QUIC `CONNECTION_CLOSE`（reason = `origin-restart`）并短暂等待清空；Edge 侧将 QUIC keepalive 收紧至 `5 s` / 空闲超时 `15 s`，在 Stream 0 控制流关闭时立即剔除陈旧会话，并在发送请求前遭遇旧隧道失效（尚未收到任何响应头）时**自动重连并静默重试 1 次**，确保源站重启升级期间客户端零 `502 Bad Gateway`。

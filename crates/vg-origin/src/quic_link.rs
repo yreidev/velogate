@@ -54,21 +54,40 @@ impl QuicLinkListener {
     }
 
     pub async fn serve(self) {
+        let (_tx, rx) = tokio::sync::oneshot::channel::<()>();
+        self.serve_until(rx).await;
+    }
+
+    pub async fn serve_until(self, mut shutdown: tokio::sync::oneshot::Receiver<()>) {
         info!(addr = %self.local_addr, "VeloGate Origin QUIC origin-link listening");
-        while let Some(incoming) = self.endpoint.accept().await {
-            let state = Arc::clone(&self.state);
-            tokio::spawn(async move {
-                match incoming.await {
-                    Ok(conn) => {
-                        if let Err(e) = handle_quic_connection(state, conn).await {
-                            debug!(error = %e, "QUIC origin-link connection ended");
-                        }
-                    }
-                    Err(e) => {
-                        debug!(error = %e, "QUIC origin-link handshake failed");
-                    }
+
+        loop {
+            tokio::select! {
+                _ = &mut shutdown => {
+                    info!(addr = %self.local_addr, "Shutting down QUIC origin-link cleanly (sending CONNECTION_CLOSE)");
+                    self.endpoint.close(0u32.into(), b"origin-restart");
+                    let _ = tokio::time::timeout(Duration::from_millis(200), self.endpoint.wait_idle()).await;
+                    break;
                 }
-            });
+                incoming_opt = self.endpoint.accept() => {
+                    let Some(incoming) = incoming_opt else {
+                        break;
+                    };
+                    let state = Arc::clone(&self.state);
+                    tokio::spawn(async move {
+                        match incoming.await {
+                            Ok(conn) => {
+                                if let Err(e) = handle_quic_connection(state, conn).await {
+                                    debug!(error = %e, "QUIC origin-link connection ended");
+                                }
+                            }
+                            Err(e) => {
+                                debug!(error = %e, "QUIC origin-link handshake failed");
+                            }
+                        }
+                    });
+                }
+            }
         }
     }
 }

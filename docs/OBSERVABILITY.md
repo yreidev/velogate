@@ -8,25 +8,42 @@
 
 保留 Nginx 后，VeloGate Edge 通过两层互补数据提供精确的真实计费观测：
 
-### 1.1 外网网卡真实账单（`/proc/net/dev`）
+### 1.1 外网网卡真实账单（`/proc/net/dev`）与 4 段双向计费拆分
 - 每 `10 s` 采集一次指定外网网卡（如 `eth0`/`ens3`）的 `tx_bytes / rx_bytes / tx_packets / rx_packets` 增量，与云商机房计费面板几乎 1:1 吻合；
-- 若前置机同机混跑其它非 AI 网络服务，WebUI 将「整机网卡总出站」与「VeloGate 纯 AI 流量（应用层 + 回源 `TCP_INFO`）」同屏叠画，既可暴露包头/纯 ACK/重传占比，也可直观拆分 AI 业务与同机其它服务的账单占比。
+- **4 段双向计费精确记账（`v0.1.4`）**：除去程入站 `raw_up_bytes`、去程回源 `wire_up_bytes`（及 L3 估算 `origin_l3_out_est_bytes`）、回程回源 `wire_down_bytes`（及压缩前明文 `raw_down_bytes`）外，显式采集第 4 段 **Edge → 客户端实际出站 `client_out_bytes`**，并单独汇总命中 Delta / FastCDC / Blob 去重的 **稳态去程 `steady_raw_up_bytes` / `steady_wire_up_bytes`**，避免首轮冷启动随机大图拉低整体压缩比读数；
+- **多服务混跑宿主机清晰拆分**：若前置机同机混跑其它非 AI 服务（如代理节点、控制台面板等），总览页主图默认同屏绘制「原始去程 vs 应用层压缩后 vs VeloGate L3 出站（回源 L3 + 客端 OUT）」防止同机百 MB 噪声压扁坐标轴，同时提供一键「叠加整机 TX」开关并在 KPI 卡片与排行表显式展示 **VeloGate 占整机网卡 TX 百分比**。
 
-### 1.2 回源 `TCP_INFO` 精确包级观测
-Edge 直接持有发往 Origin 的外网 TCP socket，在请求起止通过 Linux `getsockopt(IPPROTO_TCP, TCP_INFO)` 采集内核差值：
+### 1.2 回源双传输精确包级观测（TCP `TCP_INFO` + QUIC `quinn::Connection::stats()`）
+每条 `LiveTraceSample.conn_card` 携带 `transport: "tcp" | "quic"` 标识，按实际回源传输后端采集真实传输层增量（无占位公式）：
+
+#### A. HTTP/1.1 / HTTP/2（`transport = "tcp"`）
+Edge 在请求起止通过 Linux `getsockopt(IPPROTO_TCP, TCP_INFO)` 采集内核差值：
 
 | 指标 | 计算方式 | 说明 |
 |---|---|---|
-| `connection_reused` | 请求序号 `> 1` | 确认是否免除了跨国 TCP + TLS 握手出站 |
+| `connection_reused` | 请求序号 `> 1` 且 `socket_id` 相同 | 确认是否免除了跨国 TCP + TLS 握手出站 |
 | `tcp_out_bytes` / `tcp_in_bytes` | `Δ tcpi_bytes_sent` / `Δ tcpi_bytes_received` | TCP 净荷出/入站字节 |
 | `segs_out / segs_in` | `Δ tcpi_segs_out` / `Δ tcpi_segs_in` | 出/入站总 TCP 段数 |
 | `data_segs_out` | `Δ tcpi_data_segs_out` | 携带数据的出站段数 |
 | `pure_ack_est` | `max(0, segs_out - data_segs_out)` | 纯 ACK 估算（大包传输隐性 OUT 成本） |
-| `retrans_segs` | `Δ tcpi_total_retrans` | 重传段数（贵线双倍计费预警） |
+| `retrans_segs` | `Δ tcpi_total_retrans` | TCP 重传段数（贵线双倍计费预警，`>= 3` 触发 `high_retrans`） |
 | `l3_out_est` | `tcp_out_bytes + segs_out * hdr_len` | L3 出站估算（IPv4+TCP+TS=`52 B`，IPv6+TCP+TS=`72 B`） |
 | `origin_link_up_bytes` | 实际写入回源流的净荷字节 | 去程应用层实际出站 |
 
-> **多路复用归因原则**：HTTP/1.1 Keep-Alive 串行请求为精确单请求差值；多路复用并发流明确标注 `scope = "conn_shared"`，只呈现连接级 L3 窗口 + 单流应用层字节，严禁伪造单流内核计数。
+#### B. QUIC `origin-link` 长隧道（`transport = "quic"`，`v0.1.4`）
+Edge 在 QUIC 请求发送前与响应流结束时分别采集 `quinn::Connection::stats()` 差值，映射到统一 `TcpConnCard` 结构并在 WebUI 动态渲染为 QUIC 指标标签：
+
+| 字段 | QUIC 真实采集来源（`quinn::ConnectionStats`） | 说明 |
+|---|---|---|
+| `connection_reused` | 同 `stable_id` 且发送前 `udp_tx.datagrams > 0` | 确认命中常驻 QUIC 隧道复用（0 握手开销） |
+| `tcp_out_bytes` / `tcp_in_bytes` | `Δ udp_tx.bytes` / `Δ udp_rx.bytes` | 真实 UDP 加密净荷出/入站字节 |
+| `segs_out` / `segs_in` | `Δ udp_tx.datagrams` / `Δ udp_rx.datagrams` | 真实出/入站 UDP 数据报数量 |
+| `data_segs_out` / `pure_ack_est` | `Δ frame_tx.stream` / `Δ frame_tx.acks` | 真实发送的 QUIC `STREAM` 帧 / `ACK` 帧数 |
+| `retrans_segs` | `Δ path.lost_packets` | 真实 QUIC 丢包重传数（`>= 3` 触发 `high_retrans` 异常事件） |
+| `l3_out_est` | `udp_out + dgrams_out * hdr_len` | L3 出站估算（IPv4+UDP=`28 B`，IPv6+UDP=`48 B`） |
+| `rtt_us` | `path.rtt` | QUIC 路径平滑 RTT（微秒） |
+
+> **多路复用归因原则**：HTTP/1.1 Keep-Alive 串行请求为精确单请求差值（`scope = "per_request"`）；H2 与 QUIC 多路复用并发流明确标注 `scope = "conn_shared"`，只呈现连接级实测增量窗口 + 单流应用层字节，严禁伪造单流内核计数。
 
 ---
 
@@ -89,11 +106,16 @@ erDiagram
         int wire_up_bytes
         int raw_down_bytes
         int wire_down_bytes
+        int client_out_bytes
+        int steady_raw_up_bytes
+        int steady_wire_up_bytes
         int nic_tx_bytes
         int nic_rx_bytes
         int origin_l3_out_est_bytes
         int origin_retrans_segs
         int retry_409_count
+        int delta_hits
+        int blob_hits
     }
 
     ANOMALY_EVENTS {
@@ -115,7 +137,7 @@ erDiagram
 
 | 页面 | 核心内容与关键交互 |
 |---|---|
-| **1. 省流账单总览（Overview）** | 原始总流量 vs 压缩后应用层 vs 真实外网网卡 OUT（`/proc/net/dev`）对比曲线；去程/回程综合压缩比；按 `out_only`/`bidirectional` 节点分组效率榜；409 自愈率与回源重传率。 |
+| **1. 省流账单总览（Overview）** | 原始总流量 vs 应用层压缩后 vs VeloGate L3 出站（含一键叠加整机网卡 TX）对比曲线；去程综合/稳态压缩比与回程客端 OUT（4 段双向计费）；VeloGate 占整机网卡 TX 比例；按 `out_only`/`bidirectional` 节点分组效率榜；409 自愈率与回源重传/丢包数。 |
 | **2. 节点管理（Nodes）** | Edge / Origin 在线状态、RTT、计费模式、RSS 内存与缓存水位条（Base LRU / Blob 索引 / Origin Blob 池）、压缩队列状态；**一键新增前置节点**（生成带 Bootstrap Token 的启动命令、`systemd` 模板及可直接粘贴的 `nginx.conf` 黄金片段）；一键排水/全量旁路保底开关。 |
-| **3. 实时诊断（Live Inspector）** | 按需向选中 Edge 订阅实时请求流（支持按路径、压缩模式、409、重传、Key 脱敏前缀、UA 筛选）；点击展开双栏抽屉——左侧为**回源连接流量卡**（连接复用、TCP 出/入站、L3 出站估算、出/入站段、数据段、纯 ACK、重传、`origin-link` 上行），右侧为**去程抠图/Delta/回程压缩拆解与 6 段 ms 耗时瀑布**。 |
+| **3. 实时诊断（Live Inspector）** | 按需向选中 Edge 订阅实时请求流（支持按路径、压缩模式、409、重传、Key 脱敏前缀、UA 筛选）；点击展开双栏抽屉——左侧为**动态双协议连接流量卡**（TCP `TCP_INFO` 或 QUIC `quinn` 真实 UDP 出/入站、数据报、STREAM/ACK 帧、L3 估算、丢包重传与 `origin-link` 上行），右侧为**4 段双向计费拆解与 6 段 ms 耗时瀑布**。 |
 | **4. 策略与熔断中心（Policies & Kill-Switch）** | ① 全局与单节点策略热编辑（`billing_mode`、去程阈值、`max_window_log`、并发槽位、超时降级）；② 回程 UA 白名单（默认安全 `gzip level 1` 预设 + 独立 `br`/`zstd` 实测白名单 + SSE 微批/心跳开关）；③ **API Key 秒级熔断表**（输入 Key 或前缀，秒级推送全网 Edge 强制禁压或直通）；④ 多源站池与一致性哈希权重；⑤ 配置版本号历史与一键回滚。 |

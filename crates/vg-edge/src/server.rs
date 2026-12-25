@@ -50,7 +50,7 @@ use crate::caps::CapabilityTracker;
 use crate::control_client::{load_cached_policy, spawn_control_agent};
 use crate::http_client::SocketMonitor;
 use crate::origin_pool::{OriginPool, OriginTarget};
-use crate::quic_client::OriginQuicLink;
+use crate::quic_client::{OriginQuicLink, QuicStatsSnapshot};
 use crate::telemetry::{
     EdgeTelemetry, RawTcpInfo, key_fingerprint_from_headers, now_unix_ms, read_self_rss_bytes,
 };
@@ -428,7 +428,7 @@ struct TraceContext {
     connects_before: u64,
     concurrent_inflight: bool,
     is_multiplexed: bool,
-    quic_rtt_us: u32,
+    quic_stats_before: Option<QuicStatsSnapshot>,
 }
 
 struct OriginResponse {
@@ -442,7 +442,7 @@ struct OriginResponse {
     retry_reason: Option<RetryReason>,
     missing_indices: Vec<usize>,
     is_multiplexed: bool,
-    quic_rtt_us: u32,
+    quic_stats_before: Option<QuicStatsSnapshot>,
 }
 
 enum OriginCallError {
@@ -547,7 +547,7 @@ async fn handle_request(state: Arc<EdgeState>, req: Request<Incoming>) -> Respon
         connects_before: target.socket_monitor.connect_count(),
         concurrent_inflight: prev_inflight > 0,
         is_multiplexed: target.transport != OriginTransportMode::Http1,
-        quic_rtt_us: 0,
+        quic_stats_before: None,
     };
 
     let bypass_active = policy.bypass_all || state.local_bypass_override.load(Ordering::Acquire);
@@ -1119,7 +1119,7 @@ async fn handle_request(state: Arc<EdgeState>, req: Request<Incoming>) -> Respon
         };
         trace.origin_ttfb_ms = t_origin.elapsed().as_secs_f64() * 1000.0;
         trace.is_multiplexed = retry_resp.is_multiplexed;
-        trace.quic_rtt_us = retry_resp.quic_rtt_us;
+        trace.quic_stats_before = retry_resp.quic_stats_before;
         return finalize_edge_response(
             &state,
             &target,
@@ -1173,7 +1173,7 @@ async fn handle_request(state: Arc<EdgeState>, req: Request<Incoming>) -> Respon
 
     trace.origin_ttfb_ms = t_origin.elapsed().as_secs_f64() * 1000.0;
     trace.is_multiplexed = resp.is_multiplexed;
-    trace.quic_rtt_us = resp.quic_rtt_us;
+    trace.quic_stats_before = resp.quic_stats_before;
     finalize_edge_response(&state, &target, resp, tenant_scope, &return_decision, trace)
 }
 
@@ -1495,8 +1495,8 @@ async fn send_vg_request_to_target(
             )
             .await
         {
-            Ok((rhead, rbody, _wire_sent)) => {
-                return Ok(origin_response_from_quic(rhead, rbody, quic.rtt_us()));
+            Ok((rhead, rbody, _wire_sent, stats_before)) => {
+                return Ok(origin_response_from_quic(rhead, rbody, stats_before));
             }
             Err(e) => {
                 quic.invalidate().await;
@@ -1622,7 +1622,9 @@ async fn send_passthrough_bytes_to_target(
             )
             .await
         {
-            Ok((rhead, rbody, _)) => Ok(origin_response_from_quic(rhead, rbody, quic.rtt_us())),
+            Ok((rhead, rbody, _, stats_before)) => {
+                Ok(origin_response_from_quic(rhead, rbody, stats_before))
+            }
             Err(e) => {
                 quic.invalidate().await;
                 Err(OriginCallError::Transport(e.to_string()))
@@ -1692,7 +1694,7 @@ async fn forward_passthrough_bytes_with_failover(
                 target.mark_success();
                 trace.origin_ttfb_ms = t_origin.elapsed().as_secs_f64() * 1000.0;
                 trace.is_multiplexed = resp.is_multiplexed;
-                trace.quic_rtt_us = resp.quic_rtt_us;
+                trace.quic_stats_before = resp.quic_stats_before;
                 return finalize_edge_response(
                     state,
                     target,
@@ -1847,14 +1849,14 @@ fn origin_response_from_http(resp: Response<Incoming>, is_multiplexed: bool) -> 
         retry_reason,
         missing_indices,
         is_multiplexed,
-        quic_rtt_us: 0,
+        quic_stats_before: None,
     }
 }
 
 fn origin_response_from_quic(
     head: vg_proto::TunnelResponseHead,
     body: BoxedBody,
-    quic_rtt_us: u32,
+    quic_stats_before: QuicStatsSnapshot,
 ) -> OriginResponse {
     let status = StatusCode::from_u16(head.status).unwrap_or(StatusCode::BAD_GATEWAY);
     let mut headers = HeaderMap::new();
@@ -1882,7 +1884,7 @@ fn origin_response_from_quic(
         retry_reason,
         missing_indices: head.missing_indices,
         is_multiplexed: true,
-        quic_rtt_us,
+        quic_stats_before: Some(quic_stats_before),
     }
 }
 
@@ -1945,7 +1947,7 @@ fn finalize_edge_response(
                         Some(wire_counter),
                         None,
                         header_raw_down_hint,
-                        None,
+                        target.quic_link.clone(),
                     );
                     let mut builder = Response::builder()
                         .status(status)
@@ -1986,7 +1988,7 @@ fn finalize_edge_response(
                         Some(wire_counter),
                         Some(raw_counter),
                         header_raw_down_hint,
-                        None,
+                        target.quic_link.clone(),
                     );
                     let mut builder = Response::builder()
                         .status(status)
@@ -2097,20 +2099,25 @@ impl TelemetryBody {
                 .max(wire_down_bytes)
         };
 
-        let tcp_after = trace.socket_monitor.sample_latest();
-        let mut conn_card = trace.socket_monitor.observer().build_conn_card(
-            trace.tcp_before,
-            tcp_after,
-            trace.connects_before,
-            trace.wire_up_bytes,
-            wire_down_bytes,
-            trace.concurrent_inflight || trace.is_multiplexed,
-        );
-        if trace.quic_rtt_us > 0 {
-            conn_card.rtt_us = trace.quic_rtt_us;
-            conn_card.connection_reused = true;
-            conn_card.scope = "conn_shared".into();
-        }
+        let conn_card = if let Some(q_before) = trace.quic_stats_before {
+            let q_after = self.quic_link.as_ref().and_then(|q| q.stats_snapshot());
+            trace.socket_monitor.observer().build_quic_conn_card(
+                q_before,
+                q_after,
+                trace.wire_up_bytes,
+                wire_down_bytes,
+            )
+        } else {
+            let tcp_after = trace.socket_monitor.sample_latest();
+            trace.socket_monitor.observer().build_conn_card(
+                trace.tcp_before,
+                tcp_after,
+                trace.connects_before,
+                trace.wire_up_bytes,
+                wire_down_bytes,
+                trace.concurrent_inflight || trace.is_multiplexed,
+            )
+        };
 
         let sample = LiveTraceSample {
             req_id: trace.req_id,
@@ -2126,6 +2133,7 @@ impl TelemetryBody {
             wire_up_bytes: trace.wire_up_bytes,
             raw_down_bytes,
             wire_down_bytes,
+            client_out_bytes: self.out_bytes,
             retry_409: trace.retry_409,
             retry_reason: trace.retry_reason,
             key_fp: trace.key_fp,

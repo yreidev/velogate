@@ -136,11 +136,16 @@ impl OriginServer {
             _ => None,
         };
 
-        let quic_handle = self.quic_listener.map(|quic| {
-            tokio::spawn(async move {
-                quic.serve().await;
-            })
-        });
+        let (mut quic_stop_tx, quic_handle) = match self.quic_listener {
+            Some(quic) => {
+                let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+                let h = tokio::spawn(async move {
+                    quic.serve_until(rx).await;
+                });
+                (Some(tx), Some(h))
+            }
+            None => (None, None),
+        };
 
         info!(
             addr = %self.local_addr,
@@ -155,10 +160,13 @@ impl OriginServer {
         loop {
             let accept_res = tokio::select! {
                 _ = &mut shutdown => {
-                    conn_tasks.abort_all();
-                    if let Some(qh) = quic_handle {
-                        qh.abort();
+                    if let Some(tx) = quic_stop_tx.take() {
+                        let _ = tx.send(());
                     }
+                    if let Some(qh) = quic_handle {
+                        let _ = tokio::time::timeout(Duration::from_millis(350), qh).await;
+                    }
+                    conn_tasks.abort_all();
                     return Ok(());
                 }
                 res = self.listener.accept() => res,
@@ -208,7 +216,24 @@ impl OriginServer {
 
 pub async fn run_origin(config: OriginConfig) -> anyhow::Result<()> {
     let server = OriginServer::bind(config).await?;
-    server.serve().await
+    let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+    tokio::spawn(async move {
+        #[cfg(unix)]
+        {
+            use tokio::signal::unix::{SignalKind, signal};
+            if let Ok(mut sigterm) = signal(SignalKind::terminate()) {
+                tokio::select! {
+                    _ = sigterm.recv() => {},
+                    _ = tokio::signal::ctrl_c() => {},
+                }
+                let _ = tx.send(());
+                return;
+            }
+        }
+        let _ = tokio::signal::ctrl_c().await;
+        let _ = tx.send(());
+    });
+    server.serve_until(rx).await
 }
 
 fn verify_request_auth(

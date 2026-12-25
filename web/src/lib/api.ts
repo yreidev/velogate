@@ -43,6 +43,9 @@ export interface OverviewTotals {
   wire_up_bytes: number;
   raw_down_bytes: number;
   wire_down_bytes: number;
+  client_out_bytes: number;
+  steady_raw_up_bytes: number;
+  steady_wire_up_bytes: number;
   nic_tx_bytes: number;
   nic_rx_bytes: number;
   origin_l3_out_est_bytes: number;
@@ -59,6 +62,7 @@ export interface OverviewPoint {
   wire_up_bytes: number;
   raw_down_bytes: number;
   wire_down_bytes: number;
+  client_out_bytes: number;
   nic_tx_bytes: number;
   nic_rx_bytes: number;
   origin_l3_out_est_bytes: number;
@@ -76,6 +80,10 @@ export interface NodeEfficiencyRow {
   blob_saved_bytes: number;
   raw_down_bytes: number;
   wire_down_bytes: number;
+  client_out_bytes: number;
+  steady_raw_up_bytes: number;
+  steady_wire_up_bytes: number;
+  origin_l3_out_est_bytes: number;
   nic_tx_bytes: number;
   retry_409_count: number;
   origin_retrans_segs: number;
@@ -91,6 +99,7 @@ export interface OverviewResponse {
 }
 
 export interface TcpConnCard {
+  transport: string;
   scope: string;
   connection_reused: boolean;
   tcp_out_bytes: number;
@@ -128,6 +137,7 @@ export interface LiveTraceSample {
   wire_up_bytes: number;
   raw_down_bytes: number;
   wire_down_bytes: number;
+  client_out_bytes: number;
   retry_409: boolean;
   retry_reason?: string | null;
   key_fp: string;

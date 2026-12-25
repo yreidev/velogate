@@ -13,6 +13,7 @@ import {
   api,
   formatBytes,
   formatRatio,
+  formatSavedPct,
   formatTimeShort,
   liveWsUrl,
   type LiveTraceSample,
@@ -242,7 +243,9 @@ export function LiveInspectorPage() {
               <Card.Title className="text-base">
                 实时请求列表（{filtered.length}）
               </Card.Title>
-              <span className="text-xs text-muted">点击任意行查看 TCP_INFO 流量卡与耗时瀑布</span>
+              <span className="text-xs text-muted">
+                点击任意行查看 QUIC / TCP_INFO 连接流量卡与耗时瀑布
+              </span>
             </Card.Header>
             <Card.Content>
               {filtered.length === 0 ? (
@@ -292,9 +295,13 @@ export function LiveInspectorPage() {
                               {item.mode}
                             </span>
                             <span>回程: {item.return_encoding}</span>
-                            {item.conn_card.scope === 'conn_shared' ? (
+                            {item.conn_card.transport === 'quic' ? (
+                              <span className="rounded bg-accent/15 px-1.5 py-0.5 font-mono text-accent">
+                                QUIC origin-link
+                              </span>
+                            ) : item.conn_card.scope === 'conn_shared' ? (
                               <span className="rounded bg-warning/15 px-1.5 py-0.5 font-mono text-warning">
-                                origin-link
+                                H2 origin-link
                               </span>
                             ) : null}
                             <span className="font-mono">{item.key_fp}</span>
@@ -337,87 +344,157 @@ export function LiveInspectorPage() {
               </Card>
             ) : (
               <>
-                {/* TCP_INFO Card */}
-                <Card className="rounded-2xl">
-                  <Card.Header className="flex-row items-center justify-between">
-                    <div>
-                      <Card.Title className="flex items-center gap-1.5 text-base">
-                        <Wifi className="size-4 text-accent" />
-                        回源 TCP_INFO 连接流量卡
-                      </Card.Title>
-                      <Card.Description className="font-mono text-[11px]">
-                        req: {activeDetail.req_id}
-                      </Card.Description>
-                    </div>
-                    <Chip
-                      color={
-                        activeDetail.conn_card.scope === 'per_request'
-                          ? 'success'
-                          : 'warning'
-                      }
-                      size="sm"
-                      variant="soft"
-                    >
-                      {activeDetail.conn_card.scope === 'per_request'
-                        ? '精确单请求'
-                        : 'conn_shared'}
-                    </Chip>
-                  </Card.Header>
-                  <Card.Content>
-                    <div className="grid grid-cols-2 gap-2.5 text-xs tabular-nums">
-                      <MetricTile
-                        label="连接复用 (免握手)"
-                        value={activeDetail.conn_card.connection_reused ? '是 (Keep-Alive)' : '否 (新建连接)'}
-                      />
-                      <MetricTile
-                        label="内核 RTT"
-                        value={
-                          activeDetail.conn_card.rtt_us > 0
-                            ? `${(activeDetail.conn_card.rtt_us / 1000).toFixed(2)} ms`
-                            : '—'
-                        }
-                      />
-                      <MetricTile
-                        label="L3 出站估算"
-                        value={formatBytes(activeDetail.conn_card.l3_out_est)}
-                      />
-                      <MetricTile
-                        label="回源应用层上行"
-                        value={formatBytes(activeDetail.conn_card.origin_link_up_bytes)}
-                      />
-                      <MetricTile
-                        label="TCP 出 / 入站净荷"
-                        value={`${formatBytes(activeDetail.conn_card.tcp_out_bytes)} / ${formatBytes(activeDetail.conn_card.tcp_in_bytes)}`}
-                      />
-                      <MetricTile
-                        label="出 / 入站总段数"
-                        value={`${activeDetail.conn_card.segs_out} / ${activeDetail.conn_card.segs_in}`}
-                      />
-                      <MetricTile
-                        label="数据段 / 纯 ACK 估算"
-                        value={`${activeDetail.conn_card.data_segs_out} / ${activeDetail.conn_card.pure_ack_est}`}
-                      />
-                      <MetricTile
-                        danger={activeDetail.conn_card.retrans_segs > 0}
-                        label="重传段数 (双倍计费预警)"
-                        value={`${activeDetail.conn_card.retrans_segs}`}
-                      />
-                    </div>
-                  </Card.Content>
-                </Card>
+                {/* Real QUIC (quinn) / TCP_INFO Connection Card */}
+                {(() => {
+                  const card = activeDetail.conn_card;
+                  const isQuic = card.transport === 'quic';
+                  return (
+                    <Card className="rounded-2xl">
+                      <Card.Header className="flex-row items-center justify-between gap-2">
+                        <div>
+                          <Card.Title className="flex items-center gap-1.5 text-base">
+                            <Wifi className="size-4 text-accent" />
+                            {isQuic
+                              ? '回源 QUIC (quinn) 真实连接流量卡'
+                              : '回源 TCP_INFO 连接流量卡'}
+                          </Card.Title>
+                          <Card.Description className="font-mono text-[11px]">
+                            req: {activeDetail.req_id}
+                          </Card.Description>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <Chip
+                            color={isQuic ? 'accent' : 'default'}
+                            size="sm"
+                            variant="soft"
+                          >
+                            {isQuic ? 'QUIC' : 'TCP'}
+                          </Chip>
+                          <Chip
+                            color={
+                              card.scope === 'per_request' ? 'success' : 'warning'
+                            }
+                            size="sm"
+                            variant="soft"
+                          >
+                            {card.scope === 'per_request'
+                              ? '精确单请求'
+                              : '多路复用'}
+                          </Chip>
+                        </div>
+                      </Card.Header>
+                      <Card.Content>
+                        <div className="grid grid-cols-2 gap-2.5 text-xs tabular-nums">
+                          <MetricTile
+                            label={isQuic ? '隧道复用 (免握手)' : '连接复用 (免握手)'}
+                            value={
+                              isQuic
+                                ? card.connection_reused
+                                  ? '是 (QUIC 长连接复用)'
+                                  : '否 (新建 QUIC 隧道)'
+                                : card.connection_reused
+                                  ? '是 (Keep-Alive)'
+                                  : '否 (新建连接)'
+                            }
+                          />
+                          <MetricTile
+                            label={isQuic ? 'QUIC 路径 RTT' : '内核 TCP RTT'}
+                            value={
+                              card.rtt_us > 0
+                                ? `${(card.rtt_us / 1000).toFixed(2)} ms`
+                                : '—'
+                            }
+                          />
+                          <MetricTile
+                            label={
+                              isQuic
+                                ? 'L3 出站估算 (含 IP+UDP 头)'
+                                : 'L3 出站估算 (含 IP+TCP 头)'
+                            }
+                            value={formatBytes(card.l3_out_est)}
+                          />
+                          <MetricTile
+                            label="origin-link 上行 (应用层)"
+                            value={formatBytes(card.origin_link_up_bytes)}
+                          />
+                          <MetricTile
+                            label={isQuic ? 'UDP 出 / 入站实测' : 'TCP 出 / 入站净荷'}
+                            value={`${formatBytes(card.tcp_out_bytes)} / ${formatBytes(card.tcp_in_bytes)}`}
+                          />
+                          <MetricTile
+                            label={isQuic ? '出 / 入站 UDP 数据报' : '出 / 入站总段数'}
+                            value={`${card.segs_out} / ${card.segs_in}`}
+                          />
+                          <MetricTile
+                            label={
+                              isQuic
+                                ? 'TX STREAM / ACK 帧'
+                                : '数据段 / 纯 ACK 估算'
+                            }
+                            value={`${card.data_segs_out} / ${card.pure_ack_est}`}
+                          />
+                          <MetricTile
+                            danger={card.retrans_segs > 0}
+                            label={
+                              isQuic
+                                ? 'QUIC 丢包重传 (双倍计费预警)'
+                                : 'TCP 重传段数 (双倍计费预警)'
+                            }
+                            value={`${card.retrans_segs}`}
+                          />
+                        </div>
+                      </Card.Content>
+                    </Card>
+                  );
+                })()}
 
-                {/* Breakdown & 6-Stage Timing Waterfall */}
+                {/* 4-Leg Bidirectional Billing + 6-Stage Timing Waterfall */}
                 <Card className="rounded-2xl">
                   <Card.Header>
                     <Card.Title className="text-base">
-                      省流拆解与 6 段耗时瀑布（总计 {activeDetail.timings.total_ms.toFixed(2)} ms）
+                      4 段双向计费与 6 段耗时瀑布（总计 {activeDetail.timings.total_ms.toFixed(2)} ms）
                     </Card.Title>
                     <Card.Description className="truncate font-mono text-[11px]">
                       UA: {activeDetail.ua} · 抠图省 {formatBytes(activeDetail.blob_saved_bytes)} ·
-                      回程 {formatBytes(activeDetail.raw_down_bytes)} ({activeDetail.return_encoding})
+                      回程 {activeDetail.return_encoding}
                     </Card.Description>
                   </Card.Header>
-                  <Card.Content className="space-y-2.5 text-xs tabular-nums">
+                  <Card.Content className="space-y-3 text-xs tabular-nums">
+                    <div className="grid grid-cols-2 gap-2">
+                      <MetricTile
+                        label="1. 客端→Edge 入站 (明文)"
+                        value={formatBytes(activeDetail.raw_up_bytes)}
+                      />
+                      <MetricTile
+                        label="2. Edge→Origin 出站 (去程)"
+                        value={`${formatBytes(activeDetail.wire_up_bytes)} (${formatRatio(
+                          activeDetail.raw_up_bytes,
+                          activeDetail.wire_up_bytes,
+                        )})`}
+                      />
+                      <MetricTile
+                        label="3. Origin→Edge 回源入站"
+                        value={`${formatBytes(activeDetail.wire_down_bytes)} / 明文 ${formatBytes(
+                          activeDetail.raw_down_bytes,
+                        )}`}
+                      />
+                      <MetricTile
+                        label="4. Edge→客端 出站 (回程 OUT)"
+                        value={
+                          activeDetail.raw_down_bytes > 0
+                            ? `${formatBytes(
+                                activeDetail.client_out_bytes || activeDetail.wire_down_bytes,
+                              )} (省 ${formatSavedPct(
+                                activeDetail.raw_down_bytes,
+                                activeDetail.client_out_bytes || activeDetail.wire_down_bytes,
+                              )})`
+                            : formatBytes(
+                                activeDetail.client_out_bytes || activeDetail.wire_down_bytes,
+                              )
+                        }
+                      />
+                    </div>
+                    <div className="space-y-2.5">
                     {(() => {
                       const t = activeDetail.timings;
                       const overheadMs = Math.max(
@@ -486,6 +563,7 @@ export function LiveInspectorPage() {
                         </div>
                       );
                     })}
+                    </div>
                   </Card.Content>
                 </Card>
               </>

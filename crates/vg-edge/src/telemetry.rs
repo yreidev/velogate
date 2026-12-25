@@ -10,6 +10,8 @@ use vg_proto::{
     encode_sha256_hex,
 };
 
+use crate::quic_client::QuicStatsSnapshot;
+
 const MAX_RING_ENTRIES: usize = 5_000;
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -288,6 +290,7 @@ impl OriginSocketObserver {
             let pure_ack_est = segs_out.saturating_sub(data_segs_out);
             let l3_out_est = tcp_out_bytes.saturating_add(segs_out.saturating_mul(hdr_len));
             return TcpConnCard {
+                transport: "tcp".into(),
                 scope,
                 connection_reused,
                 tcp_out_bytes,
@@ -309,6 +312,7 @@ impl OriginSocketObserver {
         let est_segs_out = est_data_segs + est_acks;
         let l3_out_est = origin_link_up_bytes + est_segs_out * 52;
         TcpConnCard {
+            transport: "tcp".into(),
             scope,
             connection_reused,
             tcp_out_bytes: origin_link_up_bytes,
@@ -321,6 +325,79 @@ impl OriginSocketObserver {
             l3_out_est,
             origin_link_up_bytes,
             rtt_us: self.last_info.lock().map_or(0, |i| i.rtt_us),
+        }
+    }
+
+    /// Build a real transport-layer connection card from `quinn::Connection::stats()` deltas.
+    pub fn build_quic_conn_card(
+        &self,
+        before: QuicStatsSnapshot,
+        after: Option<QuicStatsSnapshot>,
+        origin_link_up_bytes: u64,
+        wire_down_bytes: u64,
+    ) -> TcpConnCard {
+        let _req_seq = self.request_count.fetch_add(1, Ordering::Relaxed) + 1;
+        if let Some(a) = after {
+            let hdr_len: u64 = if a.is_ipv6 { 48 } else { 28 };
+            let same_conn = a.conn_id == before.conn_id;
+            let (udp_out, udp_in, dgrams_out, dgrams_in, stream_tx, ack_tx, lost_pkts) =
+                if same_conn {
+                    (
+                        a.udp_tx_bytes.saturating_sub(before.udp_tx_bytes),
+                        a.udp_rx_bytes.saturating_sub(before.udp_rx_bytes),
+                        a.udp_tx_datagrams.saturating_sub(before.udp_tx_datagrams),
+                        a.udp_rx_datagrams.saturating_sub(before.udp_rx_datagrams),
+                        a.stream_frames_tx.saturating_sub(before.stream_frames_tx),
+                        a.ack_frames_tx.saturating_sub(before.ack_frames_tx),
+                        a.lost_packets.saturating_sub(before.lost_packets),
+                    )
+                } else {
+                    (
+                        a.udp_tx_bytes,
+                        a.udp_rx_bytes,
+                        a.udp_tx_datagrams,
+                        a.udp_rx_datagrams,
+                        a.stream_frames_tx,
+                        a.ack_frames_tx,
+                        a.lost_packets,
+                    )
+                };
+            let l3_out_est = udp_out.saturating_add(dgrams_out.saturating_mul(hdr_len));
+            return TcpConnCard {
+                transport: "quic".into(),
+                scope: "conn_shared".into(),
+                connection_reused: same_conn && before.udp_tx_datagrams > 0,
+                tcp_out_bytes: udp_out,
+                tcp_in_bytes: udp_in,
+                segs_out: dgrams_out,
+                segs_in: dgrams_in,
+                data_segs_out: stream_tx,
+                pure_ack_est: ack_tx,
+                retrans_segs: lost_pkts,
+                l3_out_est,
+                origin_link_up_bytes,
+                rtt_us: a.rtt_us.max(before.rtt_us),
+            };
+        }
+
+        let est_dgrams = origin_link_up_bytes.div_ceil(1200).max(1);
+        let est_acks = wire_down_bytes.div_ceil(2400);
+        let est_out = est_dgrams + est_acks;
+        let hdr_len: u64 = if before.is_ipv6 { 48 } else { 28 };
+        TcpConnCard {
+            transport: "quic".into(),
+            scope: "conn_shared".into(),
+            connection_reused: before.udp_tx_datagrams > 0,
+            tcp_out_bytes: origin_link_up_bytes,
+            tcp_in_bytes: wire_down_bytes,
+            segs_out: est_out,
+            segs_in: wire_down_bytes.div_ceil(1200),
+            data_segs_out: est_dgrams,
+            pure_ack_est: est_acks,
+            retrans_segs: 0,
+            l3_out_est: origin_link_up_bytes.saturating_add(est_out.saturating_mul(hdr_len)),
+            origin_link_up_bytes,
+            rtt_us: before.rtt_us,
         }
     }
 }
@@ -354,6 +431,9 @@ struct RollupAccumulator {
     wire_up_bytes: u64,
     raw_down_bytes: u64,
     wire_down_bytes: u64,
+    client_out_bytes: u64,
+    steady_raw_up_bytes: u64,
+    steady_wire_up_bytes: u64,
     origin_l3_out_est_bytes: u64,
     origin_retrans_segs: u64,
     retry_409_count: u64,
@@ -445,6 +525,11 @@ impl EdgeTelemetry {
             acc.wire_up_bytes += sample.wire_up_bytes;
             acc.raw_down_bytes += sample.raw_down_bytes;
             acc.wire_down_bytes += sample.wire_down_bytes;
+            acc.client_out_bytes += sample.client_out_bytes;
+            if is_delta || is_blob {
+                acc.steady_raw_up_bytes += sample.raw_up_bytes;
+                acc.steady_wire_up_bytes += sample.wire_up_bytes;
+            }
             acc.origin_l3_out_est_bytes += sample.conn_card.l3_out_est;
             acc.origin_retrans_segs += sample.conn_card.retrans_segs;
             if sample.retry_409 {
@@ -555,6 +640,9 @@ impl EdgeTelemetry {
             wire_up_bytes: acc.wire_up_bytes,
             raw_down_bytes: acc.raw_down_bytes,
             wire_down_bytes: acc.wire_down_bytes,
+            client_out_bytes: acc.client_out_bytes,
+            steady_raw_up_bytes: acc.steady_raw_up_bytes,
+            steady_wire_up_bytes: acc.steady_wire_up_bytes,
             nic_tx_bytes,
             nic_rx_bytes,
             origin_l3_out_est_bytes: acc.origin_l3_out_est_bytes,
@@ -597,5 +685,49 @@ mod tests {
             let info = sample_tcp_info(client.as_raw_fd(), false).unwrap();
             assert!(info.segs_out >= 1 || info.rtt_us < 10_000_000);
         }
+    }
+
+    #[test]
+    fn builds_real_quic_conn_card_from_quinn_stats_delta() {
+        let obs = OriginSocketObserver::new();
+        let before = QuicStatsSnapshot {
+            conn_id: 42,
+            is_ipv6: false,
+            udp_tx_bytes: 10_000,
+            udp_rx_bytes: 20_000,
+            udp_tx_datagrams: 10,
+            udp_rx_datagrams: 15,
+            stream_frames_tx: 8,
+            ack_frames_tx: 4,
+            lost_packets: 1,
+            rtt_us: 120_000,
+        };
+        let after = QuicStatsSnapshot {
+            conn_id: 42,
+            is_ipv6: false,
+            udp_tx_bytes: 14_500,
+            udp_rx_bytes: 38_000,
+            udp_tx_datagrams: 16,
+            udp_rx_datagrams: 30,
+            stream_frames_tx: 13,
+            ack_frames_tx: 11,
+            lost_packets: 3,
+            rtt_us: 125_000,
+        };
+        let card = obs.build_quic_conn_card(before, Some(after), 3_900, 15_000);
+        assert_eq!(card.transport, "quic");
+        assert_eq!(card.scope, "conn_shared");
+        assert!(card.connection_reused);
+        assert_eq!(card.tcp_out_bytes, 4_500);
+        assert_eq!(card.tcp_in_bytes, 18_000);
+        assert_eq!(card.segs_out, 6);
+        assert_eq!(card.segs_in, 15);
+        assert_eq!(card.data_segs_out, 5);
+        assert_eq!(card.pure_ack_est, 7);
+        assert_eq!(card.retrans_segs, 2);
+        // IPv4(20) + UDP(8) = 28 bytes per outbound datagram
+        assert_eq!(card.l3_out_est, 4_500 + 6 * 28);
+        assert_eq!(card.origin_link_up_bytes, 3_900);
+        assert_eq!(card.rtt_us, 125_000);
     }
 }

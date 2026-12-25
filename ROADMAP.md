@@ -58,3 +58,13 @@ VeloGate 采用务实的 **3 阶段里程碑** 推进，优先以最短路径跑
 **验收标准**：
 - [x] 新会话首轮公共提示词与多分支 Agent 场景下去程体积显著下降（CNB `m3_bench` 实测 9 组全新会话首轮 180 KiB 公共提示词经 QUIC `origin-link` + FastCDC 从 `1.58 MiB -> 15.29 KiB`，达 **`106.0×` / 省流 `99.06%`**）；80-token 高频 SSE 流开启 `15 ms` 微批合包后出站帧数从 **`90 -> 17`（降 `5.3×`）**、压缩后净荷从 `1107 B -> 594 B`（降 `46.3%`）且首字 0ms 直吐无卡顿。
 - [x] 多源站场景下模拟单源站宕机（含强断已建 Keep-Alive 长连接）自动摘除，客户端零报错切换（`e2e_m3_multi_origin_consistent_hash_and_automatic_failover` 与 42/42 全量测试通过）。
+
+---
+
+## M3.5：真机生产打磨与双计费可观测补全（`v0.1.1` – `v0.1.4`）
+
+在 M1–M3 全部验收项完成并上线真实双 VPS（`DMIT ↔ OVH`）后，针对真实生产链路暴露的细节补齐 4 项工程增强：
+
+- [x] **跨发行版全静态发布与公网 WSS 修复（`v0.1.1` – `v0.1.2`）**：补齐 `amd64-musl` / `arm64-musl` 零依赖静态包构建、私有仓 Token 安装校验，并修复多加密后端并存时公网 `wss://` 的 Rustls `CryptoProvider` 初始化问题。
+- [x] **双向回程 `zstd(sse-v1) → gzip` 流式转码与精确压缩前记账（`v0.1.3`）**：双计费前置对 `gzip` 白名单客户端自动启用回程 `zstd(sse-v1)` 省 IN + 边缘转流式 `gzip` 省 OUT，并通过 `X-VG-Raw-Down-Bytes` / HTTP Trailer / QUIC `RespStats` 精确采集压缩前明文字节。
+- [x] **QUIC 真实传输层观测、零 502 平滑重启自愈与 4 段账单拆分（`v0.1.4`）**：接入 `quinn::Connection::stats()` 真实 UDP/数据报/STREAM & ACK 帧/丢包重传采集（动态切换 QUIC/TCP 连接流量卡）；Origin `SIGTERM` 优雅发送 `CONNECTION_CLOSE` 配合 Edge 自动重连重试消除源站重启首包 502；新增 `client_out_bytes` 4 段双向计费、稳态压缩比与多服务宿主机整机网卡 TX 隔离（含 SQLite 零停机列迁移）。

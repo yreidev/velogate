@@ -4,6 +4,18 @@
 
 ## [Unreleased]
 
+## [0.1.4] - 2026-12-25
+
+### Added
+- **QUIC `origin-link` 真实传输层采集（`quinn::Connection::stats()`）**：替换 QUIC 链路的占位估算公式，按请求起止真实采集 UDP 出/入站加密净荷、出/入站 UDP 数据报、发送 `STREAM`/`ACK` 帧、`path.lost_packets` 丢包重传（接入 `high_retrans` 异常告警）以及精确 IP+UDP L3 包头开销（IPv4 `28 B` / IPv6 `48 B`）；`TcpConnCard` 新增 `transport: "tcp" | "quic"` 字段，Live Inspector 动态渲染 QUIC / TCP 连接流量卡。
+- **4 段双向计费、稳态去程压缩比与多服务宿主机网卡隔离**：
+  - `LiveTraceSample` / `MetricRollupPayload` 与 Panel SQLite 新增 `client_out_bytes`（第 4 段 Edge → 客户端回程实际出站）、`steady_raw_up_bytes` / `steady_wire_up_bytes`（命中 Delta / FastCDC / Blob 的稳态压缩比，避免首轮随机大图拉低读数），启动时自动执行幂等 `ALTER TABLE` 零停机列迁移；
+  - Overview 总览页显式拆分 **VeloGate 出站（回源 L3 + 客端 OUT）** 与 **整机网卡 TX（及 VeloGate 占比%）**，主趋势图默认屏蔽同机其它服务噪声并提供一键「叠加整机 TX」按钮；Live Inspector 抽屉新增 4 段双向计费拆解卡。
+- **同步更新技术规范文档**：更新 `docs/PROTOCOL.md`、`docs/OBSERVABILITY.md` 与 `ROADMAP.md`（新增 M3.5 生产打磨记录）。
+
+### Fixed
+- **消除 Origin 重启升级期间 QUIC 隧道首包 `502 Bad Gateway`**：Origin 在收到 `SIGTERM`/`SIGINT` 时优雅调用 `endpoint.close(0, b"origin-restart")` 发出 QUIC `CONNECTION_CLOSE` 并快速退出（`vg-cli` 嵌入式 Panel 同步优雅收尾）；Edge 收紧 QUIC keepalive（`5 s`）与 idle timeout（`15 s`），在 Stream 0 关闭时立刻剔除失效会话，并在发送请求前遭遇旧连接失效时自动重连并静默重试 1 次（新增 `e2e_m3_quic_origin_restart_zero_502_auto_reconnect` 回归验证）。
+
 ## [0.1.3] - 2026-12-25
 
 ### Added

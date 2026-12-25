@@ -79,6 +79,39 @@ impl ServerCertVerifier for OriginLinkCertVerifier {
     }
 }
 
+/// Real transport-layer QUIC snapshot sampled from `quinn::Connection::stats()`.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct QuicStatsSnapshot {
+    pub conn_id: usize,
+    pub is_ipv6: bool,
+    pub udp_tx_bytes: u64,
+    pub udp_rx_bytes: u64,
+    pub udp_tx_datagrams: u64,
+    pub udp_rx_datagrams: u64,
+    pub stream_frames_tx: u64,
+    pub ack_frames_tx: u64,
+    pub lost_packets: u64,
+    pub rtt_us: u32,
+}
+
+impl QuicStatsSnapshot {
+    fn from_conn(conn: &quinn::Connection) -> Self {
+        let s = conn.stats();
+        Self {
+            conn_id: conn.stable_id(),
+            is_ipv6: conn.remote_address().is_ipv6(),
+            udp_tx_bytes: s.udp_tx.bytes,
+            udp_rx_bytes: s.udp_rx.bytes,
+            udp_tx_datagrams: s.udp_tx.datagrams,
+            udp_rx_datagrams: s.udp_rx.datagrams,
+            stream_frames_tx: s.frame_tx.stream,
+            ack_frames_tx: s.frame_tx.acks,
+            lost_packets: s.path.lost_packets,
+            rtt_us: s.path.rtt.as_micros().min(u32::MAX as u128) as u32,
+        }
+    }
+}
+
 struct ActiveQuicSession {
     conn: quinn::Connection,
     ctrl_tx: mpsc::Sender<ControlFrame>,
@@ -92,6 +125,7 @@ struct ActiveQuicSession {
 /// - Dynamic Header Dictionary (`HeaderDictEncoder`) collapsing repeated AI headers to 2-byte IDs
 /// - Async `ControlFrame::AckBlobs` background listener updating Edge caches before TTFB
 /// - Lightweight `HasBlobsReq`/`HasBlobsResp` existence pre-probe for huge (`>= 2 MiB`) blobs
+/// - Real `quinn::Connection::stats()` telemetry & automatic zero-502 reconnect on Origin restart
 pub struct OriginQuicLink {
     origin_id: Arc<str>,
     quic_addr: String,
@@ -103,7 +137,7 @@ pub struct OriginQuicLink {
     chunk_index: Arc<EdgeChunkIndex>,
     resp_raw_down: Arc<SyncMutex<HashMap<String, u64>>>,
     endpoint: quinn::Endpoint,
-    session: AsyncMutex<Option<Arc<ActiveQuicSession>>>,
+    session: Arc<AsyncMutex<Option<Arc<ActiveQuicSession>>>>,
 }
 
 impl OriginQuicLink {
@@ -132,7 +166,11 @@ impl OriginQuicLink {
             .map_err(|e| anyhow::anyhow!("invalid QUIC client crypto config: {e}"))?;
         let mut client_cfg = quinn::ClientConfig::new(Arc::new(quic_crypto));
         let mut transport = quinn::TransportConfig::default();
-        transport.keep_alive_interval(Some(Duration::from_secs(15)));
+        // Tight keep-alive + idle timeout so a restarted Origin is detected rapidly even without CONNECTION_CLOSE.
+        transport.keep_alive_interval(Some(Duration::from_secs(5)));
+        if let Ok(idle) = quinn::IdleTimeout::try_from(Duration::from_secs(15)) {
+            transport.max_idle_timeout(Some(idle));
+        }
         transport.max_concurrent_bidi_streams(1024u32.into());
         client_cfg.transport_config(Arc::new(transport));
 
@@ -152,12 +190,22 @@ impl OriginQuicLink {
             chunk_index,
             resp_raw_down: Arc::new(SyncMutex::new(HashMap::new())),
             endpoint,
-            session: AsyncMutex::new(None),
+            session: Arc::new(AsyncMutex::new(None)),
         }))
     }
 
     pub fn take_resp_raw_down_bytes(&self, req_id: &str) -> Option<u64> {
         self.resp_raw_down.lock().remove(req_id)
+    }
+
+    /// Sample live transport-layer QUIC counters (`udp_tx/rx`, datagrams, ACK frames, lost packets, RTT).
+    pub fn stats_snapshot(&self) -> Option<QuicStatsSnapshot> {
+        if let Ok(guard) = self.session.try_lock()
+            && let Some(sess) = guard.as_ref()
+        {
+            return Some(QuicStatsSnapshot::from_conn(&sess.conn));
+        }
+        None
     }
 
     pub async fn probe_connect(&self) -> anyhow::Result<()> {
@@ -242,6 +290,8 @@ impl OriginQuicLink {
         let chunk_index = Arc::clone(&self.chunk_index);
         let probes_ref = Arc::clone(&pending_probes);
         let resp_raw_down = Arc::clone(&self.resp_raw_down);
+        let session_slot = Arc::clone(&self.session);
+        let conn_stable_id = conn.stable_id();
 
         tokio::spawn(async move {
             while let Ok(frame) = read_framed::<ControlFrame>(&mut ctrl_recv, MAX_CTRL_BYTES).await
@@ -281,7 +331,14 @@ impl OriginQuicLink {
                     _ => {}
                 }
             }
-            debug!(origin = %origin_id, "QUIC origin-link control stream closed");
+            debug!(origin = %origin_id, "QUIC origin-link control stream closed; evicting stale session");
+            let mut slot = session_slot.lock().await;
+            if slot
+                .as_ref()
+                .is_some_and(|s| s.conn.stable_id() == conn_stable_id)
+            {
+                *slot = None;
+            }
         });
 
         let active = Arc::new(ActiveQuicSession {
@@ -347,7 +404,8 @@ impl OriginQuicLink {
     }
 
     /// Send a single AI request over a multiplexed QUIC bidirectional stream with dynamic header
-    /// dictionary compression and zero-buffering streaming response body.
+    /// dictionary compression, real `quinn::Connection::stats()` snapshot, and automatic one-shot
+    /// reconnect when a stale QUIC session resets (e.g., right after Origin restart).
     #[allow(clippy::too_many_arguments)]
     pub async fn send_request(
         &self,
@@ -358,8 +416,54 @@ impl OriginQuicLink {
         vg: TunnelVgMeta,
         body: Bytes,
         timeout: Duration,
-    ) -> anyhow::Result<(TunnelResponseHead, BoxedBody, u64)> {
+    ) -> anyhow::Result<(TunnelResponseHead, BoxedBody, u64, QuicStatsSnapshot)> {
+        let had_existing_session = self
+            .session
+            .try_lock()
+            .ok()
+            .and_then(|g| g.as_ref().map(|_| ()))
+            .is_some();
+
+        match self
+            .send_request_once(
+                req_id.clone(),
+                method.clone(),
+                uri.clone(),
+                headers,
+                vg.clone(),
+                body.clone(),
+                timeout,
+            )
+            .await
+        {
+            Ok(res) => Ok(res),
+            Err(first_err) if had_existing_session => {
+                warn!(
+                    origin = %self.origin_id,
+                    error = %first_err,
+                    "Stale QUIC origin-link session failed before response; reconnecting and retrying once"
+                );
+                self.invalidate().await;
+                self.send_request_once(req_id, method, uri, headers, vg, body, timeout)
+                    .await
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn send_request_once(
+        &self,
+        req_id: String,
+        method: String,
+        uri: String,
+        headers: &[(String, Vec<u8>)],
+        vg: TunnelVgMeta,
+        body: Bytes,
+        timeout: Duration,
+    ) -> anyhow::Result<(TunnelResponseHead, BoxedBody, u64, QuicStatsSnapshot)> {
         let sess = self.ensure_connected().await?;
+        let stats_before = QuicStatsSnapshot::from_conn(&sess.conn);
         let (mut send, mut recv) = sess
             .conn
             .open_bi()
@@ -405,7 +509,7 @@ impl OriginQuicLink {
             }
         });
         let resp_body: BoxedBody = StreamBody::new(stream).boxed();
-        Ok((resp_head, resp_body, wire_sent))
+        Ok((resp_head, resp_body, wire_sent, stats_before))
     }
 }
 

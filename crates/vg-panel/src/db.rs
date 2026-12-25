@@ -46,6 +46,9 @@ pub struct OverviewTotals {
     pub wire_up_bytes: u64,
     pub raw_down_bytes: u64,
     pub wire_down_bytes: u64,
+    pub client_out_bytes: u64,
+    pub steady_raw_up_bytes: u64,
+    pub steady_wire_up_bytes: u64,
     pub nic_tx_bytes: u64,
     pub nic_rx_bytes: u64,
     pub origin_l3_out_est_bytes: u64,
@@ -63,6 +66,7 @@ pub struct OverviewPoint {
     pub wire_up_bytes: u64,
     pub raw_down_bytes: u64,
     pub wire_down_bytes: u64,
+    pub client_out_bytes: u64,
     pub nic_tx_bytes: u64,
     pub nic_rx_bytes: u64,
     pub origin_l3_out_est_bytes: u64,
@@ -81,6 +85,10 @@ pub struct NodeEfficiencyRow {
     pub blob_saved_bytes: u64,
     pub raw_down_bytes: u64,
     pub wire_down_bytes: u64,
+    pub client_out_bytes: u64,
+    pub steady_raw_up_bytes: u64,
+    pub steady_wire_up_bytes: u64,
+    pub origin_l3_out_est_bytes: u64,
     pub nic_tx_bytes: u64,
     pub retry_409_count: u64,
     pub origin_retrans_segs: u64,
@@ -175,6 +183,9 @@ impl PanelDb {
                 wire_up_bytes INTEGER NOT NULL DEFAULT 0,
                 raw_down_bytes INTEGER NOT NULL DEFAULT 0,
                 wire_down_bytes INTEGER NOT NULL DEFAULT 0,
+                client_out_bytes INTEGER NOT NULL DEFAULT 0,
+                steady_raw_up_bytes INTEGER NOT NULL DEFAULT 0,
+                steady_wire_up_bytes INTEGER NOT NULL DEFAULT 0,
                 nic_tx_bytes INTEGER NOT NULL DEFAULT 0,
                 nic_rx_bytes INTEGER NOT NULL DEFAULT 0,
                 origin_l3_out_est_bytes INTEGER NOT NULL DEFAULT 0,
@@ -199,6 +210,29 @@ impl PanelDb {
             CREATE INDEX IF NOT EXISTS idx_rollups_ts ON metric_rollups(bucket_ts);
             "#,
         )?;
+
+        // Zero-downtime idempotent column migration for existing v0.1.0-v0.1.3 SQLite databases.
+        {
+            let mut stmt = conn.prepare("PRAGMA table_info(metric_rollups)")?;
+            let existing: std::collections::HashSet<String> = stmt
+                .query_map([], |r| r.get::<_, String>(1))?
+                .filter_map(Result::ok)
+                .collect();
+            for col in [
+                "client_out_bytes",
+                "steady_raw_up_bytes",
+                "steady_wire_up_bytes",
+            ] {
+                if !existing.contains(col) {
+                    conn.execute(
+                        &format!(
+                            "ALTER TABLE metric_rollups ADD COLUMN {col} INTEGER NOT NULL DEFAULT 0"
+                        ),
+                        [],
+                    )?;
+                }
+            }
+        }
 
         let db = Arc::new(Self {
             conn: Mutex::new(conn),
@@ -461,9 +495,10 @@ impl PanelDb {
         conn.execute(
             "INSERT INTO metric_rollups (
                 node_id, bucket_ts, bucket_sec, req_count, raw_up_bytes, blob_saved_bytes, wire_up_bytes,
-                raw_down_bytes, wire_down_bytes, nic_tx_bytes, nic_rx_bytes, origin_l3_out_est_bytes,
+                raw_down_bytes, wire_down_bytes, client_out_bytes, steady_raw_up_bytes, steady_wire_up_bytes,
+                nic_tx_bytes, nic_rx_bytes, origin_l3_out_est_bytes,
                 origin_retrans_segs, retry_409_count, delta_hits, blob_hits
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)
              ON CONFLICT(node_id, bucket_ts, bucket_sec) DO UPDATE SET
                 req_count = req_count + excluded.req_count,
                 raw_up_bytes = raw_up_bytes + excluded.raw_up_bytes,
@@ -471,6 +506,9 @@ impl PanelDb {
                 wire_up_bytes = wire_up_bytes + excluded.wire_up_bytes,
                 raw_down_bytes = raw_down_bytes + excluded.raw_down_bytes,
                 wire_down_bytes = wire_down_bytes + excluded.wire_down_bytes,
+                client_out_bytes = client_out_bytes + excluded.client_out_bytes,
+                steady_raw_up_bytes = steady_raw_up_bytes + excluded.steady_raw_up_bytes,
+                steady_wire_up_bytes = steady_wire_up_bytes + excluded.steady_wire_up_bytes,
                 nic_tx_bytes = nic_tx_bytes + excluded.nic_tx_bytes,
                 nic_rx_bytes = nic_rx_bytes + excluded.nic_rx_bytes,
                 origin_l3_out_est_bytes = origin_l3_out_est_bytes + excluded.origin_l3_out_est_bytes,
@@ -488,6 +526,9 @@ impl PanelDb {
                 r.wire_up_bytes as i64,
                 r.raw_down_bytes as i64,
                 r.wire_down_bytes as i64,
+                r.client_out_bytes as i64,
+                r.steady_raw_up_bytes as i64,
+                r.steady_wire_up_bytes as i64,
                 r.nic_tx_bytes as i64,
                 r.nic_rx_bytes as i64,
                 r.origin_l3_out_est_bytes as i64,
@@ -574,6 +615,9 @@ impl PanelDb {
                 COALESCE(SUM(wire_up_bytes), 0),
                 COALESCE(SUM(raw_down_bytes), 0),
                 COALESCE(SUM(wire_down_bytes), 0),
+                COALESCE(SUM(client_out_bytes), 0),
+                COALESCE(SUM(steady_raw_up_bytes), 0),
+                COALESCE(SUM(steady_wire_up_bytes), 0),
                 COALESCE(SUM(nic_tx_bytes), 0),
                 COALESCE(SUM(nic_rx_bytes), 0),
                 COALESCE(SUM(origin_l3_out_est_bytes), 0),
@@ -591,13 +635,16 @@ impl PanelDb {
                     wire_up_bytes: r.get::<_, i64>(3)? as u64,
                     raw_down_bytes: r.get::<_, i64>(4)? as u64,
                     wire_down_bytes: r.get::<_, i64>(5)? as u64,
-                    nic_tx_bytes: r.get::<_, i64>(6)? as u64,
-                    nic_rx_bytes: r.get::<_, i64>(7)? as u64,
-                    origin_l3_out_est_bytes: r.get::<_, i64>(8)? as u64,
-                    origin_retrans_segs: r.get::<_, i64>(9)? as u64,
-                    retry_409_count: r.get::<_, i64>(10)? as u64,
-                    delta_hits: r.get::<_, i64>(11)? as u64,
-                    blob_hits: r.get::<_, i64>(12)? as u64,
+                    client_out_bytes: r.get::<_, i64>(6)? as u64,
+                    steady_raw_up_bytes: r.get::<_, i64>(7)? as u64,
+                    steady_wire_up_bytes: r.get::<_, i64>(8)? as u64,
+                    nic_tx_bytes: r.get::<_, i64>(9)? as u64,
+                    nic_rx_bytes: r.get::<_, i64>(10)? as u64,
+                    origin_l3_out_est_bytes: r.get::<_, i64>(11)? as u64,
+                    origin_retrans_segs: r.get::<_, i64>(12)? as u64,
+                    retry_409_count: r.get::<_, i64>(13)? as u64,
+                    delta_hits: r.get::<_, i64>(14)? as u64,
+                    blob_hits: r.get::<_, i64>(15)? as u64,
                 })
             },
         )?;
@@ -610,6 +657,7 @@ impl PanelDb {
                 SUM(wire_up_bytes),
                 SUM(raw_down_bytes),
                 SUM(wire_down_bytes),
+                SUM(client_out_bytes),
                 SUM(nic_tx_bytes),
                 SUM(nic_rx_bytes),
                 SUM(origin_l3_out_est_bytes),
@@ -627,10 +675,11 @@ impl PanelDb {
                 wire_up_bytes: r.get::<_, i64>(3)? as u64,
                 raw_down_bytes: r.get::<_, i64>(4)? as u64,
                 wire_down_bytes: r.get::<_, i64>(5)? as u64,
-                nic_tx_bytes: r.get::<_, i64>(6)? as u64,
-                nic_rx_bytes: r.get::<_, i64>(7)? as u64,
-                origin_l3_out_est_bytes: r.get::<_, i64>(8)? as u64,
-                retry_409_count: r.get::<_, i64>(9)? as u64,
+                client_out_bytes: r.get::<_, i64>(6)? as u64,
+                nic_tx_bytes: r.get::<_, i64>(7)? as u64,
+                nic_rx_bytes: r.get::<_, i64>(8)? as u64,
+                origin_l3_out_est_bytes: r.get::<_, i64>(9)? as u64,
+                retry_409_count: r.get::<_, i64>(10)? as u64,
             })
         })?;
         let mut series = Vec::new();
@@ -647,6 +696,10 @@ impl PanelDb {
                 COALESCE(SUM(m.blob_saved_bytes), 0),
                 COALESCE(SUM(m.raw_down_bytes), 0),
                 COALESCE(SUM(m.wire_down_bytes), 0),
+                COALESCE(SUM(m.client_out_bytes), 0),
+                COALESCE(SUM(m.steady_raw_up_bytes), 0),
+                COALESCE(SUM(m.steady_wire_up_bytes), 0),
+                COALESCE(SUM(m.origin_l3_out_est_bytes), 0),
                 COALESCE(SUM(m.nic_tx_bytes), 0),
                 COALESCE(SUM(m.retry_409_count), 0),
                 COALESCE(SUM(m.origin_retrans_segs), 0)
@@ -669,9 +722,13 @@ impl PanelDb {
                 blob_saved_bytes: r.get::<_, i64>(7)? as u64,
                 raw_down_bytes: r.get::<_, i64>(8)? as u64,
                 wire_down_bytes: r.get::<_, i64>(9)? as u64,
-                nic_tx_bytes: r.get::<_, i64>(10)? as u64,
-                retry_409_count: r.get::<_, i64>(11)? as u64,
-                origin_retrans_segs: r.get::<_, i64>(12)? as u64,
+                client_out_bytes: r.get::<_, i64>(10)? as u64,
+                steady_raw_up_bytes: r.get::<_, i64>(11)? as u64,
+                steady_wire_up_bytes: r.get::<_, i64>(12)? as u64,
+                origin_l3_out_est_bytes: r.get::<_, i64>(13)? as u64,
+                nic_tx_bytes: r.get::<_, i64>(14)? as u64,
+                retry_409_count: r.get::<_, i64>(15)? as u64,
+                origin_retrans_segs: r.get::<_, i64>(16)? as u64,
             })
         })?;
         let mut leaderboard = Vec::new();
@@ -912,5 +969,82 @@ fn override_str(m: OverrideMode) -> &'static str {
     match m {
         OverrideMode::Auto => "auto",
         OverrideMode::Off => "off",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn migrates_legacy_v013_metric_rollups_schema_idempotently() {
+        let dir = std::env::temp_dir().join(format!("vg-db-mig-{}", Ulid::generate()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("velogate-panel.db");
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                r#"
+                CREATE TABLE metric_rollups (
+                    node_id TEXT NOT NULL,
+                    bucket_ts INTEGER NOT NULL,
+                    bucket_sec INTEGER NOT NULL,
+                    req_count INTEGER NOT NULL DEFAULT 0,
+                    raw_up_bytes INTEGER NOT NULL DEFAULT 0,
+                    blob_saved_bytes INTEGER NOT NULL DEFAULT 0,
+                    wire_up_bytes INTEGER NOT NULL DEFAULT 0,
+                    raw_down_bytes INTEGER NOT NULL DEFAULT 0,
+                    wire_down_bytes INTEGER NOT NULL DEFAULT 0,
+                    nic_tx_bytes INTEGER NOT NULL DEFAULT 0,
+                    nic_rx_bytes INTEGER NOT NULL DEFAULT 0,
+                    origin_l3_out_est_bytes INTEGER NOT NULL DEFAULT 0,
+                    origin_retrans_segs INTEGER NOT NULL DEFAULT 0,
+                    retry_409_count INTEGER NOT NULL DEFAULT 0,
+                    delta_hits INTEGER NOT NULL DEFAULT 0,
+                    blob_hits INTEGER NOT NULL DEFAULT 0,
+                    PRIMARY KEY (node_id, bucket_ts, bucket_sec)
+                );
+                "#,
+            )
+            .unwrap();
+        }
+
+        // Open twice to verify migration runs once cleanly and is 100% idempotent
+        let (db, _) = PanelDb::open(&dir, "admin", Some("secret")).unwrap();
+        let now_sec = now_ms() / 1000;
+        db.upsert_rollup(&MetricRollupPayload {
+            node_id: "node_mig".into(),
+            bucket_ts: now_sec,
+            bucket_sec: 60,
+            req_count: 3,
+            raw_up_bytes: 500_000,
+            blob_saved_bytes: 200_000,
+            wire_up_bytes: 5_000,
+            raw_down_bytes: 40_000,
+            wire_down_bytes: 12_000,
+            client_out_bytes: 16_000,
+            steady_raw_up_bytes: 480_000,
+            steady_wire_up_bytes: 4_000,
+            nic_tx_bytes: 90_000_000,
+            nic_rx_bytes: 10_000_000,
+            origin_l3_out_est_bytes: 6_400,
+            origin_retrans_segs: 1,
+            retry_409_count: 0,
+            delta_hits: 2,
+            blob_hits: 1,
+        })
+        .unwrap();
+
+        let ov = db.query_overview("1h").unwrap();
+        assert_eq!(ov.totals.client_out_bytes, 16_000);
+        assert_eq!(ov.totals.steady_raw_up_bytes, 480_000);
+        assert_eq!(ov.totals.steady_wire_up_bytes, 4_000);
+
+        drop(db);
+        let (db2, _) = PanelDb::open(&dir, "admin", Some("secret")).unwrap();
+        let ov2 = db2.query_overview("1h").unwrap();
+        assert_eq!(ov2.totals.client_out_bytes, 16_000);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -130,10 +130,17 @@ pub struct RuntimeNodeStats {
     pub rtt_ms: f64,
 }
 
-/// Per-request or shared-connection Linux `TCP_INFO` card for Live Inspector.
+fn default_transport_label() -> String {
+    "tcp".into()
+}
+
+/// Per-request or shared-connection Linux `TCP_INFO` / `quinn::Connection::stats()` card.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct TcpConnCard {
-    /// `"per_request"` for HTTP/1.1 serial connections or `"conn_shared"` for multiplexed streams.
+    /// Transport protocol label: `"tcp"` (HTTP/1.1 or H2 `TCP_INFO`) or `"quic"` (`quinn::ConnectionStats`).
+    #[serde(default = "default_transport_label")]
+    pub transport: String,
+    /// `"per_request"` for serial connections or `"conn_shared"` for multiplexed streams.
     pub scope: String,
     pub connection_reused: bool,
     pub tcp_out_bytes: u64,
@@ -175,6 +182,9 @@ pub struct LiveTraceSample {
     pub wire_up_bytes: u64,
     pub raw_down_bytes: u64,
     pub wire_down_bytes: u64,
+    /// Actual wire bytes delivered from Edge to downstream client (leg 4 of bidirectional billing).
+    #[serde(default)]
+    pub client_out_bytes: u64,
     pub retry_409: bool,
     pub retry_reason: Option<String>,
     pub key_fp: String,
@@ -195,6 +205,12 @@ pub struct MetricRollupPayload {
     pub wire_up_bytes: u64,
     pub raw_down_bytes: u64,
     pub wire_down_bytes: u64,
+    #[serde(default)]
+    pub client_out_bytes: u64,
+    #[serde(default)]
+    pub steady_raw_up_bytes: u64,
+    #[serde(default)]
+    pub steady_wire_up_bytes: u64,
     pub nic_tx_bytes: u64,
     pub nic_rx_bytes: u64,
     pub origin_l3_out_est_bytes: u64,

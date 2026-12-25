@@ -100,10 +100,10 @@ async fn main() -> Result<()> {
                 if panel_cfg.origin_shared_secret.is_none() {
                     panel_cfg.origin_shared_secret = Some(cfg.origin.shared_secret.clone());
                 }
-                tokio::try_join!(
-                    vg_origin::run_origin(cfg),
-                    vg_panel::run_panel(data_dir, panel_cfg),
-                )?;
+                tokio::select! {
+                    res = vg_origin::run_origin(cfg) => res?,
+                    res = vg_panel::run_panel(data_dir, panel_cfg) => res?,
+                }
             } else {
                 vg_origin::run_origin(cfg).await?;
             }

@@ -20,6 +20,7 @@ import { AreaChart, BarChart, EmptyState, KPI, Segment, TrendChip } from '../ui-
 
 export function OverviewPage() {
   const [range, setRange] = useState<'1h' | '24h' | '7d'>('24h');
+  const [showHostNic, setShowHostNic] = useState(false);
   const { data, isLoading, isFetching, refetch } = useQuery({
     queryKey: ['overview', range],
     queryFn: () => api.overview(range),
@@ -30,13 +31,20 @@ export function OverviewPage() {
   const totalRaw = (totals?.raw_up_bytes ?? 0) + (totals?.raw_down_bytes ?? 0);
   const totalWire = (totals?.wire_up_bytes ?? 0) + (totals?.wire_down_bytes ?? 0);
   const savedBytes = Math.max(0, totalRaw - totalWire);
+  const vgL3OutTotal =
+    (totals?.origin_l3_out_est_bytes ?? 0) + (totals?.client_out_bytes ?? 0);
+  const nicTxTotal = totals?.nic_tx_bytes ?? 0;
+  const vgNicSharePct =
+    nicTxTotal > 0 ? Math.min(100, (vgL3OutTotal / nicTxTotal) * 100) : 0;
+  const hasSteadyStats =
+    (totals?.steady_raw_up_bytes ?? 0) > 0 && (totals?.steady_wire_up_bytes ?? 0) > 0;
 
   const chartData = (data?.series ?? []).map((p) => ({
     time: formatTimeShort(p.bucket_ts, false),
     rawUpKiB: Number((p.raw_up_bytes / 1024).toFixed(2)),
     wireUpKiB: Number((p.wire_up_bytes / 1024).toFixed(2)),
+    l3EstKiB: Number(((p.origin_l3_out_est_bytes + (p.client_out_bytes ?? 0)) / 1024).toFixed(2)),
     nicTxKiB: Number((p.nic_tx_bytes / 1024).toFixed(2)),
-    l3EstKiB: Number((p.origin_l3_out_est_bytes / 1024).toFixed(2)),
   }));
 
   const lbChartData = (data?.leaderboard ?? []).slice(0, 8).map((n) => ({
@@ -50,8 +58,8 @@ export function OverviewPage() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <p className="text-sm text-muted">
-            结合应用层压缩指标与外网网卡 <code>/proc/net/dev</code> 及回源{' '}
-            <code>TCP_INFO</code>，对照真实机房账单。
+            结合应用层 4 段双向计费、回源 <code>TCP_INFO</code> / <code>quinn</code>{' '}
+            实测与外网网卡 <code>/proc/net/dev</code>，区分 VeloGate 流量与同机其它服务。
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -104,7 +112,7 @@ export function OverviewPage() {
           <KPI.Header>
             <KPI.Title className="flex items-center gap-1.5">
               <Gauge className="size-3.5 text-muted" />
-              实际线上传输
+              实际回源线上传输
             </KPI.Title>
           </KPI.Header>
           <KPI.Content>
@@ -118,6 +126,9 @@ export function OverviewPage() {
           <KPI.Footer className="text-xs text-muted tabular-nums">
             Delta 命中 {totals?.delta_hits ?? 0} · 抠图省{' '}
             {formatBytes(totals?.blob_saved_bytes ?? 0)}
+            {(totals?.client_out_bytes ?? 0) > 0
+              ? ` · 回程客端 ${formatBytes(totals?.client_out_bytes ?? 0)}`
+              : ''}
           </KPI.Footer>
         </KPI>
 
@@ -125,7 +136,7 @@ export function OverviewPage() {
           <KPI.Header>
             <KPI.Title className="flex items-center gap-1.5">
               <Activity className="size-3.5 text-muted" />
-              去程综合压缩比
+              去程压缩比（综合 / 稳态）
             </KPI.Title>
           </KPI.Header>
           <KPI.Content>
@@ -133,11 +144,17 @@ export function OverviewPage() {
               {formatRatio(totals?.raw_up_bytes ?? 0, totals?.wire_up_bytes ?? 0)}
             </div>
             <Chip color="success" size="sm" variant="soft">
-              已省 {formatBytes(savedBytes)}
+              {hasSteadyStats
+                ? `稳态 ${formatRatio(
+                    totals?.steady_raw_up_bytes ?? 0,
+                    totals?.steady_wire_up_bytes ?? 0,
+                  )}`
+                : `已省 ${formatBytes(savedBytes)}`}
             </Chip>
           </KPI.Content>
           <KPI.Footer className="text-xs text-muted tabular-nums">
-            回源 L3 出站估算 {formatBytes(totals?.origin_l3_out_est_bytes ?? 0)}
+            已省 {formatBytes(savedBytes)} · 回源 L3 出站{' '}
+            {formatBytes(totals?.origin_l3_out_est_bytes ?? 0)}
           </KPI.Footer>
         </KPI>
 
@@ -145,12 +162,12 @@ export function OverviewPage() {
           <KPI.Header>
             <KPI.Title className="flex items-center gap-1.5">
               <Network className="size-3.5 text-muted" />
-              真实网卡 OUT & 链路
+              VeloGate 出站 vs 整机网卡
             </KPI.Title>
           </KPI.Header>
           <KPI.Content>
             <div className="text-2xl font-semibold tracking-tight text-foreground tabular-nums">
-              {formatBytes(totals?.nic_tx_bytes ?? 0)}
+              {formatBytes(vgL3OutTotal)}
             </div>
             <Chip
               color={(totals?.origin_retrans_segs ?? 0) > 5 ? 'warning' : 'success'}
@@ -161,8 +178,9 @@ export function OverviewPage() {
             </Chip>
           </KPI.Content>
           <KPI.Footer className="text-xs text-muted tabular-nums">
-            409 自愈 {totals?.retry_409_count ?? 0} 次 · 重传段{' '}
-            {totals?.origin_retrans_segs ?? 0}
+            整机 TX {formatBytes(nicTxTotal)}
+            {nicTxTotal > 0 ? ` (VG 占 ${vgNicSharePct.toFixed(1)}%)` : ''} · 409{' '}
+            {totals?.retry_409_count ?? 0} · 重传 {totals?.origin_retrans_segs ?? 0}
           </KPI.Footer>
         </KPI>
       </div>
@@ -173,16 +191,26 @@ export function OverviewPage() {
           <Card.Header className="flex-row flex-wrap items-start justify-between gap-3">
             <div>
               <Card.Title className="text-base">
-                原始去程 vs 应用层压缩后 vs 真实网卡 OUT（KiB）
+                原始去程 vs 应用层压缩后 vs VeloGate L3 出站（KiB）
               </Card.Title>
               <Card.Description>
-                60s 预聚合 Zstd 上报，零监控偷流；直观暴露包头/重传与同机其它服务流量占比。
+                60s 预聚合 Zstd 上报，零监控偷流；默认剔除同机其它服务噪声，可一键叠加整机网卡 TX。
               </Card.Description>
             </div>
             <div className="flex flex-wrap items-center gap-3 text-xs text-muted">
               <LegendDot color="var(--chart-1)" label="原始去程" />
               <LegendDot color="var(--chart-2)" label="压缩后应用层" />
-              <LegendDot color="var(--chart-3)" label="真实网卡 TX" />
+              <LegendDot color="var(--chart-3)" label="VeloGate L3 出站" />
+              {showHostNic ? (
+                <LegendDot color="var(--chart-4)" label="整机网卡 TX" />
+              ) : null}
+              <Button
+                size="sm"
+                variant={showHostNic ? 'primary' : 'secondary'}
+                onPress={() => setShowHostNic((v) => !v)}
+              >
+                {showHostNic ? '隐藏整机 TX' : '叠加整机 TX'}
+              </Button>
             </div>
           </Card.Header>
           <Card.Content>
@@ -221,15 +249,27 @@ export function OverviewPage() {
                   type="monotone"
                 />
                 <AreaChart.Area
-                  dataKey="nicTxKiB"
+                  dataKey="l3EstKiB"
                   fill="var(--chart-3)"
-                  fillOpacity={0.1}
-                  name="真实网卡 TX (KiB)"
+                  fillOpacity={0.12}
+                  name="VeloGate L3 出站 (KiB)"
                   stroke="var(--chart-3)"
                   strokeDasharray="4 4"
                   strokeWidth={1.8}
                   type="monotone"
                 />
+                {showHostNic ? (
+                  <AreaChart.Area
+                    dataKey="nicTxKiB"
+                    fill="var(--chart-4)"
+                    fillOpacity={0.08}
+                    name="整机网卡 TX (KiB)"
+                    stroke="var(--chart-4)"
+                    strokeDasharray="2 3"
+                    strokeWidth={1.5}
+                    type="monotone"
+                  />
+                ) : null}
                 <AreaChart.Tooltip content={<AreaChart.TooltipContent />} />
               </AreaChart>
             )}
@@ -296,8 +336,9 @@ export function OverviewPage() {
                     <th className="py-2.5 pr-4 font-medium">状态</th>
                     <th className="py-2.5 pr-4 text-right font-medium">请求数</th>
                     <th className="py-2.5 pr-4 text-right font-medium">去程原始 → 线上</th>
-                    <th className="py-2.5 pr-4 text-right font-medium">去程压缩比</th>
-                    <th className="py-2.5 pr-4 text-right font-medium">真实网卡 TX</th>
+                    <th className="py-2.5 pr-4 text-right font-medium">去程压缩比 (综合/稳态)</th>
+                    <th className="py-2.5 pr-4 text-right font-medium">回程 (明文 → 客端 OUT)</th>
+                    <th className="py-2.5 pr-4 text-right font-medium">VG L3 / 整机 TX</th>
                     <th className="py-2.5 text-right font-medium">409 / 重传</th>
                   </tr>
                 </thead>
@@ -332,9 +373,26 @@ export function OverviewPage() {
                       </td>
                       <td className="py-3 pr-4 text-right font-semibold text-success">
                         {formatRatio(row.raw_up_bytes, row.wire_up_bytes)}
+                        {row.steady_raw_up_bytes > 0 && row.steady_wire_up_bytes > 0 ? (
+                          <span className="ml-1 text-xs font-normal text-muted">
+                            / {formatRatio(row.steady_raw_up_bytes, row.steady_wire_up_bytes)}
+                          </span>
+                        ) : null}
+                      </td>
+                      <td className="py-3 pr-4 text-right text-muted">
+                        {formatBytes(row.raw_down_bytes)} →{' '}
+                        <span className="font-medium text-foreground">
+                          {formatBytes(row.client_out_bytes || row.wire_down_bytes)}
+                        </span>
                       </td>
                       <td className="py-3 pr-4 text-right">
-                        {formatBytes(row.nic_tx_bytes)}
+                        <span className="font-medium text-foreground">
+                          {formatBytes(row.origin_l3_out_est_bytes + row.client_out_bytes)}
+                        </span>
+                        <span className="text-xs text-muted">
+                          {' '}
+                          / {formatBytes(row.nic_tx_bytes)}
+                        </span>
                       </td>
                       <td className="py-3 text-right text-muted">
                         {row.retry_409_count} / {row.origin_retrans_segs}
