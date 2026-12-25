@@ -1,0 +1,314 @@
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use bytes::Bytes;
+use futures_util::{SinkExt, StreamExt};
+use http::{Method, Request, StatusCode};
+use http_body_util::BodyExt;
+use serde::{Deserialize, Serialize};
+use tokio::sync::mpsc;
+use tokio_tungstenite::tungstenite::Message;
+use tracing::{debug, info, warn};
+use vg_proto::{
+    AnomalyEventPayload, EdgeHubConfig, LiveTraceSample, NodeRole, NodeToPanelMsg, PanelToNodeMsg,
+    RegisterNodeRequest, RegisterNodeResponse, RuntimePolicySnapshot,
+};
+use vg_sse::boxed_full;
+
+use crate::http_client::build_origin_client;
+use crate::server::EdgeState;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct PersistedNodeCredential {
+    node_id: String,
+    node_token: String,
+}
+
+fn cred_path(state_dir: &std::path::Path) -> PathBuf {
+    state_dir.join("node-credential.json")
+}
+
+pub fn policy_snapshot_path(state_dir: &std::path::Path) -> PathBuf {
+    state_dir.join("policy-snapshot.json")
+}
+
+pub fn load_cached_policy(state_dir: &std::path::Path) -> Option<RuntimePolicySnapshot> {
+    let raw = std::fs::read_to_string(policy_snapshot_path(state_dir)).ok()?;
+    serde_json::from_str(&raw).ok()
+}
+
+pub fn save_cached_policy(state_dir: &std::path::Path, snap: &RuntimePolicySnapshot) {
+    let _ = std::fs::create_dir_all(state_dir);
+    if let Ok(json) = serde_json::to_string_pretty(snap) {
+        let _ = std::fs::write(policy_snapshot_path(state_dir), json);
+    }
+}
+
+/// Spawn the background zero-leak WSS control agent connecting Edge -> Panel.
+pub fn spawn_control_agent(state: Arc<EdgeState>, hub: EdgeHubConfig) {
+    let (live_tx, mut live_rx) = mpsc::channel::<LiveTraceSample>(256);
+    let (anomaly_tx, mut anomaly_rx) = mpsc::channel::<AnomalyEventPayload>(128);
+    state.telemetry.attach_channels(live_tx, anomaly_tx);
+
+    tokio::spawn(async move {
+        let mut backoff = Duration::from_secs(2);
+        let rollup_interval_secs = hub.rollup_interval_secs.max(5);
+
+        loop {
+            let Some(cred) = ensure_credential(&state, &hub).await else {
+                warn!(
+                    hub_url = %hub.url,
+                    backoff_s = backoff.as_secs(),
+                    "Failed to register/load Edge node credential; retrying"
+                );
+                tokio::time::sleep(backoff).await;
+                backoff = (backoff * 2).min(Duration::from_secs(30));
+                continue;
+            };
+
+            state.telemetry.set_node_id(cred.node_id.clone());
+
+            let ws_url = build_ws_url(&hub.url, &cred.node_id, &cred.node_token);
+            match tokio_tungstenite::connect_async(&ws_url).await {
+                Ok((ws_stream, _)) => {
+                    info!(node_id = %cred.node_id, hub = %hub.url, "Connected to VeloGate Panel control WSS");
+                    backoff = Duration::from_secs(2);
+
+                    let (mut write, mut read) = ws_stream.split();
+
+                    let hello = NodeToPanelMsg::Hello {
+                        node_id: cred.node_id.clone(),
+                        name: state.config.node.name.clone(),
+                        role: NodeRole::Edge,
+                        billing_mode: state.config.node.billing_mode,
+                        status: state.current_node_status(),
+                        synced_version: state.current_policy_version(),
+                        stats: state.runtime_stats(),
+                    };
+                    if send_compressed_msg(&mut write, &hello).await.is_err() {
+                        continue;
+                    }
+
+                    let mut hb_tick = tokio::time::interval(Duration::from_secs(15));
+                    let mut rollup_tick =
+                        tokio::time::interval(Duration::from_secs(rollup_interval_secs));
+                    hb_tick.tick().await;
+                    rollup_tick.tick().await;
+
+                    loop {
+                        tokio::select! {
+                            _ = hb_tick.tick() => {
+                                let hb = NodeToPanelMsg::Heartbeat {
+                                    node_id: cred.node_id.clone(),
+                                    status: state.current_node_status(),
+                                    synced_version: state.current_policy_version(),
+                                    stats: state.runtime_stats(),
+                                };
+                                if send_compressed_msg(&mut write, &hb).await.is_err() {
+                                    break;
+                                }
+                            }
+                            _ = rollup_tick.tick() => {
+                                let rollup = state.telemetry.flush_rollup(rollup_interval_secs as i64);
+                                let msg = NodeToPanelMsg::Rollup { rollup };
+                                if send_compressed_msg(&mut write, &msg).await.is_err() {
+                                    break;
+                                }
+                            }
+                            Some(ev) = anomaly_rx.recv() => {
+                                let msg = NodeToPanelMsg::Anomaly { event: ev };
+                                if send_compressed_msg(&mut write, &msg).await.is_err() {
+                                    break;
+                                }
+                            }
+                            Some(sample) = live_rx.recv() => {
+                                if state.telemetry.is_live_subscribed() {
+                                    let msg = NodeToPanelMsg::LiveTrace { sample: Box::new(sample) };
+                                    if send_compressed_msg(&mut write, &msg).await.is_err() {
+                                        break;
+                                    }
+                                }
+                            }
+                            incoming = read.next() => {
+                                match incoming {
+                                    Some(Ok(Message::Text(txt))) => {
+                                        if let Ok(cmd) = serde_json::from_str::<PanelToNodeMsg>(&txt) {
+                                            handle_panel_cmd(&state, &mut write, cmd).await;
+                                        }
+                                    }
+                                    Some(Ok(Message::Binary(bin))) => {
+                                        let decoded = zstd::decode_all(&bin[..]).unwrap_or_else(|_| bin.to_vec());
+                                        if let Ok(cmd) = serde_json::from_slice::<PanelToNodeMsg>(&decoded) {
+                                            handle_panel_cmd(&state, &mut write, cmd).await;
+                                        }
+                                    }
+                                    Some(Ok(Message::Ping(p))) => {
+                                        let _ = write.send(Message::Pong(p)).await;
+                                    }
+                                    Some(Ok(Message::Close(_))) | None => break,
+                                    Some(Err(e)) => {
+                                        debug!(error = %e, "Panel WSS read error");
+                                        break;
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        }
+                    }
+
+                    // Always disable live trace streaming when Panel disconnects!
+                    state.telemetry.set_live_subscribed(false);
+                }
+                Err(e) => {
+                    warn!(hub = %hub.url, error = %e, "Panel WSS connect failed; retrying");
+                }
+            }
+
+            tokio::time::sleep(backoff).await;
+            backoff = (backoff * 2).min(Duration::from_secs(30));
+        }
+    });
+}
+
+async fn handle_panel_cmd<S>(state: &Arc<EdgeState>, write: &mut S, cmd: PanelToNodeMsg)
+where
+    S: futures_util::Sink<Message> + Unpin,
+{
+    match cmd {
+        PanelToNodeMsg::ConfigSnapshot { snapshot } => {
+            info!(version = snapshot.version, summary = %snapshot.summary, "Applying hot policy snapshot from Panel");
+            save_cached_policy(&state.config.node.state_dir, &snapshot);
+            state.apply_runtime_policy(snapshot);
+        }
+        PanelToNodeMsg::NodeAction { action } => {
+            info!(action = %action, "Applying node action from Panel");
+            state.apply_node_action(&action);
+        }
+        PanelToNodeMsg::SubscribeLive { enabled, backfill } => {
+            debug!(
+                enabled,
+                backfill, "Panel toggled Live Inspector subscription"
+            );
+            state.telemetry.set_live_subscribed(enabled);
+            if enabled && backfill > 0 {
+                let samples = state.telemetry.recent_traces(backfill);
+                if !samples.is_empty() {
+                    let msg = NodeToPanelMsg::LiveBackfill { samples };
+                    let _ = send_compressed_msg(write, &msg).await;
+                }
+            }
+        }
+    }
+}
+
+/// Serialize `NodeToPanelMsg` and compress with Zstd level 1 into a Binary WSS frame
+/// to minimize control-channel egress on expensive OUT-billed lines.
+async fn send_compressed_msg<S>(write: &mut S, msg: &NodeToPanelMsg) -> Result<(), ()>
+where
+    S: futures_util::Sink<Message> + Unpin,
+{
+    let json = serde_json::to_vec(msg).map_err(|_| ())?;
+    let payload = zstd::encode_all(&json[..], 1).unwrap_or(json);
+    write
+        .send(Message::Binary(Bytes::from(payload)))
+        .await
+        .map_err(|_| ())
+}
+
+async fn ensure_credential(
+    state: &EdgeState,
+    hub: &EdgeHubConfig,
+) -> Option<PersistedNodeCredential> {
+    if let Some(tok) = &hub.node_token
+        && !tok.trim().is_empty()
+    {
+        return Some(PersistedNodeCredential {
+            node_id: state.config.node.name.clone(),
+            node_token: tok.trim().to_string(),
+        });
+    }
+
+    let path = cred_path(&state.config.node.state_dir);
+    if let Ok(raw) = std::fs::read_to_string(&path)
+        && let Ok(cred) = serde_json::from_str::<PersistedNodeCredential>(&raw)
+        && !cred.node_token.is_empty()
+    {
+        return Some(cred);
+    }
+
+    let bootstrap = hub.bootstrap_token.as_deref()?.trim();
+    if bootstrap.is_empty() {
+        return None;
+    }
+
+    let http_base = hub_http_base(&hub.url);
+    let register_url = format!("{http_base}/api/nodes/register");
+    let body = serde_json::to_vec(&RegisterNodeRequest {
+        bootstrap_token: bootstrap.to_string(),
+        name: state.config.node.name.clone(),
+        role: NodeRole::Edge,
+        billing_mode: state.config.node.billing_mode,
+    })
+    .ok()?;
+
+    let client = build_origin_client();
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri(&register_url)
+        .header(http::header::CONTENT_TYPE, "application/json")
+        .body(boxed_full(Bytes::from(body)))
+        .ok()?;
+
+    let resp = tokio::time::timeout(Duration::from_secs(10), client.request(req))
+        .await
+        .ok()?
+        .ok()?;
+    if resp.status() != StatusCode::OK {
+        warn!(status = %resp.status(), url = %register_url, "Node bootstrap registration rejected");
+        return None;
+    }
+
+    let resp_bytes = resp.into_body().collect().await.ok()?.to_bytes();
+    let reg: RegisterNodeResponse = serde_json::from_slice(&resp_bytes).ok()?;
+    save_cached_policy(&state.config.node.state_dir, &reg.policy);
+    state.apply_runtime_policy(reg.policy);
+
+    let cred = PersistedNodeCredential {
+        node_id: reg.node_id,
+        node_token: reg.node_token,
+    };
+    let _ = std::fs::create_dir_all(&state.config.node.state_dir);
+    if let Ok(json) = serde_json::to_string_pretty(&cred) {
+        let _ = std::fs::write(&path, json);
+    }
+    info!(node_id = %cred.node_id, "Registered Edge node with Panel and persisted credential");
+    Some(cred)
+}
+
+fn hub_http_base(url: &str) -> String {
+    let trimmed = url.trim().trim_end_matches('/');
+    let stripped = trimmed
+        .strip_suffix("/control/ws")
+        .or_else(|| trimmed.strip_suffix("/control"))
+        .unwrap_or(trimmed);
+    if let Some(rest) = stripped.strip_prefix("wss://") {
+        format!("https://{rest}")
+    } else if let Some(rest) = stripped.strip_prefix("ws://") {
+        format!("http://{rest}")
+    } else {
+        stripped.to_string()
+    }
+}
+
+fn build_ws_url(url: &str, node_id: &str, token: &str) -> String {
+    let base = hub_http_base(url);
+    let ws_base = if let Some(rest) = base.strip_prefix("https://") {
+        format!("wss://{rest}")
+    } else if let Some(rest) = base.strip_prefix("http://") {
+        format!("ws://{rest}")
+    } else {
+        base
+    };
+    format!("{ws_base}/control/ws?node_id={node_id}&token={token}")
+}

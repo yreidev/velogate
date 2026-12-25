@@ -1,5 +1,8 @@
-//! VeloGate Panel control plane (M2).
+pub mod assets;
+pub mod db;
+pub mod hub;
+pub mod server;
 
-pub fn not_yet_implemented() -> &'static str {
-    "VeloGate Panel control plane & WebUI is scheduled for M2."
-}
+pub use db::PanelDb;
+pub use hub::ControlHub;
+pub use server::{PanelServer, PanelState, run_panel};

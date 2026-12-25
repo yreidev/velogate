@@ -36,6 +36,7 @@ impl Capabilities {
                 FEAT_BLOB_DEDUP.to_string(),
                 FEAT_NEW_BLOBS_ALIGN.to_string(),
                 FEAT_ACK_BASE.to_string(),
+                FEAT_MISSING_BLOB_RETRY.to_string(),
             ],
             resp_dicts: Vec::new(),
             max_decompressed_bytes,

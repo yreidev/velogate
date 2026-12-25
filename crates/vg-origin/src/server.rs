@@ -540,6 +540,9 @@ fn build_return_response(
     acked_blobs: &[[u8; 32]],
 ) -> Response<BoxedBody> {
     let (mut parts, incoming) = upstream_resp.into_parts();
+    // Always speak HTTP/1.1 on the Edge<->Origin link so an upstream HTTP/1.0 response
+    // cannot force EOF-close teardown of persistent cross-ocean Keep-Alive sockets.
+    parts.version = http::Version::HTTP_11;
     strip_hop_by_hop(&mut parts.headers);
     strip_vg_headers(&mut parts.headers);
 

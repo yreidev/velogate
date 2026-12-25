@@ -87,7 +87,7 @@ velogate/
 │   ├── vg-origin/              # Origin 解码还原验真、多 Host 路由转发、回程按需预压缩
 │   ├── vg-panel/               # 解耦控制面 (支持内嵌或独立运行)、SQLite WAL、WSS 注册/按需订阅、rust-embed WebUI
 │   └── vg-cli/                 # 单二进制入口 (`edge` | `origin` | `panel` | `doctor` | `nginx-snippet`)
-├── web/                        # React + TypeScript + Vite + Tailwind + ECharts（4 大核心页面）
+├── web/                        # React 19 + TypeScript + Vite 6 + Tailwind v4 + HeroUI v3 Pro + Recharts（4 大核心页面）
 ├── docs/                       # 架构、协议、部署与可观测性规范文档
 └── deploy/                     # systemd 模板、Nginx 黄金片段、A/B 双端口热切升级脚本
 ```
@@ -114,11 +114,11 @@ velogate/
 | **序列化、安全与系统** | `serde 1.0` + `serde_json 1.0` + `toml 1.2` + `postcard 1.2` + `ulid 3.0` + `argon2 0.6` + `globset 0.4` + `libc 0.2` + `tempfile 3.27` + `tracing 0.1` + `clap 4.6` | `postcard` 用于 WSS 控制通道与 `origin-link` 极简二进制帧；`argon2` 保护面板密码；`globset` 高效匹配 UA 白名单；`libc` 调 Linux `getsockopt(TCP_INFO)` 与 `O_TMPFILE`。 |
 | **复用隧道（M3）** | `h2 0.4` / `quinn 0.11`（QUIC） | M3 `origin-link` 专用复用长隧道，弱网跨洋可选 QUIC 规避队头阻塞。 |
 
-### 5.2 WebUI 前端栈（内嵌体积 `< 500 KB` gzip）
+### 5.2 WebUI 前端栈（实测内嵌体积 ~487 KB gzip，`< 500 KB` 目标）
 
 | 领域 | 选型 | 选型理由 |
 |---|---|---|
-| **框架与构建** | React 19 + TypeScript + Vite 6 + `pnpm 10` | 生态稳定、Tree-shaking 彻底、构建快。 |
-| **UI 与样式** | Tailwind CSS v4 + shadcn/ui（Radix UI）+ `lucide-react` | 无笨重整包依赖，适配高密度运维卡片与连接流量抽屉。 |
-| **可视化** | ECharts（`echarts/core` 按需引入） | 仅打包折线/柱状/Tooltip 核心模块约 `150 KB` gzip，支撑“应用层 vs 真实网卡 OUT”双轴对比。 |
+| **框架与构建** | React 19 + TypeScript + Vite 6 + `pnpm 10` | 生态稳定、Tree-shaking 彻底、构建快（CNB 容器 3.8s 全量打包）。 |
+| **UI 与样式** | Tailwind CSS v4 + `@heroui/react`（HeroUI v3）+ HeroUI v3 Pro 精简内联子集 + `lucide-react` | 原生暗/亮双主题 oklch 设计变量、高密度运维布局（`AppLayout`/`Sidebar`/`Navbar`/`Kpi`/`TrendChip`/`Segment`/`Timeline`/`EmptyState`），剔除编辑器/地图等重型组件保持极致轻量。 |
+| **可视化** | Recharts + HeroUI v3 Pro 图表封装（`AreaChart`/`BarChart`/`ChartTooltip`） | 支撑“原始去程 vs 应用层压缩后 vs 真实网卡 TX”趋势对比与节点省流对比柱状图，全量前端 gzip 仅 `487 KB`（CSS 53 KB + JS 434 KB）。 |
 | **数据流** | `@tanstack/react-query` + 轻量 WebSocket Hook | 聚合看板定时轮询缓存；Live Inspector 进页建连、离页即断，配合零偷流策略。 |

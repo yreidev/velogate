@@ -43,6 +43,7 @@ impl EdgeBlobIndex {
     }
 
     pub fn entry_count(&self) -> u64 {
+        self.cache.run_pending_tasks();
         self.cache.entry_count()
     }
 }

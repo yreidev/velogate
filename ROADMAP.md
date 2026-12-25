@@ -31,17 +31,17 @@ VeloGate 采用务实的 **3 阶段里程碑** 推进，优先以最短路径跑
 
 **核心交付物**：
 - `crates/vg-panel`：逻辑解耦控制面（支持 `origin --with-panel` 内嵌与 `velogate panel` 独立部署）、SQLite WAL 持久化、Bootstrap Token 注册换发凭据、版本化配置热推与一键回滚、WSS 按需订阅代理、`rust-embed` 静态前端内嵌。
-- `crates/vg-edge` & `crates/vg-origin` 协议增强：直连模式 `103 Early Hints` 提前回传 `X-VG-Ack-Blobs`、`409 missing-blob` 按缺失下标精准增量补传。
-- 账单级观测：Linux 回源 `getsockopt(TCP_INFO)` 采集 + `/proc/net/dev` 外网网卡增量采集 + Edge 本地 60s 预聚合 Zstd 上报 + 本地环形诊断缓冲（仅异常主动上报，正常明细按需拉流）。
-- `web/`（4 大核心页面）：
+- `crates/vg-edge` & `crates/vg-origin` 协议增强：`409 missing-blob` 按缺失下标精准增量补传、Edge↔Origin HTTP/1.1 Keep-Alive 协议规范化（防上游 `HTTP/1.0` 误拆长连接）；直连模式 `103 Early Hints` 提前回传 `X-VG-Ack-Blobs` 留待 M3 长隧道一并联动优化。
+- 账单级观测：Linux 回源 `getsockopt(TCP_INFO)` 精确单请求/共享连接采集 + `/proc/net/dev` 外网网卡增量采集 + Edge 本地 60s 预聚合 Zstd 上报 + 本地 5,000 条脱敏环形诊断缓冲（仅异常主动上报，正常明细按需拉流）。
+- `web/`（HeroUI v3 Pro 4 大核心页面，总内嵌体积 `487 KB` gzip）：
   1. 省流账单总览（Overview）
   2. 节点管理与一键接入向导（Nodes）
   3. 按需拉流实时诊断与连接流量卡（Live Inspector）
   4. 策略与 API Key 秒级熔断中心（Policies & Kill-Switch）
 
 **验收标准**：
-- [ ] 浏览器内可一键纳管多台混合计费（`out_only` / `bidirectional`）前置节点，热切换策略与 API Key 熔断秒级生效。
-- [ ] 总览页清晰呈现「原始流量 vs 压缩后应用层 vs 真实网卡 OUT」对比；Live Inspector 准确展示回源 `TCP_INFO` 连接流量卡与 6 段耗时瀑布，关闭页面后控制通道零冗余 OUT。
+- [x] 浏览器内可一键纳管多台混合计费（`out_only` / `bidirectional`）前置节点，热切换策略与 API Key 熔断秒级生效并支持版本回滚（已通过 `vg-panel::e2e_m2` 与真实双节点浏览器全流程交互验证）。
+- [x] 总览页清晰呈现「原始流量 vs 压缩后应用层 vs 真实网卡 OUT」对比；Live Inspector 准确展示回源 `TCP_INFO` 连接流量卡（含 Keep-Alive 复连接追踪）与 6 段耗时瀑布，关闭页面后控制通道零冗余 OUT。
 
 ---
 

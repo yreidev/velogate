@@ -1,0 +1,32 @@
+@import "tailwindcss";
+@import "@heroui/styles";
+@import "./ui-pro/css/index.css";
+
+@source "./ui-pro/components/**/*.{ts,tsx}";
+@source "./**/*.{ts,tsx}";
+
+:root {
+  color: var(--foreground);
+  background: var(--background);
+  font-family:
+    "Inter", "PingFang SC", "Noto Sans SC", ui-sans-serif, system-ui,
+    -apple-system, BlinkMacSystemFont, sans-serif;
+  --chart-1: oklch(0.66 0.19 252);
+  --chart-2: oklch(0.69 0.17 162);
+  --chart-3: oklch(0.75 0.16 68);
+  --chart-4: oklch(0.66 0.21 305);
+  --chart-5: oklch(0.65 0.2 25);
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  background-color: var(--background);
+  color: var(--foreground);
+  -webkit-font-smoothing: antialiased;
+}

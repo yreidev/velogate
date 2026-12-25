@@ -6,3 +6,36 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+anyhow.workspace = true
+argon2.workspace = true
+axum.workspace = true
+dashmap.workspace = true
+futures-util.workspace = true
+hex.workspace = true
+hmac.workspace = true
+http.workspace = true
+mime_guess.workspace = true
+parking_lot.workspace = true
+rand.workspace = true
+rusqlite.workspace = true
+rust-embed.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+subtle.workspace = true
+tokio.workspace = true
+tower-http.workspace = true
+tracing.workspace = true
+ulid.workspace = true
+vg-proto.workspace = true
+zstd.workspace = true
+
+[dev-dependencies]
+bytes.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+tokio-tungstenite.workspace = true
+vg-edge.workspace = true
+vg-origin.workspace = true
+vg-sse.workspace = true

@@ -1,0 +1,377 @@
+import { Button, Card, Chip } from '@heroui/react';
+import { useQuery } from '@tanstack/react-query';
+import {
+  Activity,
+  ArrowDownUp,
+  Gauge,
+  Network,
+  RefreshCw,
+  Server,
+} from 'lucide-react';
+import { useState } from 'react';
+import {
+  api,
+  formatBytes,
+  formatRatio,
+  formatSavedPct,
+  formatTimeShort,
+} from '../lib/api';
+import { AreaChart, BarChart, EmptyState, KPI, Segment, TrendChip } from '../ui-pro';
+
+export function OverviewPage() {
+  const [range, setRange] = useState<'1h' | '24h' | '7d'>('24h');
+  const { data, isLoading, isFetching, refetch } = useQuery({
+    queryKey: ['overview', range],
+    queryFn: () => api.overview(range),
+    refetchInterval: 15_000,
+  });
+
+  const totals = data?.totals;
+  const totalRaw = (totals?.raw_up_bytes ?? 0) + (totals?.raw_down_bytes ?? 0);
+  const totalWire = (totals?.wire_up_bytes ?? 0) + (totals?.wire_down_bytes ?? 0);
+  const savedBytes = Math.max(0, totalRaw - totalWire);
+
+  const chartData = (data?.series ?? []).map((p) => ({
+    time: formatTimeShort(p.bucket_ts, false),
+    rawUpKiB: Number((p.raw_up_bytes / 1024).toFixed(2)),
+    wireUpKiB: Number((p.wire_up_bytes / 1024).toFixed(2)),
+    nicTxKiB: Number((p.nic_tx_bytes / 1024).toFixed(2)),
+    l3EstKiB: Number((p.origin_l3_out_est_bytes / 1024).toFixed(2)),
+  }));
+
+  const lbChartData = (data?.leaderboard ?? []).slice(0, 8).map((n) => ({
+    name: n.name,
+    rawMiB: Number((n.raw_up_bytes / (1024 * 1024)).toFixed(3)),
+    wireMiB: Number((n.wire_up_bytes / (1024 * 1024)).toFixed(3)),
+  }));
+
+  return (
+    <div className="mx-auto flex max-w-7xl flex-col gap-5 px-5 py-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <p className="text-sm text-muted">
+            结合应用层压缩指标与外网网卡 <code>/proc/net/dev</code> 及回源{' '}
+            <code>TCP_INFO</code>，对照真实机房账单。
+          </p>
+        </div>
+        <div className="flex items-center gap-2">
+          <Segment
+            aria-label="时间范围"
+            selectedKey={range}
+            size="sm"
+            onSelectionChange={(k) => setRange(String(k) as '1h' | '24h' | '7d')}
+          >
+            <Segment.Item id="1h">近 1 小时</Segment.Item>
+            <Segment.Item id="24h">近 24 小时</Segment.Item>
+            <Segment.Item id="7d">近 7 天</Segment.Item>
+          </Segment>
+          <Button
+            isDisabled={isFetching}
+            size="sm"
+            variant="secondary"
+            onPress={() => refetch()}
+          >
+            <RefreshCw className={`size-3.5 ${isFetching ? 'animate-spin' : ''}`} />
+            刷新
+          </Button>
+        </div>
+      </div>
+
+      {/* 4 KPI Cards */}
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+        <KPI className="rounded-2xl">
+          <KPI.Header>
+            <KPI.Title className="flex items-center gap-1.5">
+              <ArrowDownUp className="size-3.5 text-muted" />
+              原始业务总流量
+            </KPI.Title>
+          </KPI.Header>
+          <KPI.Content>
+            <div className="text-2xl font-semibold tracking-tight text-foreground tabular-nums">
+              {formatBytes(totalRaw)}
+            </div>
+            <Chip color="default" size="sm" variant="soft">
+              {(totals?.req_count ?? 0).toLocaleString()} 请求
+            </Chip>
+          </KPI.Content>
+          <KPI.Footer className="text-xs text-muted tabular-nums">
+            去程 {formatBytes(totals?.raw_up_bytes ?? 0)} · 回程{' '}
+            {formatBytes(totals?.raw_down_bytes ?? 0)}
+          </KPI.Footer>
+        </KPI>
+
+        <KPI className="rounded-2xl">
+          <KPI.Header>
+            <KPI.Title className="flex items-center gap-1.5">
+              <Gauge className="size-3.5 text-muted" />
+              实际线上传输
+            </KPI.Title>
+          </KPI.Header>
+          <KPI.Content>
+            <div className="text-2xl font-semibold tracking-tight text-foreground tabular-nums">
+              {formatBytes(totalWire)}
+            </div>
+            <TrendChip trend="up">
+              省 {formatSavedPct(totalRaw, totalWire)}
+            </TrendChip>
+          </KPI.Content>
+          <KPI.Footer className="text-xs text-muted tabular-nums">
+            Delta 命中 {totals?.delta_hits ?? 0} · 抠图省{' '}
+            {formatBytes(totals?.blob_saved_bytes ?? 0)}
+          </KPI.Footer>
+        </KPI>
+
+        <KPI className="rounded-2xl">
+          <KPI.Header>
+            <KPI.Title className="flex items-center gap-1.5">
+              <Activity className="size-3.5 text-muted" />
+              去程综合压缩比
+            </KPI.Title>
+          </KPI.Header>
+          <KPI.Content>
+            <div className="text-2xl font-semibold tracking-tight text-foreground tabular-nums">
+              {formatRatio(totals?.raw_up_bytes ?? 0, totals?.wire_up_bytes ?? 0)}
+            </div>
+            <Chip color="success" size="sm" variant="soft">
+              已省 {formatBytes(savedBytes)}
+            </Chip>
+          </KPI.Content>
+          <KPI.Footer className="text-xs text-muted tabular-nums">
+            回源 L3 出站估算 {formatBytes(totals?.origin_l3_out_est_bytes ?? 0)}
+          </KPI.Footer>
+        </KPI>
+
+        <KPI className="rounded-2xl">
+          <KPI.Header>
+            <KPI.Title className="flex items-center gap-1.5">
+              <Network className="size-3.5 text-muted" />
+              真实网卡 OUT & 链路
+            </KPI.Title>
+          </KPI.Header>
+          <KPI.Content>
+            <div className="text-2xl font-semibold tracking-tight text-foreground tabular-nums">
+              {formatBytes(totals?.nic_tx_bytes ?? 0)}
+            </div>
+            <Chip
+              color={(totals?.origin_retrans_segs ?? 0) > 5 ? 'warning' : 'success'}
+              size="sm"
+              variant="soft"
+            >
+              在线 {data?.online_nodes ?? 0}/{data?.total_nodes ?? 0}
+            </Chip>
+          </KPI.Content>
+          <KPI.Footer className="text-xs text-muted tabular-nums">
+            409 自愈 {totals?.retry_409_count ?? 0} 次 · 重传段{' '}
+            {totals?.origin_retrans_segs ?? 0}
+          </KPI.Footer>
+        </KPI>
+      </div>
+
+      {/* Main Comparison Chart */}
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
+        <Card className="rounded-2xl lg:col-span-2">
+          <Card.Header className="flex-row flex-wrap items-start justify-between gap-3">
+            <div>
+              <Card.Title className="text-base">
+                原始去程 vs 应用层压缩后 vs 真实网卡 OUT（KiB）
+              </Card.Title>
+              <Card.Description>
+                60s 预聚合 Zstd 上报，零监控偷流；直观暴露包头/重传与同机其它服务流量占比。
+              </Card.Description>
+            </div>
+            <div className="flex flex-wrap items-center gap-3 text-xs text-muted">
+              <LegendDot color="var(--chart-1)" label="原始去程" />
+              <LegendDot color="var(--chart-2)" label="压缩后应用层" />
+              <LegendDot color="var(--chart-3)" label="真实网卡 TX" />
+            </div>
+          </Card.Header>
+          <Card.Content>
+            {isLoading ? (
+              <div className="flex h-64 items-center justify-center text-sm text-muted">
+                正在加载预聚合账单数据…
+              </div>
+            ) : chartData.length === 0 ? (
+              <EmptyState className="py-12">
+                <EmptyState.Title>暂无聚合流量记录</EmptyState.Title>
+                <EmptyState.Description>
+                  接入前置 Edge 节点并产生 AI API 流量后，60 秒预聚合曲线将自动呈现。
+                </EmptyState.Description>
+              </EmptyState>
+            ) : (
+              <AreaChart data={chartData} height={260}>
+                <AreaChart.Grid vertical={false} />
+                <AreaChart.XAxis dataKey="time" minTickGap={24} tickMargin={8} />
+                <AreaChart.YAxis width={54} />
+                <AreaChart.Area
+                  dataKey="rawUpKiB"
+                  fill="var(--chart-1)"
+                  fillOpacity={0.14}
+                  name="原始去程 (KiB)"
+                  stroke="var(--chart-1)"
+                  strokeWidth={2}
+                  type="monotone"
+                />
+                <AreaChart.Area
+                  dataKey="wireUpKiB"
+                  fill="var(--chart-2)"
+                  fillOpacity={0.22}
+                  name="压缩后应用层 (KiB)"
+                  stroke="var(--chart-2)"
+                  strokeWidth={2}
+                  type="monotone"
+                />
+                <AreaChart.Area
+                  dataKey="nicTxKiB"
+                  fill="var(--chart-3)"
+                  fillOpacity={0.1}
+                  name="真实网卡 TX (KiB)"
+                  stroke="var(--chart-3)"
+                  strokeDasharray="4 4"
+                  strokeWidth={1.8}
+                  type="monotone"
+                />
+                <AreaChart.Tooltip content={<AreaChart.TooltipContent />} />
+              </AreaChart>
+            )}
+          </Card.Content>
+        </Card>
+
+        <Card className="rounded-2xl">
+          <Card.Header>
+            <Card.Title className="text-base">节点去程流量对比（MiB）</Card.Title>
+            <Card.Description>原始去程 vs 线上传输</Card.Description>
+          </Card.Header>
+          <Card.Content>
+            {lbChartData.length === 0 ? (
+              <EmptyState className="py-12">
+                <EmptyState.Title>暂无节点排行</EmptyState.Title>
+                <EmptyState.Description>
+                  前往「节点管理」生成一次性 Bootstrap Token 接入节点。
+                </EmptyState.Description>
+              </EmptyState>
+            ) : (
+              <BarChart data={lbChartData} height={260}>
+                <BarChart.Grid vertical={false} />
+                <BarChart.XAxis dataKey="name" tickMargin={8} />
+                <BarChart.YAxis width={44} />
+                <BarChart.Bar
+                  dataKey="rawMiB"
+                  fill="var(--chart-1)"
+                  name="原始 (MiB)"
+                  radius={[6, 6, 0, 0]}
+                />
+                <BarChart.Bar
+                  dataKey="wireMiB"
+                  fill="var(--chart-2)"
+                  name="线上 (MiB)"
+                  radius={[6, 6, 0, 0]}
+                />
+                <BarChart.Tooltip content={<BarChart.TooltipContent />} />
+              </BarChart>
+            )}
+          </Card.Content>
+        </Card>
+      </div>
+
+      {/* Node Efficiency Leaderboard Table */}
+      <Card className="rounded-2xl">
+        <Card.Header>
+          <Card.Title className="flex items-center gap-2 text-base">
+            <Server className="size-4 text-muted" />
+            单 / 双向计费节点省流效率榜
+          </Card.Title>
+        </Card.Header>
+        <Card.Content>
+          {(data?.leaderboard ?? []).length === 0 ? (
+            <div className="py-6 text-center text-sm text-muted">
+              当前时间窗内暂无节点上报数据。
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-sm">
+                <thead>
+                  <tr className="border-b border-border text-xs text-muted">
+                    <th className="py-2.5 pr-4 font-medium">节点名称</th>
+                    <th className="py-2.5 pr-4 font-medium">计费模式</th>
+                    <th className="py-2.5 pr-4 font-medium">状态</th>
+                    <th className="py-2.5 pr-4 text-right font-medium">请求数</th>
+                    <th className="py-2.5 pr-4 text-right font-medium">去程原始 → 线上</th>
+                    <th className="py-2.5 pr-4 text-right font-medium">去程压缩比</th>
+                    <th className="py-2.5 pr-4 text-right font-medium">真实网卡 TX</th>
+                    <th className="py-2.5 text-right font-medium">409 / 重传</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-border/60 tabular-nums">
+                  {(data?.leaderboard ?? []).map((row) => (
+                    <tr key={row.node_id} className="hover:bg-surface-secondary/40">
+                      <td className="py-3 pr-4 font-medium text-foreground">
+                        {row.name}
+                      </td>
+                      <td className="py-3 pr-4">
+                        <Chip
+                          color={row.billing_mode === 'bidirectional' ? 'accent' : 'default'}
+                          size="sm"
+                          variant="soft"
+                        >
+                          {row.billing_mode === 'bidirectional'
+                            ? '双向 IN+OUT'
+                            : '单向 OUT'}
+                        </Chip>
+                      </td>
+                      <td className="py-3 pr-4">
+                        <StatusChip status={row.status} />
+                      </td>
+                      <td className="py-3 pr-4 text-right">
+                        {row.req_count.toLocaleString()}
+                      </td>
+                      <td className="py-3 pr-4 text-right text-muted">
+                        {formatBytes(row.raw_up_bytes)} →{' '}
+                        <span className="font-medium text-foreground">
+                          {formatBytes(row.wire_up_bytes)}
+                        </span>
+                      </td>
+                      <td className="py-3 pr-4 text-right font-semibold text-success">
+                        {formatRatio(row.raw_up_bytes, row.wire_up_bytes)}
+                      </td>
+                      <td className="py-3 pr-4 text-right">
+                        {formatBytes(row.nic_tx_bytes)}
+                      </td>
+                      <td className="py-3 text-right text-muted">
+                        {row.retry_409_count} / {row.origin_retrans_segs}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </Card.Content>
+      </Card>
+    </div>
+  );
+}
+
+function LegendDot({ color, label }: { color: string; label: string }) {
+  return (
+    <span className="inline-flex items-center gap-1.5">
+      <span className="size-2.5 rounded-full" style={{ backgroundColor: color }} />
+      {label}
+    </span>
+  );
+}
+
+export function StatusChip({ status }: { status: string }) {
+  const map: Record<string, { label: string; color: 'success' | 'warning' | 'danger' | 'default' }> =
+    {
+      online: { label: '在线', color: 'success' },
+      bypass: { label: '全量旁路', color: 'warning' },
+      draining: { label: '排水中', color: 'warning' },
+      offline: { label: '离线', color: 'danger' },
+    };
+  const cfg = map[status] ?? { label: status, color: 'default' };
+  return (
+    <Chip color={cfg.color} size="sm" variant="soft">
+      {cfg.label}
+    </Chip>
+  );
+}

@@ -28,9 +28,26 @@ pub struct EdgeConfig {
     pub mode: EdgeModeConfig,
     pub origin: EdgeOriginLinkConfig,
     #[serde(default)]
+    pub hub: Option<EdgeHubConfig>,
+    #[serde(default)]
     pub limits: EdgeLimitsConfig,
     #[serde(default)]
     pub return_policy: ReturnPolicyConfig,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EdgeHubConfig {
+    /// Control-plane base URL, e.g. `http://127.0.0.1:9090` or `https://panel.example.com`.
+    pub url: String,
+    /// One-time bootstrap token issued by Panel for first-time registration.
+    #[serde(default)]
+    pub bootstrap_token: Option<String>,
+    /// Persistent node token (or automatically saved to `<state_dir>/node-credential.json`).
+    #[serde(default)]
+    pub node_token: Option<String>,
+    /// Pre-aggregation rollup flush interval in seconds (default 60s).
+    #[serde(default = "default_rollup_interval_secs")]
+    pub rollup_interval_secs: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -141,6 +158,60 @@ impl Default for ReturnPolicyConfig {
 pub struct OriginConfig {
     pub node: OriginNodeConfig,
     pub origin: OriginServerConfig,
+    #[serde(default)]
+    pub panel: PanelConfig,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PanelConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default = "default_panel_listen_addr")]
+    pub listen_addr: String,
+    #[serde(default = "default_panel_admin_user")]
+    pub admin_username: String,
+    /// Optional initial admin password; if omitted on first boot, a random password is generated and logged once.
+    #[serde(default)]
+    pub admin_password: Option<String>,
+    /// External URL shown in onboarding commands (defaults to `http://<listen_addr>`).
+    #[serde(default)]
+    pub public_hub_url: Option<String>,
+    /// External Origin URL shown in Edge onboarding templates.
+    #[serde(default)]
+    pub public_origin_url: Option<String>,
+    /// Shared secret embedded in generated Edge onboarding templates.
+    #[serde(default)]
+    pub origin_shared_secret: Option<String>,
+}
+
+impl Default for PanelConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            listen_addr: default_panel_listen_addr(),
+            admin_username: default_panel_admin_user(),
+            admin_password: None,
+            public_hub_url: None,
+            public_origin_url: None,
+            origin_shared_secret: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PanelStandaloneConfig {
+    #[serde(default = "default_origin_data_dir")]
+    pub data_dir: PathBuf,
+    pub panel: PanelConfig,
+}
+
+impl PanelStandaloneConfig {
+    pub fn from_toml_file(path: &Path) -> Result<Self, ProtoError> {
+        let content = std::fs::read_to_string(path)
+            .map_err(|e| ProtoError::Config(format!("failed to read {}: {e}", path.display())))?;
+        toml::from_str(&content)
+            .map_err(|e| ProtoError::Config(format!("invalid panel config: {e}")))
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -260,6 +331,15 @@ fn default_auth_skew_secs() -> u64 {
 }
 fn default_gzip_level() -> u32 {
     1
+}
+fn default_rollup_interval_secs() -> u64 {
+    60
+}
+fn default_panel_listen_addr() -> String {
+    "127.0.0.1:9090".into()
+}
+fn default_panel_admin_user() -> String {
+    "admin".into()
 }
 
 fn default_session_headers() -> Vec<String> {

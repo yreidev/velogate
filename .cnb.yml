@@ -43,7 +43,14 @@ main:
           - /usr/local/cargo/registry:copy-on-write
           - /usr/local/cargo/git:copy-on-write
           - ./target:copy-on-write
+          - ./web/node_modules:copy-on-write
       stages:
+        - name: build webui
+          script: |
+            if [ -f web/package.json ]; then
+              pnpm --dir web install --no-frozen-lockfile
+              pnpm --dir web build
+            fi
         - name: rust check & test
           script: |
             if [ ! -f Cargo.toml ]; then

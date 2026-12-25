@@ -2,6 +2,7 @@ pub mod auth;
 pub mod blobs;
 pub mod capabilities;
 pub mod config;
+pub mod control;
 pub mod headers;
 
 use thiserror::Error;
@@ -12,7 +13,15 @@ pub use blobs::{
     encode_blob_spans, encode_missing_blobs,
 };
 pub use capabilities::{Capabilities, NegotiatedCaps, PROTOCOL_VERSION};
-pub use config::{BillingMode, EdgeConfig, EdgeRole, OriginConfig, OriginRoute};
+pub use config::{
+    BillingMode, EdgeConfig, EdgeHubConfig, EdgeRole, OriginConfig, OriginRoute, PanelConfig,
+    PanelStandaloneConfig,
+};
+pub use control::{
+    AnomalyEventPayload, KeyOverrideRule, LiveTraceSample, MetricRollupPayload, NodeRole,
+    NodeStatus, NodeToPanelMsg, OverrideMode, PanelToNodeMsg, RegisterNodeRequest,
+    RegisterNodeResponse, RuntimeNodeStats, RuntimePolicySnapshot, SixStageTimings, TcpConnCard,
+};
 pub use headers::{
     RespEncoding, RespPref, RetryReason, VgEncoding, compute_sha256, decode_sha256_hex,
     encode_sha256_hex, strip_vg_headers, tenant_scope_from_headers,

@@ -296,10 +296,12 @@ impl EdgeBaseCache {
     }
 
     pub fn entry_count(&self) -> u64 {
+        self.entries.run_pending_tasks();
         self.entries.entry_count()
     }
 
     pub fn weighted_size(&self) -> u64 {
+        self.entries.run_pending_tasks();
         self.entries.weighted_size()
     }
 }

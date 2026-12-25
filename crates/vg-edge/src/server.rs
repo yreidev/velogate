@@ -1,16 +1,20 @@
+use std::collections::HashSet;
 use std::net::SocketAddr;
+use std::pin::Pin;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::task::{Context, Poll};
+use std::time::{Duration, Instant};
 
-use anyhow::Context;
+use anyhow::Context as _;
+use arc_swap::ArcSwap;
 use bytes::Bytes;
 use http::header::{
-    CONNECTION, CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_TYPE, HOST, TRANSFER_ENCODING,
+    CONNECTION, CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_TYPE, HOST, TRANSFER_ENCODING, USER_AGENT,
 };
 use http::{HeaderMap, HeaderValue, Method, Request, Response, StatusCode, Uri};
 use http_body_util::BodyExt;
-use hyper::body::Incoming;
+use hyper::body::{Body, Frame, Incoming};
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper_util::rt::TokioIo;
@@ -20,26 +24,32 @@ use ulid::Ulid;
 use vg_cache::{EdgeBaseCache, EdgeBlobIndex, SessionKey, extract_session_key};
 use vg_codec::{
     BlobScanConfig, BodyStore, BodyWriter, CodecError, CompressOutcome, InflightBudget,
-    SkeletonPlan, ZstdPool, partition_and_build_skeletons, scan_blobs,
+    SkeletonPlan, ZstdPool, partition_and_build_skeletons, scan_blobs, strip_blobs,
 };
 use vg_proto::auth::now_unix_secs;
+use vg_proto::config::ReturnPolicyConfig;
 use vg_proto::headers::{
     X_VG_ACK_BASE, X_VG_ACK_BLOBS, X_VG_AUTH, X_VG_BASE_SHA256, X_VG_BLOBS, X_VG_BODY_SHA256,
     X_VG_MISSING_BLOBS, X_VG_NEW_BLOBS, X_VG_NODE_ID, X_VG_REQ_ID, X_VG_RESP_PREF, X_VG_RETRY,
     X_VG_SKEL_SHA256,
 };
 use vg_proto::{
-    BlobSpan, EdgeConfig, NegotiatedCaps, RetryReason, VgEncoding, compute_sha256,
+    BlobSpan, EdgeConfig, LiveTraceSample, NegotiatedCaps, NodeStatus, OverrideMode, RetryReason,
+    RuntimeNodeStats, RuntimePolicySnapshot, SixStageTimings, VgEncoding, compute_sha256,
     decode_ack_blobs, decode_missing_blobs, decode_sha256_hex, encode_blob_spans,
     encode_sha256_hex, sign_auth, strip_vg_headers, tenant_scope_from_headers,
 };
 use vg_sse::{
-    BoxedBody, EdgeReturnAction, ReturnDecision, ReturnPolicyEngine, StreamTransform,
+    BoxedBody, EdgeReturnAction, ReturnDecision, ReturnPolicyEngine, SseError, StreamTransform,
     TransformBody, boxed_full, boxed_incoming,
 };
 
 use crate::caps::CapabilityTracker;
-use crate::http_client::{OriginHttpClient, build_origin_client};
+use crate::control_client::{load_cached_policy, spawn_control_agent};
+use crate::http_client::{OriginHttpClient, SocketMonitor, build_monitored_origin_client};
+use crate::telemetry::{
+    EdgeTelemetry, RawTcpInfo, key_fingerprint_from_headers, now_unix_ms, read_self_rss_bytes,
+};
 
 const OFFLOAD_THRESHOLD_BYTES: usize = 64 * 1024;
 
@@ -55,6 +65,95 @@ pub struct EdgeMetrics {
     pub queue_bypass_total: AtomicU64,
     pub raw_up_bytes: AtomicU64,
     pub wire_up_bytes: AtomicU64,
+    pub active_inflight: AtomicU64,
+}
+
+/// Hot-swappable runtime policy (atomic swap via `ArcSwap` on Panel push).
+pub struct ActivePolicy {
+    pub version: i64,
+    pub min_compress_bytes: usize,
+    pub return_policy: ReturnPolicyEngine,
+    pub force_delta_off_hashes: HashSet<[u8; 32]>,
+    pub bypass_all: bool,
+    pub draining: bool,
+}
+
+impl ActivePolicy {
+    fn from_edge_config(cfg: &EdgeConfig) -> anyhow::Result<Self> {
+        let return_policy = ReturnPolicyEngine::from_config(&cfg.return_policy)?;
+        Ok(Self {
+            version: 0,
+            min_compress_bytes: cfg.limits.min_compress_bytes,
+            return_policy,
+            force_delta_off_hashes: HashSet::new(),
+            bypass_all: false,
+            draining: false,
+        })
+    }
+
+    fn from_snapshot(snap: &RuntimePolicySnapshot, base_cfg: &EdgeConfig) -> anyhow::Result<Self> {
+        let mut kill_keys = base_cfg.return_policy.kill_switch_keys.clone();
+        let mut force_delta_off_hashes = HashSet::new();
+
+        for ov in &snap.key_overrides {
+            if ov.force_return_encoding == OverrideMode::Off {
+                kill_keys.push(format!("sha256:{}", ov.key_hash));
+            }
+            if ov.force_delta == OverrideMode::Off
+                && let Ok(h) = decode_sha256_hex(&ov.key_hash)
+            {
+                force_delta_off_hashes.insert(h);
+            }
+        }
+
+        let ret_cfg = ReturnPolicyConfig {
+            gzip_ua_whitelist: snap.gzip_ua_whitelist.clone(),
+            kill_switch_keys: kill_keys,
+            gzip_level: snap.gzip_level,
+        };
+        let return_policy = ReturnPolicyEngine::from_config(&ret_cfg)?;
+
+        Ok(Self {
+            version: snap.version,
+            min_compress_bytes: snap.min_compress_bytes,
+            return_policy,
+            force_delta_off_hashes,
+            bypass_all: snap.bypass_all,
+            draining: snap.draining,
+        })
+    }
+
+    fn is_delta_disabled(&self, headers: &HeaderMap) -> bool {
+        if self.force_delta_off_hashes.is_empty() {
+            return false;
+        }
+        for header_name in [
+            http::header::AUTHORIZATION.as_str(),
+            "x-api-key",
+            "x-goog-api-key",
+        ] {
+            if let Some(val) = headers.get(header_name)
+                && let Ok(s) = val.to_str()
+            {
+                let trimmed = s.trim();
+                let bare = trimmed
+                    .strip_prefix("Bearer ")
+                    .or_else(|| trimmed.strip_prefix("bearer "))
+                    .unwrap_or(trimmed)
+                    .trim();
+                if self
+                    .force_delta_off_hashes
+                    .contains(&compute_sha256(bare.as_bytes()))
+                    || self
+                        .force_delta_off_hashes
+                        .contains(&compute_sha256(trimmed.as_bytes()))
+                {
+                    return true;
+                }
+            }
+        }
+        false
+    }
 }
 
 pub struct EdgeState {
@@ -65,10 +164,14 @@ pub struct EdgeState {
     pub blob_index: Arc<EdgeBlobIndex>,
     pub zstd_pool: Arc<ZstdPool>,
     pub inflight_budget: Arc<InflightBudget>,
-    pub return_policy: ReturnPolicyEngine,
+    pub active_policy: ArcSwap<ActivePolicy>,
+    pub local_bypass_override: AtomicBool,
+    pub local_draining_override: AtomicBool,
     pub client: OriginHttpClient,
+    pub socket_monitor: Arc<SocketMonitor>,
     pub caps: Arc<CapabilityTracker>,
     pub metrics: Arc<EdgeMetrics>,
+    pub telemetry: Arc<EdgeTelemetry>,
 }
 
 impl EdgeState {
@@ -98,14 +201,20 @@ impl EdgeState {
         );
         let inflight_budget =
             InflightBudget::new(config.limits.max_inflight_body_mb.max(1) * 1024 * 1024);
-        let return_policy = ReturnPolicyEngine::from_config(&config.return_policy)?;
-        let client = build_origin_client();
+
+        let initial_policy = load_cached_policy(&config.node.state_dir)
+            .and_then(|snap| ActivePolicy::from_snapshot(&snap, &config).ok())
+            .unwrap_or(ActivePolicy::from_edge_config(&config)?);
+
+        let socket_monitor = SocketMonitor::new();
+        let client = build_monitored_origin_client(Some(Arc::clone(&socket_monitor)));
         let caps = CapabilityTracker::new(
             origin_uri.clone(),
             config.node.name.clone(),
             config.origin.shared_secret.clone(),
             client.clone(),
         );
+        let telemetry = EdgeTelemetry::new(config.node.name.clone(), config.node.wan_iface.clone());
 
         Ok(Arc::new(Self {
             config,
@@ -115,11 +224,72 @@ impl EdgeState {
             blob_index,
             zstd_pool,
             inflight_budget,
-            return_policy,
+            active_policy: ArcSwap::from_pointee(initial_policy),
+            local_bypass_override: AtomicBool::new(false),
+            local_draining_override: AtomicBool::new(false),
             client,
+            socket_monitor,
             caps,
             metrics: Arc::new(EdgeMetrics::default()),
+            telemetry,
         }))
+    }
+
+    pub fn apply_runtime_policy(&self, snap: RuntimePolicySnapshot) {
+        match ActivePolicy::from_snapshot(&snap, &self.config) {
+            Ok(active) => {
+                self.active_policy.store(Arc::new(active));
+            }
+            Err(e) => {
+                warn!(error = %e, "Failed to compile pushed RuntimePolicySnapshot");
+            }
+        }
+    }
+
+    pub fn apply_node_action(&self, action: &str) {
+        match action {
+            "bypass" => {
+                self.local_bypass_override.store(true, Ordering::Release);
+            }
+            "drain" => {
+                self.local_draining_override.store(true, Ordering::Release);
+            }
+            "resume" => {
+                self.local_bypass_override.store(false, Ordering::Release);
+                self.local_draining_override.store(false, Ordering::Release);
+            }
+            _ => {}
+        }
+    }
+
+    pub fn current_policy_version(&self) -> i64 {
+        self.active_policy.load().version
+    }
+
+    pub fn current_node_status(&self) -> NodeStatus {
+        let pol = self.active_policy.load();
+        if self.local_draining_override.load(Ordering::Acquire) || pol.draining {
+            NodeStatus::Draining
+        } else if self.local_bypass_override.load(Ordering::Acquire) || pol.bypass_all {
+            NodeStatus::Bypass
+        } else {
+            NodeStatus::Online
+        }
+    }
+
+    pub fn runtime_stats(&self) -> RuntimeNodeStats {
+        RuntimeNodeStats {
+            rss_bytes: read_self_rss_bytes(),
+            base_cache_bytes: self.base_cache.weighted_size(),
+            base_cache_max_bytes: (self.config.limits.base_cache_mb.max(1) * 1024 * 1024) as u64,
+            base_cache_entries: self.base_cache.entry_count(),
+            blob_index_entries: self.blob_index.entry_count(),
+            blob_index_max_entries: self.config.limits.blob_index_entries,
+            inflight_bytes: self.inflight_budget.used_bytes() as u64,
+            protocol_compatible: self.caps.current().protocol_compatible,
+            queue_bypasses: self.metrics.queue_bypass_total.load(Ordering::Relaxed),
+            rtt_ms: self.telemetry.last_rtt_ms(),
+        }
     }
 }
 
@@ -132,11 +302,14 @@ pub struct EdgeServer {
 impl EdgeServer {
     pub async fn bind(config: EdgeConfig) -> anyhow::Result<Self> {
         let state = EdgeState::new(config)?;
-        // Run initial capability probe before accepting traffic so M1/local_agent starts accurately.
         let _ = state.caps.probe_once().await;
         state
             .caps
             .spawn_background_refresh(state.config.origin.capability_refresh_secs);
+
+        if let Some(hub) = state.config.hub.clone() {
+            spawn_control_agent(Arc::clone(&state), hub);
+        }
 
         let listener = TcpListener::bind(&state.config.listen.addr)
             .await
@@ -185,17 +358,52 @@ pub async fn run_edge(config: EdgeConfig) -> anyhow::Result<()> {
     server.serve().await
 }
 
+struct TraceContext {
+    req_id: String,
+    method: String,
+    path: String,
+    key_fp: String,
+    ua: String,
+    t_start: Instant,
+    read_body_ms: f64,
+    blob_scan_ms: f64,
+    compress_ms: f64,
+    origin_ttfb_ms: f64,
+    mode: String,
+    raw_up_bytes: u64,
+    blob_saved_bytes: u64,
+    wire_up_bytes: u64,
+    retry_409: bool,
+    retry_reason: Option<String>,
+    is_delta: bool,
+    is_blob: bool,
+    tcp_before: Option<RawTcpInfo>,
+    connects_before: u64,
+    concurrent_inflight: bool,
+}
+
 async fn handle_request(state: Arc<EdgeState>, req: Request<Incoming>) -> Response<BoxedBody> {
     if req.method() == Method::GET && req.uri().path() == "/healthz" {
         let compat = state.caps.current().protocol_compatible;
+        let status = state.current_node_status();
+        let code = if status == NodeStatus::Draining {
+            StatusCode::SERVICE_UNAVAILABLE
+        } else {
+            StatusCode::OK
+        };
         let body = format!(
-            r#"{{"status":"ok","role":"edge","billing_mode":"{:?}","protocol_compatible":{compat}}}"#,
-            state.config.node.billing_mode
+            r#"{{"status":"{:?}","role":"edge","billing_mode":"{:?}","protocol_compatible":{compat},"policy_version":{}}}"#,
+            status,
+            state.config.node.billing_mode,
+            state.current_policy_version()
         );
-        return json_response(StatusCode::OK, &body);
+        return json_response(code, &body);
     }
 
+    let t_start = Instant::now();
     state.metrics.requests_total.fetch_add(1, Ordering::Relaxed);
+    let prev_inflight = state.metrics.active_inflight.fetch_add(1, Ordering::AcqRel);
+    let _inflight_guard = InflightDropGuard(&state.metrics.active_inflight);
 
     let (mut parts, incoming) = req.into_parts();
 
@@ -204,12 +412,44 @@ async fn handle_request(state: Arc<EdgeState>, req: Request<Incoming>) -> Respon
     strip_hop_by_hop(&mut parts.headers);
 
     let caps = state.caps.current();
-    let return_decision = state
+    let policy = state.active_policy.load();
+    let return_decision = policy
         .return_policy
         .decide(state.config.node.billing_mode, &parts.headers);
     let req_id = Ulid::generate().to_string();
 
-    // Fast-path eligibility check (L0).
+    let mut trace = TraceContext {
+        req_id: req_id.clone(),
+        method: parts.method.to_string(),
+        path: parts.uri.path().to_string(),
+        key_fp: key_fingerprint_from_headers(&parts.headers),
+        ua: parts
+            .headers
+            .get(USER_AGENT)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("-")
+            .chars()
+            .take(64)
+            .collect(),
+        t_start,
+        read_body_ms: 0.0,
+        blob_scan_ms: 0.0,
+        compress_ms: 0.0,
+        origin_ttfb_ms: 0.0,
+        mode: "passthrough".into(),
+        raw_up_bytes: 0,
+        blob_saved_bytes: 0,
+        wire_up_bytes: 0,
+        retry_409: false,
+        retry_reason: None,
+        is_delta: false,
+        is_blob: false,
+        tcp_before: state.socket_monitor.sample_latest(),
+        connects_before: state.socket_monitor.connect_count(),
+        concurrent_inflight: prev_inflight > 0,
+    };
+
+    let bypass_active = policy.bypass_all || state.local_bypass_override.load(Ordering::Acquire);
     let is_write_method = matches!(parts.method, Method::POST | Method::PUT | Method::PATCH);
     let client_has_encoding = parts
         .headers
@@ -217,19 +457,26 @@ async fn handle_request(state: Arc<EdgeState>, req: Request<Incoming>) -> Respon
         .and_then(|v| v.to_str().ok())
         .is_some_and(|v| !v.trim().is_empty() && !v.trim().eq_ignore_ascii_case("identity"));
 
-    let min_compress = state.config.limits.min_compress_bytes;
+    let min_compress = policy.min_compress_bytes;
     let known_content_len = parts
         .headers
         .get(CONTENT_LENGTH)
         .and_then(|v| v.to_str().ok())
         .and_then(|s| s.trim().parse::<usize>().ok());
 
-    let skip_compression = !caps.protocol_compatible
+    let skip_compression = bypass_active
+        || !caps.protocol_compatible
         || !is_write_method
         || (client_has_encoding && !state.config.limits.decode_client_encoding)
         || known_content_len.is_some_and(|len| len < min_compress);
 
     if skip_compression {
+        let len = known_content_len.unwrap_or(0) as u64;
+        trace.raw_up_bytes = len;
+        trace.wire_up_bytes = len;
+        if bypass_active {
+            trace.mode = "bypass".into();
+        }
         state
             .metrics
             .passthrough_total
@@ -241,11 +488,11 @@ async fn handle_request(state: Arc<EdgeState>, req: Request<Incoming>) -> Respon
             &caps,
             &return_decision,
             &req_id,
+            trace,
         )
         .await;
     }
 
-    // Drain request body into spill-capable `BodyWriter` (handles both known Content-Length and chunked probe).
     let max_body_bytes = if caps.max_decompressed_bytes > 0 {
         caps.max_decompressed_bytes
     } else {
@@ -254,6 +501,7 @@ async fn handle_request(state: Arc<EdgeState>, req: Request<Incoming>) -> Respon
     let spill_threshold = state.config.limits.spill_threshold_mb.max(1) * 1024 * 1024;
     let spill_dir = state.config.node.state_dir.join("spill");
 
+    let t_read = Instant::now();
     let body_store = match read_into_store(
         incoming,
         Arc::clone(&state.inflight_budget),
@@ -274,9 +522,11 @@ async fn handle_request(state: Arc<EdgeState>, req: Request<Incoming>) -> Respon
             );
         }
     };
+    trace.read_body_ms = t_read.elapsed().as_secs_f64() * 1000.0;
 
-    // Chunked streaming probe result: if final body is smaller than `min_compress_bytes`, pass through cleanly.
     if body_store.len() < min_compress {
+        trace.raw_up_bytes = body_store.len() as u64;
+        trace.wire_up_bytes = body_store.len() as u64;
         state
             .metrics
             .passthrough_total
@@ -295,6 +545,7 @@ async fn handle_request(state: Arc<EdgeState>, req: Request<Incoming>) -> Respon
             &caps,
             &return_decision,
             &req_id,
+            trace,
         )
         .await;
     }
@@ -310,8 +561,8 @@ async fn handle_request(state: Arc<EdgeState>, req: Request<Incoming>) -> Respon
         .get(CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
         .map(str::to_string);
+    let allow_delta_for_key = !policy.is_delta_disabled(&parts.headers);
 
-    // L1 + L2: Acquire compression slot (backpressure degrades to passthrough on timeout).
     let permit = match state.zstd_pool.acquire_compress_slot().await {
         Ok(p) => p,
         Err(CodecError::QueueTimeout { timeout_ms }) => {
@@ -327,12 +578,22 @@ async fn handle_request(state: Arc<EdgeState>, req: Request<Incoming>) -> Respon
                 .metrics
                 .passthrough_total
                 .fetch_add(1, Ordering::Relaxed);
+            state.telemetry.emit_anomaly(
+                &req_id,
+                "queue_bypass",
+                &trace.path,
+                &trace.key_fp,
+                serde_json::json!({ "timeout_ms": timeout_ms }),
+            );
             let raw = match body_store.to_bytes() {
                 Ok(b) => b,
                 Err(e) => {
                     return simple_response(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string());
                 }
             };
+            trace.mode = "queue_bypass".into();
+            trace.raw_up_bytes = raw.len() as u64;
+            trace.wire_up_bytes = raw.len() as u64;
             if let Ok(hv) = HeaderValue::from_str(&raw.len().to_string()) {
                 parts.headers.insert(CONTENT_LENGTH, hv);
             }
@@ -343,6 +604,7 @@ async fn handle_request(state: Arc<EdgeState>, req: Request<Incoming>) -> Respon
                 &caps,
                 &return_decision,
                 &req_id,
+                trace,
             )
             .await;
         }
@@ -354,6 +616,7 @@ async fn handle_request(state: Arc<EdgeState>, req: Request<Incoming>) -> Respon
         Err(e) => return simple_response(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
     };
     let raw_len = raw_bytes.len();
+    trace.raw_up_bytes = raw_len as u64;
 
     let prepared = match prepare_compressed_attempt(
         &state,
@@ -362,6 +625,7 @@ async fn handle_request(state: Arc<EdgeState>, req: Request<Incoming>) -> Respon
         tenant_scope,
         session_key.clone(),
         &caps,
+        allow_delta_for_key,
     )
     .await
     {
@@ -371,16 +635,16 @@ async fn handle_request(state: Arc<EdgeState>, req: Request<Incoming>) -> Respon
             return simple_response(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string());
         }
     };
-    // Release compression slot immediately BEFORE network I/O to Origin!
     drop(permit);
 
+    trace.blob_scan_ms = prepared.blob_scan_ms;
+    trace.compress_ms = prepared.compress_ms;
     state
         .metrics
         .raw_up_bytes
         .fetch_add(raw_len as u64, Ordering::Relaxed);
 
     let Some(attempt) = prepared.attempt else {
-        // Negative compression ratio with no stripped blobs -> pass through raw body cleanly.
         state
             .metrics
             .passthrough_total
@@ -389,6 +653,8 @@ async fn handle_request(state: Arc<EdgeState>, req: Request<Incoming>) -> Respon
             .metrics
             .wire_up_bytes
             .fetch_add(raw_len as u64, Ordering::Relaxed);
+        trace.mode = "negative_ratio_raw".into();
+        trace.wire_up_bytes = raw_len as u64;
         let raw = match body_store.to_bytes() {
             Ok(b) => b,
             Err(e) => return simple_response(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
@@ -403,29 +669,43 @@ async fn handle_request(state: Arc<EdgeState>, req: Request<Incoming>) -> Respon
             &caps,
             &return_decision,
             &req_id,
+            trace,
         )
         .await;
     };
 
-    // First attempt to Origin.
     state
         .metrics
         .compressed_total
         .fetch_add(1, Ordering::Relaxed);
     if attempt.base_sha256.is_some() {
         state.metrics.delta_hits.fetch_add(1, Ordering::Relaxed);
+        trace.is_delta = true;
     }
-    if !attempt.plan.stripped_spans.is_empty() {
+    let blob_saved: u64 = attempt
+        .plan
+        .stripped_spans
+        .iter()
+        .map(|s| s.len as u64)
+        .sum();
+    if blob_saved > 0 {
         state
             .metrics
             .blob_strip_hits
             .fetch_add(1, Ordering::Relaxed);
+        trace.is_blob = true;
     }
+    trace.blob_saved_bytes = blob_saved;
+    trace.mode = attempt.encoding.as_str().to_string();
+    trace.wire_up_bytes = attempt.wire_payload.len() as u64;
     state
         .metrics
         .wire_up_bytes
         .fetch_add(attempt.wire_payload.len() as u64, Ordering::Relaxed);
 
+    trace.tcp_before = state.socket_monitor.sample_latest();
+    trace.connects_before = state.socket_monitor.connect_count();
+    let t_origin = Instant::now();
     let first_resp = send_vg_request(
         &state,
         &parts,
@@ -442,7 +722,7 @@ async fn handle_request(state: Arc<EdgeState>, req: Request<Incoming>) -> Respon
         Err(err_resp) => return err_resp,
     };
 
-    // L3 self-healing on 409 Conflict (max 1 silent retry) or Fail-Closed 415 downgrade (max 1 retry).
+    // L3 self-healing on 409 Conflict (M1 whole-body fallback + M2 missing-blob partial resend).
     if resp.status() == StatusCode::CONFLICT
         && let Some(retry_reason) = resp
             .headers()
@@ -454,8 +734,11 @@ async fn handle_request(state: Arc<EdgeState>, req: Request<Incoming>) -> Respon
             .metrics
             .retry_409_total
             .fetch_add(1, Ordering::Relaxed);
-        warn!(reason = %retry_reason, req_id = %req_id, "Received 409 Conflict from Origin; self-healing with plain x-vg-zstd retry");
+        trace.retry_409 = true;
+        trace.retry_reason = Some(retry_reason.as_str().to_string());
+        warn!(reason = %retry_reason, req_id = %req_id, "Received 409 Conflict from Origin; self-healing");
 
+        let mut missing_blob_indices = Vec::new();
         match retry_reason {
             RetryReason::MissingBase => {
                 if let Some(base_sha) = attempt.base_sha256 {
@@ -463,20 +746,20 @@ async fn handle_request(state: Arc<EdgeState>, req: Request<Incoming>) -> Respon
                 }
             }
             RetryReason::MissingBlob => {
-                let missing_indices = resp
+                missing_blob_indices = resp
                     .headers()
                     .get(X_VG_MISSING_BLOBS)
                     .and_then(|v| v.to_str().ok())
                     .and_then(|s| decode_missing_blobs(s).ok())
                     .unwrap_or_default();
-                if missing_indices.is_empty() {
+                if missing_blob_indices.is_empty() {
                     for span in &attempt.plan.stripped_spans {
                         state
                             .blob_index
                             .invalidate(&state.origin_id, tenant_scope, span.sha256);
                     }
                 } else {
-                    for idx in missing_indices {
+                    for &idx in &missing_blob_indices {
                         if let Some(span) = attempt.plan.stripped_spans.get(idx) {
                             state.blob_index.invalidate(
                                 &state.origin_id,
@@ -499,44 +782,101 @@ async fn handle_request(state: Arc<EdgeState>, req: Request<Incoming>) -> Respon
             }
         }
 
-        // Build M1 fallback attempt: whole body plain `x-vg-zstd` + all scanned spans in `X-VG-New-Blobs`.
         let fallback_raw = match body_store.to_bytes() {
             Ok(b) => b,
             Err(e) => return simple_response(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
         };
-        let pool = Arc::clone(&state.zstd_pool);
-        let compressed = match tokio::task::spawn_blocking(move || {
-            pool.compress_sync(&fallback_raw, None, false)
-        })
-        .await
-        {
-            Ok(Ok(CompressOutcome::Compressed(z))) => z,
-            _ => {
-                return simple_response(
-                    StatusCode::BAD_GATEWAY,
-                    "failed to build 409 fallback payload",
-                );
+
+        // M2 partial missing-blob resend: keep still-cached blobs stripped and inline ONLY missing blobs!
+        let use_partial_blob_retry = retry_reason == RetryReason::MissingBlob
+            && caps.missing_blob_retry
+            && !missing_blob_indices.is_empty()
+            && attempt.plan.stripped_spans.len() > 1
+            && missing_blob_indices.len() < attempt.plan.stripped_spans.len();
+
+        let fallback_attempt = if use_partial_blob_retry {
+            let missing_set: HashSet<usize> = missing_blob_indices.iter().copied().collect();
+            let mut still_stripped = Vec::new();
+            let mut retry_new = attempt.plan.new_spans.clone();
+            for (idx, &span) in attempt.plan.stripped_spans.iter().enumerate() {
+                if missing_set.contains(&idx) {
+                    retry_new.push(span);
+                } else {
+                    still_stripped.push(span);
+                }
+            }
+            retry_new.sort_by_key(|s| s.offset);
+            let partial_skel = match strip_blobs(&fallback_raw, &still_stripped) {
+                Ok(s) => s,
+                Err(e) => {
+                    return simple_response(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string());
+                }
+            };
+            let partial_skel_sha = compute_sha256(&partial_skel);
+            let pool = Arc::clone(&state.zstd_pool);
+            let skel_for_zstd = partial_skel.clone();
+            let compressed = match tokio::task::spawn_blocking(move || {
+                pool.compress_sync(&skel_for_zstd, None, false)
+            })
+            .await
+            {
+                Ok(Ok(CompressOutcome::Compressed(z))) => z,
+                _ => {
+                    return simple_response(
+                        StatusCode::BAD_GATEWAY,
+                        "failed to build missing-blob partial retry payload",
+                    );
+                }
+            };
+            EncodedAttempt {
+                encoding: VgEncoding::XvgSkelZstd,
+                wire_payload: compressed,
+                base_sha256: None,
+                plan: SkeletonPlan {
+                    stripped_spans: still_stripped,
+                    new_spans: retry_new,
+                    wire_body: partial_skel,
+                    wire_sha256: partial_skel_sha,
+                    canonical_skeleton: Bytes::new(),
+                    canonical_skel_sha256: attempt.plan.canonical_skel_sha256,
+                },
+            }
+        } else {
+            let pool = Arc::clone(&state.zstd_pool);
+            let compressed = match tokio::task::spawn_blocking(move || {
+                pool.compress_sync(&fallback_raw, None, false)
+            })
+            .await
+            {
+                Ok(Ok(CompressOutcome::Compressed(z))) => z,
+                _ => {
+                    return simple_response(
+                        StatusCode::BAD_GATEWAY,
+                        "failed to build 409 fallback payload",
+                    );
+                }
+            };
+            EncodedAttempt {
+                encoding: VgEncoding::XvgZstd,
+                wire_payload: compressed,
+                base_sha256: None,
+                plan: SkeletonPlan {
+                    stripped_spans: Vec::new(),
+                    new_spans: prepared.all_scanned_spans,
+                    wire_body: Bytes::new(),
+                    wire_sha256: prepared.body_sha256,
+                    canonical_skeleton: Bytes::new(),
+                    canonical_skel_sha256: attempt.plan.canonical_skel_sha256,
+                },
             }
         };
 
-        state
-            .metrics
-            .wire_up_bytes
-            .fetch_add(compressed.len() as u64, Ordering::Relaxed);
+        trace.wire_up_bytes += fallback_attempt.wire_payload.len() as u64;
+        state.metrics.wire_up_bytes.fetch_add(
+            fallback_attempt.wire_payload.len() as u64,
+            Ordering::Relaxed,
+        );
 
-        let fallback_attempt = EncodedAttempt {
-            encoding: VgEncoding::XvgZstd,
-            wire_payload: compressed,
-            base_sha256: None,
-            plan: SkeletonPlan {
-                stripped_spans: Vec::new(),
-                new_spans: prepared.all_scanned_spans,
-                wire_body: Bytes::new(),
-                wire_sha256: prepared.body_sha256,
-                canonical_skeleton: Bytes::new(),
-                canonical_skel_sha256: attempt.plan.canonical_skel_sha256,
-            },
-        };
         let retry_req_id = Ulid::generate().to_string();
         let retry_resp = match send_vg_request(
             &state,
@@ -552,7 +892,8 @@ async fn handle_request(state: Arc<EdgeState>, req: Request<Incoming>) -> Respon
             Ok(r) => r,
             Err(err_resp) => return err_resp,
         };
-        return finalize_edge_response(&state, retry_resp, tenant_scope, &return_decision);
+        trace.origin_ttfb_ms = t_origin.elapsed().as_secs_f64() * 1000.0;
+        return finalize_edge_response(&state, retry_resp, tenant_scope, &return_decision, trace);
     }
 
     if resp.status() == StatusCode::UNSUPPORTED_MEDIA_TYPE {
@@ -568,6 +909,7 @@ async fn handle_request(state: Arc<EdgeState>, req: Request<Incoming>) -> Respon
         if let Ok(hv) = HeaderValue::from_str(&raw.len().to_string()) {
             parts.headers.insert(CONTENT_LENGTH, hv);
         }
+        trace.mode = "fallback_415_raw".into();
         let passthrough_caps = NegotiatedCaps::passthrough_only();
         return forward_passthrough(
             &state,
@@ -576,17 +918,28 @@ async fn handle_request(state: Arc<EdgeState>, req: Request<Incoming>) -> Respon
             &passthrough_caps,
             &return_decision,
             &req_id,
+            trace,
         )
         .await;
     }
 
-    finalize_edge_response(&state, resp, tenant_scope, &return_decision)
+    trace.origin_ttfb_ms = t_origin.elapsed().as_secs_f64() * 1000.0;
+    finalize_edge_response(&state, resp, tenant_scope, &return_decision, trace)
+}
+
+struct InflightDropGuard<'a>(&'a AtomicU64);
+impl Drop for InflightDropGuard<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
 }
 
 struct PreparedRequest {
     body_sha256: [u8; 32],
     all_scanned_spans: Vec<BlobSpan>,
     attempt: Option<EncodedAttempt>,
+    blob_scan_ms: f64,
+    compress_ms: f64,
 }
 
 struct EncodedAttempt {
@@ -603,18 +956,21 @@ async fn prepare_compressed_attempt(
     tenant_scope: [u8; 8],
     session_key: SessionKey,
     caps: &NegotiatedCaps,
+    allow_delta_for_key: bool,
 ) -> Result<PreparedRequest, CodecError> {
     let base_cache = Arc::clone(&state.base_cache);
     let blob_index = Arc::clone(&state.blob_index);
     let origin_id = Arc::clone(&state.origin_id);
     let pool = Arc::clone(&state.zstd_pool);
     let enable_blobs = caps.blob_dedup;
-    let allow_delta = caps.encodings.contains(&VgEncoding::XvgDeltaZstd)
-        || caps.encodings.contains(&VgEncoding::XvgSkelDeltaZstd);
+    let allow_delta = allow_delta_for_key
+        && (caps.encodings.contains(&VgEncoding::XvgDeltaZstd)
+            || caps.encodings.contains(&VgEncoding::XvgSkelDeltaZstd));
     let allow_skel_raw = caps.encodings.contains(&VgEncoding::XvgSkel);
     let should_offload = raw_bytes.len() >= OFFLOAD_THRESHOLD_BYTES;
 
     let work = move || -> Result<PreparedRequest, CodecError> {
+        let t_scan = Instant::now();
         let body_sha256 = compute_sha256(&raw_bytes);
         let scanned = if enable_blobs {
             scan_blobs(
@@ -629,15 +985,15 @@ async fn prepare_compressed_attempt(
         let plan = partition_and_build_skeletons(&raw_bytes, &scanned, |sha| {
             blob_index.is_acked(&origin_id, tenant_scope, *sha)
         })?;
+        let blob_scan_ms = t_scan.elapsed().as_secs_f64() * 1000.0;
 
-        // Select best ACK'd base BEFORE inserting current turn's unacked canonical skeleton.
+        let t_comp = Instant::now();
         let selected_base = if allow_delta {
             base_cache.select_best_base(&session_key, &plan.wire_body)
         } else {
             None
         };
 
-        // Always cache the fully-stripped canonical skeleton (unacked until Origin returns X-VG-Ack-Base).
         base_cache.insert_unacked(
             &session_key,
             plan.canonical_skel_sha256,
@@ -649,6 +1005,8 @@ async fn prepare_compressed_attempt(
         let has_base = selected_base.is_some();
 
         let outcome = pool.compress_sync(&plan.wire_body, base_ref, true)?;
+        let compress_ms = t_comp.elapsed().as_secs_f64() * 1000.0;
+
         let attempt = match outcome {
             CompressOutcome::Compressed(zbytes) => {
                 let encoding = match (has_stripped, has_base) {
@@ -682,6 +1040,8 @@ async fn prepare_compressed_attempt(
             body_sha256,
             all_scanned_spans: scanned,
             attempt,
+            blob_scan_ms,
+            compress_ms,
         })
     };
 
@@ -777,12 +1137,13 @@ async fn send_vg_request(
 }
 
 async fn forward_passthrough(
-    state: &EdgeState,
+    state: &Arc<EdgeState>,
     mut parts: http::request::Parts,
     body: BoxedBody,
     caps: &NegotiatedCaps,
     return_decision: &ReturnDecision,
     req_id: &str,
+    mut trace: TraceContext,
 ) -> Response<BoxedBody> {
     let tenant_scope = tenant_scope_from_headers(&parts.headers);
     let target_uri = match build_origin_target_uri(&state.origin_uri, &parts.uri) {
@@ -797,15 +1158,28 @@ async fn forward_passthrough(
 
     let req = Request::from_parts(parts, body);
     let timeout = Duration::from_secs(state.config.origin.request_timeout_secs.max(10));
+    trace.tcp_before = state.socket_monitor.sample_latest();
+    trace.connects_before = state.socket_monitor.connect_count();
+    let t_origin = Instant::now();
     match tokio::time::timeout(timeout, state.client.request(req)).await {
         Ok(Ok(resp)) => {
+            trace.origin_ttfb_ms = t_origin.elapsed().as_secs_f64() * 1000.0;
             if caps.protocol_compatible {
-                finalize_edge_response(state, resp, tenant_scope, return_decision)
+                finalize_edge_response(state, resp, tenant_scope, return_decision, trace)
             } else {
                 let (mut rparts, rbody) = resp.into_parts();
                 strip_hop_by_hop(&mut rparts.headers);
                 strip_vg_headers(&mut rparts.headers);
-                Response::from_parts(rparts, boxed_incoming(rbody))
+                let status_u16 = rparts.status.as_u16();
+                let wrapped = TelemetryBody::wrap(
+                    boxed_incoming(rbody),
+                    Arc::clone(state),
+                    trace,
+                    status_u16,
+                    "raw".into(),
+                    None,
+                );
+                Response::from_parts(rparts, wrapped)
             }
         }
         Ok(Err(e)) => {
@@ -817,14 +1191,15 @@ async fn forward_passthrough(
 }
 
 fn finalize_edge_response(
-    state: &EdgeState,
+    state: &Arc<EdgeState>,
     resp: Response<Incoming>,
     tenant_scope: [u8; 8],
     return_decision: &ReturnDecision,
+    trace: TraceContext,
 ) -> Response<BoxedBody> {
     let (mut parts, incoming) = resp.into_parts();
+    parts.version = http::Version::HTTP_11;
 
-    // Update Edge ACK caches BEFORE stripping `X-VG-*` headers.
     if let Some(ack_base_str) = parts
         .headers
         .get(X_VG_ACK_BASE)
@@ -849,19 +1224,34 @@ fn finalize_edge_response(
     strip_hop_by_hop(&mut parts.headers);
     strip_vg_headers(&mut parts.headers);
 
-    let boxed = boxed_incoming(incoming);
-    let origin_sent_zstd = parts
+    let status_u16 = parts.status.as_u16();
+    let origin_enc = parts
         .headers
         .get(CONTENT_ENCODING)
         .and_then(|v| v.to_str().ok())
-        .is_some_and(|v| v.trim().eq_ignore_ascii_case("zstd"));
+        .unwrap_or("raw")
+        .trim()
+        .to_ascii_lowercase();
 
-    if return_decision.edge_action == EdgeReturnAction::StreamDecompressZstd && origin_sent_zstd {
+    let boxed = boxed_incoming(incoming);
+    if return_decision.edge_action == EdgeReturnAction::StreamDecompressZstd && origin_enc == "zstd"
+    {
         match StreamTransform::zstd_decode() {
             Ok(transform) => {
                 parts.headers.remove(CONTENT_ENCODING);
                 parts.headers.remove(CONTENT_LENGTH);
-                return Response::from_parts(parts, TransformBody::wrap(boxed, transform));
+                let wire_counter = Arc::new(AtomicU64::new(0));
+                let counted_in = WireCounterBody::wrap(boxed, Arc::clone(&wire_counter));
+                let decoded = TransformBody::wrap(counted_in, transform);
+                let tracked = TelemetryBody::wrap(
+                    decoded,
+                    Arc::clone(state),
+                    trace,
+                    status_u16,
+                    "zstd->raw".into(),
+                    Some(wire_counter),
+                );
+                return Response::from_parts(parts, tracked);
             }
             Err(e) => {
                 warn!(error = %e, "Failed to init Edge zstd streaming decoder");
@@ -869,7 +1259,174 @@ fn finalize_edge_response(
         }
     }
 
-    Response::from_parts(parts, boxed)
+    let tracked = TelemetryBody::wrap(
+        boxed,
+        Arc::clone(state),
+        trace,
+        status_u16,
+        origin_enc,
+        None,
+    );
+    Response::from_parts(parts, tracked)
+}
+
+/// Zero-copy body wrapper counting raw incoming wire bytes before decompression.
+struct WireCounterBody {
+    inner: BoxedBody,
+    counter: Arc<AtomicU64>,
+}
+
+impl WireCounterBody {
+    fn wrap(inner: BoxedBody, counter: Arc<AtomicU64>) -> BoxedBody {
+        Self { inner, counter }.boxed()
+    }
+}
+
+impl Body for WireCounterBody {
+    type Data = Bytes;
+    type Error = SseError;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Self::Data>, Self::Error>>> {
+        let this = self.as_mut().get_mut();
+        match Pin::new(&mut this.inner).poll_frame(cx) {
+            Poll::Ready(Some(Ok(frame))) => {
+                if let Some(d) = frame.data_ref() {
+                    this.counter.fetch_add(d.len() as u64, Ordering::Relaxed);
+                }
+                Poll::Ready(Some(Ok(frame)))
+            }
+            other => other,
+        }
+    }
+}
+
+/// Zero-copy body wrapper that emits a sanitized `LiveTraceSample` + `TCP_INFO` card upon stream completion.
+struct TelemetryBody {
+    inner: BoxedBody,
+    state: Arc<EdgeState>,
+    trace: Option<TraceContext>,
+    status: u16,
+    return_encoding: String,
+    stream_start: Instant,
+    out_bytes: u64,
+    wire_in_counter: Option<Arc<AtomicU64>>,
+}
+
+impl TelemetryBody {
+    fn wrap(
+        inner: BoxedBody,
+        state: Arc<EdgeState>,
+        trace: TraceContext,
+        status: u16,
+        return_encoding: String,
+        wire_in_counter: Option<Arc<AtomicU64>>,
+    ) -> BoxedBody {
+        Self {
+            inner,
+            state,
+            trace: Some(trace),
+            status,
+            return_encoding,
+            stream_start: Instant::now(),
+            out_bytes: 0,
+            wire_in_counter,
+        }
+        .boxed()
+    }
+
+    fn emit_final(&mut self) {
+        let Some(trace) = self.trace.take() else {
+            return;
+        };
+        let return_stream_ms = self.stream_start.elapsed().as_secs_f64() * 1000.0;
+        let total_ms = trace.t_start.elapsed().as_secs_f64() * 1000.0;
+        let wire_down_bytes = self
+            .wire_in_counter
+            .as_ref()
+            .map(|c| c.load(Ordering::Relaxed))
+            .unwrap_or(self.out_bytes);
+        let raw_down_bytes = self.out_bytes;
+
+        let tcp_after = self.state.socket_monitor.sample_latest();
+        let conn_card = self.state.socket_monitor.observer().build_conn_card(
+            trace.tcp_before,
+            tcp_after,
+            trace.connects_before,
+            trace.wire_up_bytes,
+            wire_down_bytes,
+            trace.concurrent_inflight,
+        );
+
+        let sample = LiveTraceSample {
+            req_id: trace.req_id,
+            node_id: self.state.telemetry.node_id(),
+            ts_ms: now_unix_ms(),
+            method: trace.method,
+            path: trace.path,
+            status: self.status,
+            mode: trace.mode,
+            return_encoding: self.return_encoding.clone(),
+            raw_up_bytes: trace.raw_up_bytes,
+            blob_saved_bytes: trace.blob_saved_bytes,
+            wire_up_bytes: trace.wire_up_bytes,
+            raw_down_bytes,
+            wire_down_bytes,
+            retry_409: trace.retry_409,
+            retry_reason: trace.retry_reason,
+            key_fp: trace.key_fp,
+            ua: trace.ua,
+            conn_card,
+            timings: SixStageTimings {
+                read_body_ms: trace.read_body_ms,
+                blob_scan_ms: trace.blob_scan_ms,
+                compress_ms: trace.compress_ms,
+                origin_ttfb_ms: trace.origin_ttfb_ms,
+                return_stream_ms,
+                total_ms,
+            },
+        };
+        self.state
+            .telemetry
+            .record_request(sample, trace.is_delta, trace.is_blob);
+    }
+}
+
+impl Drop for TelemetryBody {
+    fn drop(&mut self) {
+        self.emit_final();
+    }
+}
+
+impl Body for TelemetryBody {
+    type Data = Bytes;
+    type Error = SseError;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Self::Data>, Self::Error>>> {
+        let this = self.as_mut().get_mut();
+        match Pin::new(&mut this.inner).poll_frame(cx) {
+            Poll::Pending => Poll::Pending,
+            Poll::Ready(Some(Ok(frame))) => {
+                if let Some(d) = frame.data_ref() {
+                    this.out_bytes += d.len() as u64;
+                }
+                Poll::Ready(Some(Ok(frame)))
+            }
+            Poll::Ready(Some(Err(e))) => {
+                this.emit_final();
+                Poll::Ready(Some(Err(e)))
+            }
+            Poll::Ready(None) => {
+                this.emit_final();
+                Poll::Ready(None)
+            }
+        }
+    }
 }
 
 fn inject_vg_common_headers(

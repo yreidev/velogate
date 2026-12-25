@@ -1,0 +1,412 @@
+import {
+  Button,
+  Card,
+  Chip,
+  Input,
+  Label,
+  Switch,
+  TextArea,
+  TextField,
+} from '@heroui/react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  Flame,
+  History,
+  RotateCcw,
+  Save,
+  ShieldBan,
+  Trash2,
+} from 'lucide-react';
+import { useEffect, useState } from 'react';
+import {
+  api,
+  formatTimeShort,
+  type OverrideMode,
+  type RuntimePolicySnapshot,
+} from '../lib/api';
+import { Segment, Timeline } from '../ui-pro';
+
+export function PoliciesPage() {
+  const qc = useQueryClient();
+  const { data } = useQuery({
+    queryKey: ['policies'],
+    queryFn: api.policies,
+  });
+
+  const [draft, setDraft] = useState<RuntimePolicySnapshot | null>(null);
+  const [uaText, setUaText] = useState('');
+  const [summary, setSummary] = useState('');
+  const [toast, setToast] = useState<string | null>(null);
+
+  // Kill-switch form
+  const [keyInput, setKeyInput] = useState('');
+  const [keyLabel, setKeyLabel] = useState('');
+  const [keyNote, setKeyNote] = useState('');
+  const [forceRet, setForceRet] = useState<OverrideMode>('off');
+  const [forceDelta, setForceDelta] = useState<OverrideMode>('auto');
+
+  useEffect(() => {
+    if (data?.current) {
+      setDraft(data.current);
+      setUaText(data.current.gzip_ua_whitelist.join('\n'));
+    }
+  }, [data?.current]);
+
+  const flash = (msg: string) => {
+    setToast(msg);
+    setTimeout(() => setToast(null), 3500);
+  };
+
+  const saveMut = useMutation({
+    mutationFn: () => {
+      if (!draft) throw new Error('no policy');
+      const next: RuntimePolicySnapshot = {
+        ...draft,
+        gzip_ua_whitelist: uaText
+          .split('\n')
+          .map((s) => s.trim())
+          .filter(Boolean),
+      };
+      return api.savePolicy(summary.trim() || '热更新全局策略', next);
+    },
+    onSuccess: (res) => {
+      qc.invalidateQueries({ queryKey: ['policies'] });
+      setSummary('');
+      flash(`策略 v${res.snapshot.version} 已发布并热推至 ${res.pushed_nodes} 台在线节点`);
+    },
+  });
+
+  const addKeyMut = useMutation({
+    mutationFn: () =>
+      api.upsertKeyOverride({
+        key_input: keyInput,
+        label: keyLabel,
+        force_return_encoding: forceRet,
+        force_delta: forceDelta,
+        note: keyNote,
+      }),
+    onSuccess: (res) => {
+      qc.invalidateQueries({ queryKey: ['policies'] });
+      setKeyInput('');
+      setKeyLabel('');
+      setKeyNote('');
+      flash(`API Key 熔断规则已秒级推送至 ${res.pushed_nodes} 台节点（v${res.snapshot.version}）`);
+    },
+  });
+
+  const delKeyMut = useMutation({
+    mutationFn: (hash: string) => api.deleteKeyOverride(hash),
+    onSuccess: (res) => {
+      qc.invalidateQueries({ queryKey: ['policies'] });
+      flash(`已移除熔断规则并同步至 ${res.pushed_nodes} 台节点（v${res.snapshot.version}）`);
+    },
+  });
+
+  const rollbackMut = useMutation({
+    mutationFn: (ver: number) => api.rollbackPolicy(ver),
+    onSuccess: (res) => {
+      qc.invalidateQueries({ queryKey: ['policies'] });
+      flash(`已一键回滚并下发新版本 v${res.snapshot.version}（推送 ${res.pushed_nodes} 台节点）`);
+    },
+  });
+
+  const current = data?.current;
+  const history = data?.history ?? [];
+
+  return (
+    <div className="mx-auto flex max-w-7xl flex-col gap-5 px-5 py-5">
+      {toast ? (
+        <div className="rounded-xl border border-success/30 bg-success/10 px-4 py-2.5 text-sm text-success">
+          {toast}
+        </div>
+      ) : null}
+
+      {/* API Key Kill-Switch Card */}
+      <Card className="rounded-2xl border border-danger/25">
+        <Card.Header>
+          <Card.Title className="flex items-center gap-2 text-base">
+            <Flame className="size-4 text-danger" />
+            API Key 秒级熔断中心（最高优先级）
+          </Card.Title>
+          <Card.Description>
+            输入明文 Key（后端仅落盘 SHA-256 哈希，不存明文）或 <code>sha256:&lt;hex&gt;</code>，秒级推送全网
+            Edge 强制回程明文 <code>identity</code> 或关闭去程 Delta，专治伪造官方 SDK UA 却不解压的二级中转。
+          </Card.Description>
+        </Card.Header>
+        <Card.Content className="space-y-4">
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-5">
+            <TextField
+              className="lg:col-span-2"
+              name="key-input"
+              value={keyInput}
+              onChange={setKeyInput}
+            >
+              <Label>API Key / sha256:...</Label>
+              <Input fullWidth placeholder="sk-... 或 sha256:..." />
+            </TextField>
+            <TextField name="key-label" value={keyLabel} onChange={setKeyLabel}>
+              <Label>租户标签</Label>
+              <Input fullWidth placeholder="例如：某二级中转" />
+            </TextField>
+            <div className="flex flex-col gap-1.5">
+              <Label>回程压缩</Label>
+              <Segment
+                aria-label="回程压缩策略"
+                selectedKey={forceRet}
+                size="sm"
+                onSelectionChange={(k) => setForceRet(String(k) as OverrideMode)}
+              >
+                <Segment.Item id="off">强制明文</Segment.Item>
+                <Segment.Item id="auto">跟随白名单</Segment.Item>
+              </Segment>
+            </div>
+            <div className="flex flex-col gap-1.5">
+              <Label>去程 Delta</Label>
+              <Segment
+                aria-label="去程 Delta 策略"
+                selectedKey={forceDelta}
+                size="sm"
+                onSelectionChange={(k) => setForceDelta(String(k) as OverrideMode)}
+              >
+                <Segment.Item id="auto">正常开启</Segment.Item>
+                <Segment.Item id="off">禁用 Delta</Segment.Item>
+              </Segment>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3">
+            <TextField className="min-w-64 flex-1" name="key-note" value={keyNote} onChange={setKeyNote}>
+              <Input fullWidth placeholder="备注原因（可选，如：下游中转 SSE 解压异常）" />
+            </TextField>
+            <Button
+              isDisabled={!keyInput.trim() || addKeyMut.isPending}
+              size="sm"
+              variant="danger"
+              onPress={() => addKeyMut.mutate()}
+            >
+              <ShieldBan className="size-4" />
+              {addKeyMut.isPending ? '推送中…' : '立即熔断并推送全网'}
+            </Button>
+          </div>
+
+          {(current?.key_overrides ?? []).length > 0 ? (
+            <div className="overflow-x-auto pt-2">
+              <table className="w-full text-left text-xs">
+                <thead>
+                  <tr className="border-b border-border text-muted">
+                    <th className="py-2 pr-3">标签</th>
+                    <th className="py-2 pr-3">Key SHA-256</th>
+                    <th className="py-2 pr-3">回程压缩</th>
+                    <th className="py-2 pr-3">去程 Delta</th>
+                    <th className="py-2 pr-3">备注</th>
+                    <th className="py-2 text-right">操作</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-border/60">
+                  {(current?.key_overrides ?? []).map((rule) => (
+                    <tr key={rule.key_hash}>
+                      <td className="py-2.5 pr-3 font-medium text-foreground">
+                        {rule.label}
+                      </td>
+                      <td className="py-2.5 pr-3 font-mono text-muted">
+                        {rule.key_hash.slice(0, 16)}…
+                      </td>
+                      <td className="py-2.5 pr-3">
+                        <Chip
+                          color={rule.force_return_encoding === 'off' ? 'danger' : 'default'}
+                          size="sm"
+                          variant="soft"
+                        >
+                          {rule.force_return_encoding === 'off' ? '强制明文' : '自动'}
+                        </Chip>
+                      </td>
+                      <td className="py-2.5 pr-3">
+                        <Chip
+                          color={rule.force_delta === 'off' ? 'warning' : 'default'}
+                          size="sm"
+                          variant="soft"
+                        >
+                          {rule.force_delta === 'off' ? '禁用' : '自动'}
+                        </Chip>
+                      </td>
+                      <td className="py-2.5 pr-3 text-muted">{rule.note || '—'}</td>
+                      <td className="py-2.5 text-right">
+                        <Button
+                          isDisabled={delKeyMut.isPending}
+                          size="sm"
+                          variant="ghost"
+                          onPress={() => delKeyMut.mutate(rule.key_hash)}
+                        >
+                          <Trash2 className="size-3.5 text-danger" />
+                          解除
+                        </Button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            <div className="rounded-xl bg-surface-secondary/40 px-3 py-2.5 text-xs text-muted">
+              当前无熔断 Key，所有租户均按下方全局白名单与计费矩阵运行。
+            </div>
+          )}
+        </Card.Content>
+      </Card>
+
+      {/* Global Policy Editor + Version History */}
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
+        <Card className="rounded-2xl lg:col-span-2">
+          <Card.Header className="flex-row items-center justify-between">
+            <div>
+              <Card.Title className="text-base">
+                全局去程 / 回程热策略（当前 v{current?.version ?? 1}）
+              </Card.Title>
+              <Card.Description>
+                保存后自动生成新版本号并经 WSS 推送全网在线 Edge，无需 reload Nginx。
+              </Card.Description>
+            </div>
+            {draft ? (
+              <Switch
+                isSelected={draft.bypass_all}
+                onChange={(v) => setDraft({ ...draft, bypass_all: v })}
+              >
+                <Switch.Control>
+                  <Switch.Thumb />
+                </Switch.Control>
+                <span className="text-xs font-medium">全局旁路保底</span>
+              </Switch>
+            ) : null}
+          </Card.Header>
+          <Card.Content className="space-y-4">
+            {draft ? (
+              <>
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                  <TextField
+                    name="min-compress"
+                    value={String(draft.min_compress_bytes)}
+                    onChange={(v) =>
+                      setDraft({ ...draft, min_compress_bytes: Number(v) || 0 })
+                    }
+                  >
+                    <Label>去程压缩阈值 (B)</Label>
+                    <Input fullWidth type="number" />
+                  </TextField>
+                  <TextField
+                    name="max-wlog"
+                    value={String(draft.max_window_log)}
+                    onChange={(v) =>
+                      setDraft({ ...draft, max_window_log: Number(v) || 22 })
+                    }
+                  >
+                    <Label>Zstd max_window_log</Label>
+                    <Input fullWidth type="number" />
+                  </TextField>
+                  <TextField
+                    name="concurrency"
+                    value={String(draft.compress_concurrency)}
+                    onChange={(v) =>
+                      setDraft({ ...draft, compress_concurrency: Number(v) || 2 })
+                    }
+                  >
+                    <Label>压缩并发槽位</Label>
+                    <Input fullWidth type="number" />
+                  </TextField>
+                  <TextField
+                    name="gzip-level"
+                    value={String(draft.gzip_level)}
+                    onChange={(v) =>
+                      setDraft({ ...draft, gzip_level: Number(v) || 1 })
+                    }
+                  >
+                    <Label>SSE Gzip 压缩级别</Label>
+                    <Input fullWidth type="number" />
+                  </TextField>
+                </div>
+
+                <TextField name="ua-whitelist" value={uaText} onChange={setUaText}>
+                  <Label>回程安全流式 Gzip UA 白名单（每行一条 Glob 规则）</Label>
+                  <TextArea fullWidth className="min-h-32 font-mono text-xs" />
+                </TextField>
+
+                <div className="flex flex-wrap items-center gap-3">
+                  <TextField
+                    className="min-w-60 flex-1"
+                    name="policy-summary"
+                    value={summary}
+                    onChange={setSummary}
+                  >
+                    <Input fullWidth placeholder="本次变更摘要（可选，例如：放宽阈值至 16KB）" />
+                  </TextField>
+                  <Button
+                    isDisabled={saveMut.isPending}
+                    size="sm"
+                    variant="primary"
+                    onPress={() => saveMut.mutate()}
+                  >
+                    <Save className="size-4" />
+                    {saveMut.isPending ? '保存并推送…' : '保存并热推全网'}
+                  </Button>
+                </div>
+              </>
+            ) : null}
+          </Card.Content>
+        </Card>
+
+        {/* Version History & Rollback */}
+        <Card className="rounded-2xl">
+          <Card.Header>
+            <Card.Title className="flex items-center gap-2 text-base">
+              <History className="size-4 text-muted" />
+              配置版本历史与一键回滚
+            </Card.Title>
+          </Card.Header>
+          <Card.Content>
+            <div className="max-h-[420px] overflow-y-auto pr-1">
+              <Timeline density="compact">
+                {history.map((rec, idx) => (
+                  <Timeline.Item
+                    key={rec.version}
+                    status={idx === 0 ? 'current' : 'default'}
+                  >
+                    <Timeline.Content className="space-y-1 pb-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-mono text-xs font-semibold text-foreground">
+                          v{rec.version}
+                        </span>
+                        <span className="text-[11px] text-muted">
+                          {formatTimeShort(rec.created_at_ms, true)}
+                        </span>
+                      </div>
+                      <p className="text-xs text-foreground/90">{rec.summary}</p>
+                      <div className="flex items-center justify-between pt-0.5 text-[11px] text-muted">
+                        <span>
+                          by {rec.created_by} · 熔断 {rec.snapshot.key_overrides.length} 条
+                        </span>
+                        {idx > 0 ? (
+                          <Button
+                            isDisabled={rollbackMut.isPending}
+                            size="sm"
+                            variant="ghost"
+                            onPress={() => rollbackMut.mutate(rec.version)}
+                          >
+                            <RotateCcw className="size-3" />
+                            回滚
+                          </Button>
+                        ) : (
+                          <Chip color="success" size="sm" variant="soft">
+                            当前生效
+                          </Chip>
+                        )}
+                      </div>
+                    </Timeline.Content>
+                  </Timeline.Item>
+                ))}
+              </Timeline>
+            </div>
+          </Card.Content>
+        </Card>
+      </div>
+    </div>
+  );
+}

@@ -92,6 +92,7 @@ async fn start_pair(
             request_timeout_secs: 60,
             routes: vec![],
         },
+        panel: Default::default(),
     };
     let origin = OriginServer::bind(origin_cfg).await.unwrap();
     let origin_addr = origin.local_addr;
@@ -119,6 +120,7 @@ async fn start_pair(
             capability_refresh_secs: 60,
             request_timeout_secs: 60,
         },
+        hub: None,
         limits: EdgeLimitsConfig {
             base_cache_mb: edge_base_cache_mb,
             compress_concurrency: 4,

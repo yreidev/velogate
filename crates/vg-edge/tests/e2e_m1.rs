@@ -143,6 +143,7 @@ fn origin_config_for(upstream_addr: SocketAddr, routes: Vec<OriginRoute>) -> Ori
             request_timeout_secs: 30,
             routes,
         },
+        panel: Default::default(),
     }
 }
 
@@ -170,6 +171,7 @@ fn edge_config_for(
             capability_refresh_secs: 60,
             request_timeout_secs: 30,
         },
+        hub: None,
         limits: EdgeLimitsConfig {
             base_cache_mb: 32,
             min_compress_bytes: 4 * 1024,

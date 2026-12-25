@@ -4,7 +4,7 @@ use anyhow::Result;
 use clap::{Parser, Subcommand};
 use tracing::info;
 use tracing_subscriber::EnvFilter;
-use vg_proto::{EdgeConfig, OriginConfig};
+use vg_proto::{EdgeConfig, OriginConfig, PanelConfig, PanelStandaloneConfig};
 
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
@@ -33,15 +33,24 @@ enum Commands {
         /// Path to origin.toml configuration file
         #[arg(short, long, env = "VG_ORIGIN_CONFIG")]
         config: PathBuf,
-        /// Enable embedded Panel control plane & WebUI (M2)
+        /// Enable embedded Panel control plane & WebUI
         #[arg(long, default_value_t = false)]
         with_panel: bool,
     },
-    /// Run standalone Panel control plane & WebUI (M2)
+    /// Run standalone Panel control plane & WebUI
     Panel {
-        /// Path to panel configuration file
-        #[arg(short, long)]
+        /// Path to panel.toml configuration file (optional; falls back to CLI flags)
+        #[arg(short, long, env = "VG_PANEL_CONFIG")]
         config: Option<PathBuf>,
+        /// Listen address when running without panel.toml
+        #[arg(long, default_value = "127.0.0.1:9090")]
+        listen: String,
+        /// SQLite data directory when running without panel.toml
+        #[arg(long, default_value = "/var/lib/velogate-hub")]
+        data_dir: PathBuf,
+        /// Initial admin password (only used on first boot)
+        #[arg(long, env = "VG_PANEL_ADMIN_PASSWORD")]
+        admin_password: Option<String>,
     },
     /// Print battle-tested Nginx golden configuration snippet for Edge integration
     NginxSnippet {
@@ -66,15 +75,50 @@ async fn main() -> Result<()> {
             vg_edge::run_edge(cfg).await?;
         }
         Commands::Origin { config, with_panel } => {
-            if with_panel {
-                info!("{}", vg_panel::not_yet_implemented());
-            }
             let cfg = OriginConfig::from_toml_file(&config)?;
-            info!(node = %cfg.node.name, listen = %cfg.origin.listen_addr, "Starting VeloGate Origin");
-            vg_origin::run_origin(cfg).await?;
+            let run_embedded_panel = with_panel || cfg.panel.enabled;
+            info!(
+                node = %cfg.node.name,
+                listen = %cfg.origin.listen_addr,
+                with_panel = run_embedded_panel,
+                "Starting VeloGate Origin"
+            );
+            if run_embedded_panel {
+                let data_dir = cfg.node.data_dir.clone();
+                let mut panel_cfg = cfg.panel.clone();
+                if panel_cfg.origin_shared_secret.is_none() {
+                    panel_cfg.origin_shared_secret = Some(cfg.origin.shared_secret.clone());
+                }
+                tokio::try_join!(
+                    vg_origin::run_origin(cfg),
+                    vg_panel::run_panel(data_dir, panel_cfg),
+                )?;
+            } else {
+                vg_origin::run_origin(cfg).await?;
+            }
         }
-        Commands::Panel { .. } => {
-            println!("{}", vg_panel::not_yet_implemented());
+        Commands::Panel {
+            config,
+            listen,
+            data_dir,
+            admin_password,
+        } => {
+            let (dir, panel_cfg) = if let Some(path) = config {
+                let sc = PanelStandaloneConfig::from_toml_file(&path)?;
+                (sc.data_dir, sc.panel)
+            } else {
+                (
+                    data_dir,
+                    PanelConfig {
+                        enabled: true,
+                        listen_addr: listen,
+                        admin_password,
+                        ..Default::default()
+                    },
+                )
+            };
+            info!(listen = %panel_cfg.listen_addr, data_dir = %dir.display(), "Starting VeloGate Panel");
+            vg_panel::run_panel(dir, panel_cfg).await?;
         }
         Commands::NginxSnippet {
             port,

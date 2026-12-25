@@ -34,6 +34,7 @@ hyper-util = { version = "0.1", features = ["tokio", "http1", "client", "client-
 http = "1.6"
 http-body-util = "0.1"
 bytes = "1.12"
+futures-util = "0.3"
 tower-service = "0.3"
 
 # TLS
@@ -73,6 +74,17 @@ anyhow = "1.0"
 clap = { version = "4.6", features = ["derive", "env"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+libc = "0.2"
+
+# Control Plane & Panel (M2)
+axum = { version = "0.8", features = ["ws"] }
+tokio-tungstenite = { version = "0.30", features = ["rustls-tls-webpki-roots"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
+rust-embed = "8.14"
+argon2 = "0.6"
+mime_guess = "2.0"
+rand = "0.10"
+tower-http = { version = "0.7", features = ["cors"] }
 
 [profile.release]
 lto = "thin"

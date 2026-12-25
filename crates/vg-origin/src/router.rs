@@ -122,6 +122,7 @@ mod tests {
                     rewrite_host: Some("beta.example.com".into()),
                 }],
             },
+            panel: Default::default(),
         };
         let router = OriginRouter::from_config(&cfg).unwrap();
         let r1 = router.resolve(Some("beta-fast.example.com:443"));
