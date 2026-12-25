@@ -1,5 +1,6 @@
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use anyhow::Context;
@@ -403,14 +404,15 @@ async fn handle_quic_request_stream(
         };
 
     // Apply SSE coalescing + streaming gzip/br/zstd+dict return transform
-    let final_resp = build_return_response(
+    let built = build_return_response(
         upstream_resp,
         &resp_pref,
         acked_base,
         &acked_blobs,
         &acked_chunks,
+        false,
     );
-    let (rparts, mut rbody) = final_resp.into_parts();
+    let (rparts, mut rbody) = built.response.into_parts();
     let resp_dict = rparts
         .headers
         .get(X_VG_RESP_DICT)
@@ -455,6 +457,17 @@ async fn handle_quic_request_stream(
                 debug!(error = %e, "QUIC upstream response stream error");
                 break;
             }
+        }
+    }
+    if built.compressed_by_origin && !built.raw_down_in_header {
+        let raw_down_bytes = built.raw_down_counter.load(Ordering::Relaxed);
+        if raw_down_bytes > 0 {
+            let _ = ctrl_tx
+                .send(ControlFrame::RespStats {
+                    req_id: head.req_id,
+                    raw_down_bytes,
+                })
+                .await;
         }
     }
     let _ = send.finish();

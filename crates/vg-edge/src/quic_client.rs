@@ -101,6 +101,7 @@ pub struct OriginQuicLink {
     base_cache: Arc<EdgeBaseCache>,
     blob_index: Arc<EdgeBlobIndex>,
     chunk_index: Arc<EdgeChunkIndex>,
+    resp_raw_down: Arc<SyncMutex<HashMap<String, u64>>>,
     endpoint: quinn::Endpoint,
     session: AsyncMutex<Option<Arc<ActiveQuicSession>>>,
 }
@@ -149,9 +150,14 @@ impl OriginQuicLink {
             base_cache,
             blob_index,
             chunk_index,
+            resp_raw_down: Arc::new(SyncMutex::new(HashMap::new())),
             endpoint,
             session: AsyncMutex::new(None),
         }))
+    }
+
+    pub fn take_resp_raw_down_bytes(&self, req_id: &str) -> Option<u64> {
+        self.resp_raw_down.lock().remove(req_id)
     }
 
     pub async fn probe_connect(&self) -> anyhow::Result<()> {
@@ -235,6 +241,7 @@ impl OriginQuicLink {
         let blob_index = Arc::clone(&self.blob_index);
         let chunk_index = Arc::clone(&self.chunk_index);
         let probes_ref = Arc::clone(&pending_probes);
+        let resp_raw_down = Arc::clone(&self.resp_raw_down);
 
         tokio::spawn(async move {
             while let Ok(frame) = read_framed::<ControlFrame>(&mut ctrl_recv, MAX_CTRL_BYTES).await
@@ -260,6 +267,16 @@ impl OriginQuicLink {
                         if let Some(tx) = probes_ref.lock().remove(&probe_id) {
                             let _ = tx.send(present);
                         }
+                    }
+                    ControlFrame::RespStats {
+                        req_id,
+                        raw_down_bytes,
+                    } => {
+                        let mut map = resp_raw_down.lock();
+                        if map.len() >= 4096 {
+                            map.clear();
+                        }
+                        map.insert(req_id, raw_down_bytes);
                     }
                     _ => {}
                 }

@@ -1,12 +1,15 @@
 use std::io::Write;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::task::{Context, Poll};
 
 use brotli::CompressorWriter;
 use bytes::Bytes;
 use flate2::Compression;
 use flate2::write::GzEncoder;
+use http::HeaderMap;
+use http::header::{HeaderName, HeaderValue};
 use http_body_util::combinators::BoxBody;
 use http_body_util::{BodyExt, Full};
 use hyper::body::{Body, Frame, Incoming};
@@ -243,6 +246,90 @@ impl StreamTransform {
             StreamTransform::BrotliEncode(e) => e.finish(),
             StreamTransform::ZstdEncode(e) => e.finish(),
             StreamTransform::ZstdDecode(d) => d.finish(),
+        }
+    }
+}
+
+/// Zero-copy Hyper `Body` adapter that counts plaintext/wire data bytes into an atomic counter.
+pub struct CountingBody {
+    inner: BoxedBody,
+    counter: Arc<AtomicU64>,
+}
+
+impl CountingBody {
+    pub fn wrap(inner: BoxedBody, counter: Arc<AtomicU64>) -> BoxedBody {
+        Self { inner, counter }.boxed()
+    }
+}
+
+impl Body for CountingBody {
+    type Data = Bytes;
+    type Error = SseError;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Self::Data>, Self::Error>>> {
+        let this = self.as_mut().get_mut();
+        match Pin::new(&mut this.inner).poll_frame(cx) {
+            Poll::Ready(Some(Ok(frame))) => {
+                if let Some(d) = frame.data_ref() {
+                    this.counter.fetch_add(d.len() as u64, Ordering::Relaxed);
+                }
+                Poll::Ready(Some(Ok(frame)))
+            }
+            other => other,
+        }
+    }
+}
+
+/// Zero-copy Hyper `Body` adapter that emits a single internal trailer containing the final
+/// atomic byte counter once the wrapped stream completes (for HTTP/1.1 chunked & HTTP/2).
+pub struct TrailerCounterBody {
+    inner: BoxedBody,
+    counter: Arc<AtomicU64>,
+    header_name: HeaderName,
+    trailer_sent: bool,
+}
+
+impl TrailerCounterBody {
+    pub fn wrap(inner: BoxedBody, counter: Arc<AtomicU64>, header_name: &'static str) -> BoxedBody {
+        Self {
+            inner,
+            counter,
+            header_name: HeaderName::from_static(header_name),
+            trailer_sent: false,
+        }
+        .boxed()
+    }
+}
+
+impl Body for TrailerCounterBody {
+    type Data = Bytes;
+    type Error = SseError;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Self::Data>, Self::Error>>> {
+        let this = self.as_mut().get_mut();
+        if this.trailer_sent {
+            return Poll::Ready(None);
+        }
+        match Pin::new(&mut this.inner).poll_frame(cx) {
+            Poll::Ready(None) => {
+                this.trailer_sent = true;
+                let total = this.counter.load(Ordering::Relaxed);
+                if total > 0
+                    && let Ok(hv) = HeaderValue::from_str(&total.to_string())
+                {
+                    let mut map = HeaderMap::new();
+                    map.insert(this.header_name.clone(), hv);
+                    return Poll::Ready(Some(Ok(Frame::trailers(map))));
+                }
+                Poll::Ready(None)
+            }
+            other => other,
         }
     }
 }

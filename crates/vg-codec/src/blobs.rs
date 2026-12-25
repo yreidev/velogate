@@ -106,7 +106,7 @@ fn find_unescaped_quote(data: &[u8], start: usize) -> Option<usize> {
             backslashes += 1;
             b -= 1;
         }
-        if backslashes % 2 == 0 {
+        if backslashes.is_multiple_of(2) {
             return Some(idx);
         }
         cursor = idx + 1;
@@ -193,7 +193,7 @@ fn is_likely_base64_blob(payload: &[u8], is_data_uri: bool, cfg: BlobScanConfig)
         return false;
     }
 
-    if !is_data_uri && !(has_upper && has_lower && has_digit) {
+    if !(is_data_uri || (has_upper && has_lower && has_digit)) {
         return false;
     }
 

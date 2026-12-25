@@ -13,6 +13,9 @@ pub enum EdgeReturnAction {
     Passthrough,
     /// Origin sends `zstd:1` (optionally with `sse-v1` dict) and Edge stream-decompresses to plaintext.
     StreamDecompressZstd,
+    /// Bidirectional billing + Gzip-only client: Origin sends `zstd:1;dict=sse-v1` (~6x IN savings)
+    /// and Edge stream-transcodes into `gzip` (`Z_SYNC_FLUSH`) for client OUT savings.
+    StreamTranscodeZstdToGzip { level: u32 },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -218,11 +221,26 @@ impl ReturnPolicyEngine {
             };
         }
 
-        // Priority 3: Safe baseline Gzip level 1 + Z_SYNC_FLUSH UA whitelist
+        // Priority 3: Safe baseline Gzip level 1 + Z_SYNC_FLUSH UA whitelist.
+        // Under bidirectional billing with an agreed static SSE dict (`sse-v1`), fetch `zstd(sse-v1)`
+        // from Origin (~6x IN savings) and stream-transcode to `gzip` on Edge for client OUT savings.
         if !ua_lower.is_empty()
             && self.gzip_ua_matcher.is_match(&ua_lower)
             && header_accepts_alg(req_headers, "gzip")
         {
+            if billing_mode == BillingMode::Bidirectional && negotiated_dict.is_some() {
+                return ReturnDecision {
+                    resp_pref: RespPref {
+                        encoding: RespEncoding::Zstd(1),
+                        dict: negotiated_dict,
+                        batch: batch_param,
+                    },
+                    edge_action: EdgeReturnAction::StreamTranscodeZstdToGzip {
+                        level: self.gzip_level,
+                    },
+                    kill_switched: false,
+                };
+            }
             return ReturnDecision {
                 resp_pref: RespPref {
                     encoding: RespEncoding::Gzip(self.gzip_level),
@@ -300,7 +318,17 @@ mod tests {
         assert_eq!(d_out.resp_pref.batch, Some((15, 1536)));
         assert_eq!(d_out.edge_action, EdgeReturnAction::Passthrough);
 
-        // Verified Brotli UA -> br:4
+        // Same Gzip client on Bidirectional billing + sse-v1 dict -> zstd(sse-v1) transcode to gzip
+        let d_bi_gz = engine.decide_with_caps(BillingMode::Bidirectional, &h, &dicts, true);
+        assert_eq!(d_bi_gz.resp_pref.encoding, RespEncoding::Zstd(1));
+        assert_eq!(d_bi_gz.resp_pref.dict.as_deref(), Some("sse-v1"));
+        assert_eq!(d_bi_gz.resp_pref.batch, Some((15, 1536)));
+        assert_eq!(
+            d_bi_gz.edge_action,
+            EdgeReturnAction::StreamTranscodeZstdToGzip { level: 1 }
+        );
+
+        // Verified Brotli UA -> br:4 (zero-CPU passthrough on both OutOnly & Bidirectional)
         h.insert(
             http::header::USER_AGENT,
             HeaderValue::from_static("verified-br-sdk/3.0"),

@@ -17,6 +17,7 @@ pub const X_VG_BLOBS: &str = "x-vg-blobs";
 pub const X_VG_NEW_BLOBS: &str = "x-vg-new-blobs";
 pub const X_VG_RESP_PREF: &str = "x-vg-resp-pref";
 pub const X_VG_RESP_DICT: &str = "x-vg-resp-dict";
+pub const X_VG_RAW_DOWN_BYTES: &str = "x-vg-raw-down-bytes";
 pub const X_VG_RETRY: &str = "x-vg-retry";
 pub const X_VG_MISSING_BLOBS: &str = "x-vg-missing-blobs";
 pub const X_VG_ACK_BASE: &str = "x-vg-ack-base";

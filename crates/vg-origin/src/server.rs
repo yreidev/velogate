@@ -1,5 +1,6 @@
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::sync::atomic::AtomicU64;
 use std::time::Duration;
 
 use anyhow::Context;
@@ -25,7 +26,7 @@ use vg_proto::capabilities::CAPABILITIES_PATH;
 use vg_proto::headers::{
     X_VG_ACK_BASE, X_VG_ACK_BLOBS, X_VG_ACK_CHUNKS, X_VG_AUTH, X_VG_BASE_SHA256, X_VG_BLOBS,
     X_VG_BODY_SHA256, X_VG_MISSING_BLOBS, X_VG_MISSING_CHUNKS, X_VG_NEW_BLOBS, X_VG_NODE_ID,
-    X_VG_REQ_ID, X_VG_RESP_DICT, X_VG_RESP_PREF, X_VG_RETRY, X_VG_SKEL_SHA256,
+    X_VG_RAW_DOWN_BYTES, X_VG_REQ_ID, X_VG_RESP_DICT, X_VG_RESP_PREF, X_VG_RETRY, X_VG_SKEL_SHA256,
 };
 use vg_proto::{
     BlobSpan, Capabilities, HasBlobsHttpReq, HasBlobsHttpResp, ORIGIN_LINK_HAS_BLOBS_PATH,
@@ -34,8 +35,8 @@ use vg_proto::{
     encode_sha256_hex, strip_vg_headers, tenant_scope_from_headers, verify_auth,
 };
 use vg_sse::{
-    BoxedBody, SseCoalesceConfig, SseCoalescerBody, StreamTransform, TransformBody, boxed_full,
-    boxed_incoming, resolve_resp_dict,
+    BoxedBody, CountingBody, SseCoalesceConfig, SseCoalescerBody, StreamTransform,
+    TrailerCounterBody, TransformBody, boxed_full, boxed_incoming, resolve_resp_dict,
 };
 
 use crate::http_client::{UpstreamHttpClient, build_upstream_client};
@@ -378,7 +379,9 @@ async fn handle_request(state: Arc<OriginState>, req: Request<Incoming>) -> Resp
         acked_base,
         &acked_blobs,
         &acked_chunks,
+        true,
     )
+    .response
 }
 
 async fn handle_has_blobs_http(state: Arc<OriginState>, body: Incoming) -> Response<BoxedBody> {
@@ -785,13 +788,21 @@ async fn collect_bounded(mut body: Incoming, limit: usize) -> Result<Bytes, Resp
     Ok(Bytes::from(buf))
 }
 
+pub(crate) struct BuiltReturnResponse {
+    pub response: Response<BoxedBody>,
+    pub raw_down_counter: Arc<AtomicU64>,
+    pub compressed_by_origin: bool,
+    pub raw_down_in_header: bool,
+}
+
 pub(crate) fn build_return_response(
     upstream_resp: Response<Incoming>,
     resp_pref: &RespPref,
     acked_base: Option<[u8; 32]>,
     acked_blobs: &[[u8; 32]],
     acked_chunks: &[[u8; 32]],
-) -> Response<BoxedBody> {
+    emit_http_trailer: bool,
+) -> BuiltReturnResponse {
     let (mut parts, incoming) = upstream_resp.into_parts();
     // Upgrade any upstream HTTP/1.0 response to HTTP/1.1 so it cannot force EOF-close teardown
     // of persistent cross-ocean Keep-Alive sockets, while preserving HTTP/2 when active.
@@ -800,6 +811,12 @@ pub(crate) fn build_return_response(
     }
     strip_hop_by_hop(&mut parts.headers);
     strip_vg_headers(&mut parts.headers);
+
+    let orig_content_length = parts
+        .headers
+        .get(CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.trim().parse::<u64>().ok());
 
     if let Some(base_sha) = acked_base
         && let Ok(hv) = HeaderValue::from_str(&encode_sha256_hex(&base_sha))
@@ -834,6 +851,7 @@ pub(crate) fn build_return_response(
         .is_some_and(|ct| ct.to_ascii_lowercase().contains("text/event-stream"));
 
     let mut boxed = boxed_incoming(incoming);
+    let raw_down_counter = Arc::new(AtomicU64::new(0));
 
     // M3 SSE micro-batching coalescer + heartbeat throttling BEFORE streaming compression.
     if is_sse
@@ -852,31 +870,79 @@ pub(crate) fn build_return_response(
         );
     }
 
-    if already_encoded || !status_allows_body {
-        return Response::from_parts(parts, boxed);
+    if already_encoded || !status_allows_body || matches!(resp_pref.encoding, RespEncoding::Raw) {
+        return BuiltReturnResponse {
+            response: Response::from_parts(parts, boxed),
+            raw_down_counter,
+            compressed_by_origin: false,
+            raw_down_in_header: false,
+        };
     }
 
+    let wrap_encoded = |parts: &mut http::response::Parts,
+                        plain: BoxedBody,
+                        transform: StreamTransform,
+                        raw_counter: &Arc<AtomicU64>|
+     -> (BoxedBody, bool) {
+        let mut raw_in_header = false;
+        if let Some(cl) = orig_content_length
+            && cl > 0
+            && let Ok(hv) = HeaderValue::from_str(&cl.to_string())
+        {
+            parts.headers.insert(X_VG_RAW_DOWN_BYTES, hv);
+            raw_in_header = true;
+        }
+        let counted_plain = CountingBody::wrap(plain, Arc::clone(raw_counter));
+        let encoded = TransformBody::wrap(counted_plain, transform);
+        let out = if emit_http_trailer && !raw_in_header {
+            parts.headers.insert(
+                http::header::TRAILER,
+                HeaderValue::from_static(X_VG_RAW_DOWN_BYTES),
+            );
+            TrailerCounterBody::wrap(encoded, Arc::clone(raw_counter), X_VG_RAW_DOWN_BYTES)
+        } else {
+            encoded
+        };
+        (out, raw_in_header)
+    };
+
     match resp_pref.encoding {
-        RespEncoding::Raw => Response::from_parts(parts, boxed),
+        RespEncoding::Raw => unreachable!(),
         RespEncoding::Gzip(level) => {
             parts.headers.remove(CONTENT_LENGTH);
             parts
                 .headers
                 .insert(CONTENT_ENCODING, HeaderValue::from_static("gzip"));
-            Response::from_parts(
-                parts,
-                TransformBody::wrap(boxed, StreamTransform::gzip_encode(level)),
-            )
+            let (body, raw_in_header) = wrap_encoded(
+                &mut parts,
+                boxed,
+                StreamTransform::gzip_encode(level),
+                &raw_down_counter,
+            );
+            BuiltReturnResponse {
+                response: Response::from_parts(parts, body),
+                raw_down_counter,
+                compressed_by_origin: true,
+                raw_down_in_header: raw_in_header,
+            }
         }
         RespEncoding::Br(level) => {
             parts.headers.remove(CONTENT_LENGTH);
             parts
                 .headers
                 .insert(CONTENT_ENCODING, HeaderValue::from_static("br"));
-            Response::from_parts(
-                parts,
-                TransformBody::wrap(boxed, StreamTransform::brotli_encode(level)),
-            )
+            let (body, raw_in_header) = wrap_encoded(
+                &mut parts,
+                boxed,
+                StreamTransform::brotli_encode(level),
+                &raw_down_counter,
+            );
+            BuiltReturnResponse {
+                response: Response::from_parts(parts, body),
+                raw_down_counter,
+                compressed_by_origin: true,
+                raw_down_in_header: raw_in_header,
+            }
         }
         RespEncoding::Zstd(level) => {
             let resolved_dict = resp_pref
@@ -900,11 +966,23 @@ pub(crate) fn build_return_response(
                     {
                         parts.headers.insert(X_VG_RESP_DICT, hv);
                     }
-                    Response::from_parts(parts, TransformBody::wrap(boxed, transform))
+                    let (body, raw_in_header) =
+                        wrap_encoded(&mut parts, boxed, transform, &raw_down_counter);
+                    BuiltReturnResponse {
+                        response: Response::from_parts(parts, body),
+                        raw_down_counter,
+                        compressed_by_origin: true,
+                        raw_down_in_header: raw_in_header,
+                    }
                 }
                 Err(e) => {
                     warn!(error = %e, "Failed to init streaming zstd encoder, falling back to raw");
-                    Response::from_parts(parts, boxed)
+                    BuiltReturnResponse {
+                        response: Response::from_parts(parts, boxed),
+                        raw_down_counter,
+                        compressed_by_origin: false,
+                        raw_down_in_header: false,
+                    }
                 }
             }
         }

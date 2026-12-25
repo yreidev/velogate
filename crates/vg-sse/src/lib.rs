@@ -11,8 +11,9 @@ pub use coalescer::{
 pub use dict::resolve_resp_dict;
 pub use policy::{EdgeReturnAction, ReturnDecision, ReturnPolicyEngine};
 pub use stream::{
-    BoxedBody, StreamTransform, StreamingBrotliEncoder, StreamingGzipEncoder, StreamingZstdDecoder,
-    StreamingZstdEncoder, TransformBody, boxed_full, boxed_incoming,
+    BoxedBody, CountingBody, StreamTransform, StreamingBrotliEncoder, StreamingGzipEncoder,
+    StreamingZstdDecoder, StreamingZstdEncoder, TrailerCounterBody, TransformBody, boxed_full,
+    boxed_incoming,
 };
 
 #[derive(Debug, Error)]

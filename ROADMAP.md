@@ -21,7 +21,7 @@ VeloGate 采用务实的 **3 阶段里程碑** 推进，优先以最短路径跑
 - [x] **40 轮纯文本 Coding Agent 基准**（256 KiB 起步，每轮 +4 KiB）：实测去程 `13.32 MiB -> 20.52 KiB`（`664.7×` / 省流 `99.85%`），单轮全链路延迟 `p50=1.70ms / p95=2.12ms`（`< 3 ms`）。
 - [x] **20 轮多模态 Agent 基准**（穿插 3 张 1.5 MiB 截图含 `\/` 转义）：实测稳态 17 轮 `58.67 MiB -> 0.83 KiB`，Edge `BaseCache` LZ4 加权内存仅 `5.6 KiB`（零图片原文常驻）。
 - [x] **500 并发长会话内存压缩验证**（`32 MiB` Edge `BaseCache` 上限）：实测 `500/500` 全部 Delta 命中、`0` 重试、`~104.7 MiB` 原文骨架经 LZ4 压至 `9.11 MiB`（`11.5×` 内存节省）；后续真机阶段再补跑 `512 MiB` 长时间持久压测。
-- [ ] **双向计费全链路真实网卡账单验证（含 SSE 流式与工具调用）**：M1 已通过回环双向 `zstd:1` 流式解压与单向 `gzip Z_SYNC_FLUSH` / API Key 熔断端到端校验，待 M2 `/proc/net/dev` 采集落地后在真机双 VPS 核对真实网卡 IN+OUT 账单。
+- [x] **双向计费全链路真实网卡账单验证（含 SSE 流式与工具调用）**：已在真实双 VPS（`DMIT 1C/2G Debian 13 bidirectional` ↔ `OVH 8C/32G AlmaLinux 10.3`，RTT `62 ms`，`origin_link_quic` + 公网 HTTPS/WSS Panel）完成全链路验证：10 轮真实源码 Coding Agent 去程稳态 **`118.8×`**、512 KiB 高熵截图 L1 抠图去重 **`2,342×`**（Edge `BaseCache` 零原图常驻）、5 个冷启动新会话 FastCDC 首轮 **`22.2×`**、真实 `gpt-6.2-sol` 4 轮流式 SSE 回程 `zstd(sse-v1)` + 15ms 微批 **`6.13×`**（帧数降 `4.2×~5.3×`，首字 0 卡顿），`eth0` `/proc/net/dev` 60s 账单汇总、DMIT RSS `42.6 MiB`、0 次 409 重试与 0 异常全部通过。
 
 ---
 

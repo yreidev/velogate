@@ -240,6 +240,12 @@ pub enum ControlFrame {
     },
     Ping(u64),
     Pong(u64),
+    /// Origin reports exact pre-compression plaintext response bytes for passthrough
+    /// streaming responses so Panel billing reflects true end-to-end return savings.
+    RespStats {
+        req_id: String,
+        raw_down_bytes: u64,
+    },
 }
 
 /// Binary request header frame sent at the start of each QUIC bidirectional request stream.

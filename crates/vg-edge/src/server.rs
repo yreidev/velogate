@@ -32,7 +32,7 @@ use vg_proto::config::ReturnPolicyConfig;
 use vg_proto::headers::{
     X_VG_ACK_BASE, X_VG_ACK_BLOBS, X_VG_ACK_CHUNKS, X_VG_AUTH, X_VG_BASE_SHA256, X_VG_BLOBS,
     X_VG_BODY_SHA256, X_VG_MISSING_BLOBS, X_VG_MISSING_CHUNKS, X_VG_NEW_BLOBS, X_VG_NODE_ID,
-    X_VG_REQ_ID, X_VG_RESP_DICT, X_VG_RESP_PREF, X_VG_RETRY, X_VG_SKEL_SHA256,
+    X_VG_RAW_DOWN_BYTES, X_VG_REQ_ID, X_VG_RESP_DICT, X_VG_RESP_PREF, X_VG_RETRY, X_VG_SKEL_SHA256,
 };
 use vg_proto::{
     BlobSpan, EdgeConfig, LiveTraceSample, NegotiatedCaps, NodeStatus, OriginTransportMode,
@@ -42,14 +42,15 @@ use vg_proto::{
     strip_vg_headers, tenant_scope_from_headers,
 };
 use vg_sse::{
-    BoxedBody, EdgeReturnAction, ReturnDecision, ReturnPolicyEngine, SseError, StreamTransform,
-    TransformBody, boxed_full, boxed_incoming, resolve_resp_dict,
+    BoxedBody, CountingBody, EdgeReturnAction, ReturnDecision, ReturnPolicyEngine, SseError,
+    StreamTransform, TransformBody, boxed_full, boxed_incoming, resolve_resp_dict,
 };
 
 use crate::caps::CapabilityTracker;
 use crate::control_client::{load_cached_policy, spawn_control_agent};
 use crate::http_client::SocketMonitor;
 use crate::origin_pool::{OriginPool, OriginTarget};
+use crate::quic_client::OriginQuicLink;
 use crate::telemetry::{
     EdgeTelemetry, RawTcpInfo, key_fingerprint_from_headers, now_unix_ms, read_self_rss_bytes,
 };
@@ -1904,6 +1905,10 @@ fn finalize_edge_response(
     }
 
     let mut headers = resp.headers;
+    let header_raw_down_hint = headers
+        .get(X_VG_RAW_DOWN_BYTES)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.trim().parse::<u64>().ok());
     strip_hop_by_hop(&mut headers);
     strip_vg_headers(&mut headers);
 
@@ -1917,40 +1922,86 @@ fn finalize_edge_response(
         .to_ascii_lowercase();
 
     let boxed = resp.body;
-    if return_decision.edge_action == EdgeReturnAction::StreamDecompressZstd && origin_enc == "zstd"
-    {
-        let dict_bytes = resp.resp_dict.as_deref().and_then(resolve_resp_dict);
-        let label = match resp.resp_dict.as_deref() {
-            Some(id) if dict_bytes.is_some() => format!("zstd({id})->raw"),
-            _ => "zstd->raw".into(),
-        };
-        match StreamTransform::zstd_decode_with_dict(dict_bytes) {
-            Ok(transform) => {
-                headers.remove(CONTENT_ENCODING);
-                headers.remove(CONTENT_LENGTH);
-                let wire_counter = Arc::new(AtomicU64::new(0));
-                let counted_in = WireCounterBody::wrap(boxed, Arc::clone(&wire_counter));
-                let decoded = TransformBody::wrap(counted_in, transform);
-                let tracked = TelemetryBody::wrap(
-                    decoded,
-                    Arc::clone(state),
-                    trace,
-                    status_u16,
-                    label,
-                    Some(wire_counter),
-                );
-                let mut builder = Response::builder()
-                    .status(status)
-                    .version(http::Version::HTTP_11);
-                if let Some(h) = builder.headers_mut() {
-                    *h = headers;
+    match return_decision.edge_action {
+        EdgeReturnAction::StreamDecompressZstd if origin_enc == "zstd" => {
+            let dict_bytes = resp.resp_dict.as_deref().and_then(resolve_resp_dict);
+            let label = match resp.resp_dict.as_deref() {
+                Some(id) if dict_bytes.is_some() => format!("zstd({id})->raw"),
+                _ => "zstd->raw".into(),
+            };
+            match StreamTransform::zstd_decode_with_dict(dict_bytes) {
+                Ok(transform) => {
+                    headers.remove(CONTENT_ENCODING);
+                    headers.remove(CONTENT_LENGTH);
+                    let wire_counter = Arc::new(AtomicU64::new(0));
+                    let counted_in = CountingBody::wrap(boxed, Arc::clone(&wire_counter));
+                    let decoded = TransformBody::wrap(counted_in, transform);
+                    let tracked = TelemetryBody::wrap(
+                        decoded,
+                        Arc::clone(state),
+                        trace,
+                        status_u16,
+                        label,
+                        Some(wire_counter),
+                        None,
+                        header_raw_down_hint,
+                        None,
+                    );
+                    let mut builder = Response::builder()
+                        .status(status)
+                        .version(http::Version::HTTP_11);
+                    if let Some(h) = builder.headers_mut() {
+                        *h = headers;
+                    }
+                    return builder.body(tracked).unwrap();
                 }
-                return builder.body(tracked).unwrap();
-            }
-            Err(e) => {
-                warn!(error = %e, "Failed to init Edge zstd streaming decoder");
+                Err(e) => {
+                    warn!(error = %e, "Failed to init Edge zstd streaming decoder");
+                }
             }
         }
+        EdgeReturnAction::StreamTranscodeZstdToGzip { level } if origin_enc == "zstd" => {
+            let dict_bytes = resp.resp_dict.as_deref().and_then(resolve_resp_dict);
+            let label = match resp.resp_dict.as_deref() {
+                Some(id) if dict_bytes.is_some() => format!("zstd({id})->gzip"),
+                _ => "zstd->gzip".into(),
+            };
+            match StreamTransform::zstd_decode_with_dict(dict_bytes) {
+                Ok(dec_transform) => {
+                    headers.insert(CONTENT_ENCODING, HeaderValue::from_static("gzip"));
+                    headers.remove(CONTENT_LENGTH);
+                    let wire_counter = Arc::new(AtomicU64::new(0));
+                    let raw_counter = Arc::new(AtomicU64::new(0));
+                    let counted_in = CountingBody::wrap(boxed, Arc::clone(&wire_counter));
+                    let decoded = TransformBody::wrap(counted_in, dec_transform);
+                    let counted_raw = CountingBody::wrap(decoded, Arc::clone(&raw_counter));
+                    let gzipped =
+                        TransformBody::wrap(counted_raw, StreamTransform::gzip_encode(level));
+                    let tracked = TelemetryBody::wrap(
+                        gzipped,
+                        Arc::clone(state),
+                        trace,
+                        status_u16,
+                        label,
+                        Some(wire_counter),
+                        Some(raw_counter),
+                        header_raw_down_hint,
+                        None,
+                    );
+                    let mut builder = Response::builder()
+                        .status(status)
+                        .version(http::Version::HTTP_11);
+                    if let Some(h) = builder.headers_mut() {
+                        *h = headers;
+                    }
+                    return builder.body(tracked).unwrap();
+                }
+                Err(e) => {
+                    warn!(error = %e, "Failed to init Edge zstd->gzip streaming transcoder");
+                }
+            }
+        }
+        _ => {}
     }
 
     let tracked = TelemetryBody::wrap(
@@ -1960,6 +2011,9 @@ fn finalize_edge_response(
         status_u16,
         origin_enc,
         None,
+        None,
+        header_raw_down_hint,
+        target.quic_link.clone(),
     );
     let mut builder = Response::builder()
         .status(status)
@@ -1968,39 +2022,6 @@ fn finalize_edge_response(
         *h = headers;
     }
     builder.body(tracked).unwrap()
-}
-
-/// Zero-copy body wrapper counting raw incoming wire bytes before decompression.
-struct WireCounterBody {
-    inner: BoxedBody,
-    counter: Arc<AtomicU64>,
-}
-
-impl WireCounterBody {
-    fn wrap(inner: BoxedBody, counter: Arc<AtomicU64>) -> BoxedBody {
-        Self { inner, counter }.boxed()
-    }
-}
-
-impl Body for WireCounterBody {
-    type Data = Bytes;
-    type Error = SseError;
-
-    fn poll_frame(
-        mut self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-    ) -> Poll<Option<Result<Frame<Self::Data>, Self::Error>>> {
-        let this = self.as_mut().get_mut();
-        match Pin::new(&mut this.inner).poll_frame(cx) {
-            Poll::Ready(Some(Ok(frame))) => {
-                if let Some(d) = frame.data_ref() {
-                    this.counter.fetch_add(d.len() as u64, Ordering::Relaxed);
-                }
-                Poll::Ready(Some(Ok(frame)))
-            }
-            other => other,
-        }
-    }
 }
 
 /// Zero-copy body wrapper that emits a sanitized `LiveTraceSample` + `TCP_INFO` card upon stream completion.
@@ -2013,9 +2034,14 @@ struct TelemetryBody {
     stream_start: Instant,
     out_bytes: u64,
     wire_in_counter: Option<Arc<AtomicU64>>,
+    raw_down_counter: Option<Arc<AtomicU64>>,
+    raw_down_hint: Option<u64>,
+    trailer_raw_down: Option<u64>,
+    quic_link: Option<Arc<OriginQuicLink>>,
 }
 
 impl TelemetryBody {
+    #[allow(clippy::too_many_arguments)]
     fn wrap(
         inner: BoxedBody,
         state: Arc<EdgeState>,
@@ -2023,6 +2049,9 @@ impl TelemetryBody {
         status: u16,
         return_encoding: String,
         wire_in_counter: Option<Arc<AtomicU64>>,
+        raw_down_counter: Option<Arc<AtomicU64>>,
+        raw_down_hint: Option<u64>,
+        quic_link: Option<Arc<OriginQuicLink>>,
     ) -> BoxedBody {
         Self {
             inner,
@@ -2033,6 +2062,10 @@ impl TelemetryBody {
             stream_start: Instant::now(),
             out_bytes: 0,
             wire_in_counter,
+            raw_down_counter,
+            raw_down_hint,
+            trailer_raw_down: None,
+            quic_link,
         }
         .boxed()
     }
@@ -2048,7 +2081,21 @@ impl TelemetryBody {
             .as_ref()
             .map(|c| c.load(Ordering::Relaxed))
             .unwrap_or(self.out_bytes);
-        let raw_down_bytes = self.out_bytes;
+        let raw_down_bytes = if let Some(raw_c) = self.raw_down_counter.as_ref() {
+            raw_c.load(Ordering::Relaxed)
+        } else if self.wire_in_counter.is_some() {
+            self.out_bytes
+        } else {
+            self.trailer_raw_down
+                .or(self.raw_down_hint)
+                .or_else(|| {
+                    self.quic_link
+                        .as_ref()
+                        .and_then(|q| q.take_resp_raw_down_bytes(&trace.req_id))
+                })
+                .unwrap_or(self.out_bytes)
+                .max(wire_down_bytes)
+        };
 
         let tcp_after = trace.socket_monitor.sample_latest();
         let mut conn_card = trace.socket_monitor.observer().build_conn_card(
@@ -2114,21 +2161,39 @@ impl Body for TelemetryBody {
         cx: &mut Context<'_>,
     ) -> Poll<Option<Result<Frame<Self::Data>, Self::Error>>> {
         let this = self.as_mut().get_mut();
-        match Pin::new(&mut this.inner).poll_frame(cx) {
-            Poll::Pending => Poll::Pending,
-            Poll::Ready(Some(Ok(frame))) => {
-                if let Some(d) = frame.data_ref() {
-                    this.out_bytes += d.len() as u64;
+        loop {
+            match Pin::new(&mut this.inner).poll_frame(cx) {
+                Poll::Pending => return Poll::Pending,
+                Poll::Ready(Some(Ok(frame))) => {
+                    if let Some(d) = frame.data_ref() {
+                        this.out_bytes += d.len() as u64;
+                        return Poll::Ready(Some(Ok(frame)));
+                    }
+                    match frame.into_trailers() {
+                        Ok(mut trailers) => {
+                            if let Some(val) = trailers
+                                .remove(X_VG_RAW_DOWN_BYTES)
+                                .and_then(|v| v.to_str().ok().map(str::to_string))
+                                .and_then(|s| s.trim().parse::<u64>().ok())
+                            {
+                                this.trailer_raw_down = Some(val);
+                            }
+                            if trailers.is_empty() {
+                                continue;
+                            }
+                            return Poll::Ready(Some(Ok(Frame::trailers(trailers))));
+                        }
+                        Err(other) => return Poll::Ready(Some(Ok(other))),
+                    }
                 }
-                Poll::Ready(Some(Ok(frame)))
-            }
-            Poll::Ready(Some(Err(e))) => {
-                this.emit_final();
-                Poll::Ready(Some(Err(e)))
-            }
-            Poll::Ready(None) => {
-                this.emit_final();
-                Poll::Ready(None)
+                Poll::Ready(Some(Err(e))) => {
+                    this.emit_final();
+                    return Poll::Ready(Some(Err(e)));
+                }
+                Poll::Ready(None) => {
+                    this.emit_final();
+                    return Poll::Ready(None);
+                }
             }
         }
     }
@@ -2159,6 +2224,7 @@ fn inject_vg_common_headers(
     if let Ok(hv) = HeaderValue::from_str(&return_decision.resp_pref.to_string()) {
         headers.insert(X_VG_RESP_PREF, hv);
     }
+    headers.insert(http::header::TE, HeaderValue::from_static("trailers"));
 }
 
 fn build_origin_target_uri(base: &Uri, req_uri: &Uri) -> anyhow::Result<Uri> {
@@ -2204,6 +2270,7 @@ async fn read_into_store(
 fn strip_hop_by_hop(headers: &mut HeaderMap) {
     headers.remove(CONNECTION);
     headers.remove(TRANSFER_ENCODING);
+    headers.remove(http::header::TRAILER);
     headers.remove("keep-alive");
     headers.remove("proxy-authenticate");
     headers.remove("proxy-authorization");

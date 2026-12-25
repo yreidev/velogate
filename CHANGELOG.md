@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+## [0.1.3] - 2026-12-25
+
+### Added
+- **双向计费 `zstd(sse-v1) → gzip` 实时流式转码**：在 `billing_mode = "bidirectional"` 且源站支持 `sse-v1` 静态字典时，对仅支持 `gzip` 的白名单客户端（如 `codex` / `claude` / `curl` / `python-httpx`）自动改为 `Origin --(15ms SSE 微批 + zstd(sse-v1), ~6× 省 IN)--> Edge --(实时解压并转流式 gzip Z_SYNC_FLUSH 省 OUT)--> 客户端`，显著压低双计费节点回程 IN 流量。
+- **全模式回程压缩前原始明文字节精准记账**：Origin 压缩回程时通过 `X-VG-Raw-Down-Bytes` 响应头（已知 `Content-Length`）、HTTP Trailer（HTTP/1.1 & H2 流式，Edge 拦截剥离不透传客户端）与 QUIC Stream 0 `ControlFrame::RespStats` 精确上报压缩前字节数，彻底消除 `Passthrough` 模式下 Panel 回程省流比虚报 `1.00x` 的问题。
+- **完成 [ROADMAP.md](ROADMAP.md) 真机双 VPS 全链路验收**：记录 `DMIT ↔ OVH` 实机多轮源码 Delta、512 KiB 高熵截图 L1 抠图、冷启动 FastCDC 与真实 `gpt-6.2-sol` 4 轮 SSE 双向回程压测结果。
+
 ## [0.1.2] - 2026-12-25
 
 ### Fixed

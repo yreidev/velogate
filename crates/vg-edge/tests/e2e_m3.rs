@@ -733,3 +733,200 @@ async fn e2e_m3_multi_origin_consistent_hash_and_automatic_failover() {
         "ejected Origin must stay ejected during cooldown"
     );
 }
+
+#[tokio::test]
+async fn e2e_m3_bidirectional_zstd_to_gzip_transcode_and_passthrough_raw_down_bytes() {
+    let gw_addr = start_bursty_sse_gw().await;
+
+    let origin = OriginServer::bind(make_origin_cfg(gw_addr, true))
+        .await
+        .unwrap();
+    let origin_http_addr = origin.local_addr;
+    let origin_quic_addr = origin.quic_local_addr.expect("QUIC listener bound");
+    tokio::spawn(async move {
+        let _ = origin.serve().await;
+    });
+
+    // 1. Bidirectional Edge over QUIC + gzip-whitelisted UA (`codex-cli/1.0`) + `Accept-Encoding: gzip`
+    //    -> Origin sends `zstd(sse-v1)` (~6x IN savings), Edge stream-transcodes to `gzip` (`Z_SYNC_FLUSH`),
+    //       and LiveTrace accurately reports `zstd(sse-v1)->gzip` + exact plaintext `raw_down_bytes`!
+    let bi_edge_cfg = EdgeConfig {
+        node: EdgeNodeConfig {
+            name: "edge-m3-bi-transcode".into(),
+            billing_mode: BillingMode::Bidirectional,
+            wan_iface: "lo".into(),
+            state_dir: std::env::temp_dir().join("vg-m3-bi-transcode"),
+        },
+        listen: ListenConfig {
+            addr: "127.0.0.1:0".into(),
+        },
+        mode: EdgeModeConfig {
+            role: EdgeRole::ServerProxy,
+        },
+        origin: EdgeOriginLinkConfig {
+            url: format!("http://{origin_http_addr}"),
+            shared_secret: SECRET.into(),
+            id: Some("origin-bi-quic".into()),
+            capability_refresh_secs: 60,
+            request_timeout_secs: 30,
+            transport: OriginTransportMode::OriginLinkQuic,
+            quic_addr: Some(origin_quic_addr.to_string()),
+            fail_threshold: 2,
+            cooldown_secs: 15,
+        },
+        origins: Vec::new(),
+        hub: None,
+        limits: EdgeLimitsConfig::default(),
+        return_policy: ReturnPolicyConfig {
+            sse_batch_max_delay_ms: 15,
+            sse_batch_max_bytes: 1536,
+            resp_dict_id: Some("sse-v1".into()),
+            ..Default::default()
+        },
+    };
+    let bi_edge = EdgeServer::bind(bi_edge_cfg).await.unwrap();
+    let bi_addr = bi_edge.local_addr;
+    let bi_state = Arc::clone(&bi_edge.state);
+    tokio::spawn(async move {
+        let _ = bi_edge.serve().await;
+    });
+
+    let client = build_origin_client();
+    let req_bi = Request::builder()
+        .method(Method::POST)
+        .uri(format!("http://{bi_addr}/v1/responses"))
+        .header(CONTENT_TYPE, "application/json")
+        .header(USER_AGENT, "codex-cli/1.0")
+        .header(ACCEPT_ENCODING, "gzip")
+        .body(boxed_full(Bytes::from_static(b"{\"stream\":true}")))
+        .unwrap();
+    let resp_bi = client.request(req_bi).await.unwrap();
+    assert_eq!(resp_bi.status(), StatusCode::OK);
+    assert_eq!(
+        resp_bi
+            .headers()
+            .get(CONTENT_ENCODING)
+            .and_then(|v| v.to_str().ok()),
+        Some("gzip")
+    );
+    let gz_bytes = resp_bi.into_body().collect().await.unwrap().to_bytes();
+    let mut plain_bi = Vec::new();
+    flate2::read::GzDecoder::new(&gz_bytes[..])
+        .read_to_end(&mut plain_bi)
+        .unwrap();
+    let text_bi = String::from_utf8(plain_bi.clone()).unwrap();
+    assert!(text_bi.contains("message_start"));
+    assert!(text_bi.contains("tok-11"));
+    assert!(text_bi.contains("[DONE]"));
+
+    let bi_traces = bi_state.telemetry.recent_traces(5);
+    let bi_trace = bi_traces.first().expect("live trace emitted");
+    assert_eq!(bi_trace.return_encoding, "zstd(sse-v1)->gzip");
+    assert_eq!(
+        bi_trace.raw_down_bytes,
+        plain_bi.len() as u64,
+        "transcode mode must record exact plaintext SSE bytes"
+    );
+    assert!(
+        bi_trace.wire_down_bytes < bi_trace.raw_down_bytes,
+        "Origin->Edge zstd(sse-v1) wire bytes ({}) must be smaller than raw plaintext ({})",
+        bi_trace.wire_down_bytes,
+        bi_trace.raw_down_bytes
+    );
+
+    // 2. OutOnly Edge over HTTP/1.1 + gzip Passthrough -> Origin sends HTTP trailer `x-vg-raw-down-bytes`,
+    //    Edge strips it from client response and records true pre-compression `raw_down_bytes`!
+    let out_edge_cfg = EdgeConfig {
+        node: EdgeNodeConfig {
+            name: "edge-m3-out-passthrough".into(),
+            billing_mode: BillingMode::OutOnly,
+            wan_iface: "lo".into(),
+            state_dir: std::env::temp_dir().join("vg-m3-out-passthrough"),
+        },
+        listen: ListenConfig {
+            addr: "127.0.0.1:0".into(),
+        },
+        mode: EdgeModeConfig {
+            role: EdgeRole::ServerProxy,
+        },
+        origin: EdgeOriginLinkConfig {
+            url: format!("http://{origin_http_addr}"),
+            shared_secret: SECRET.into(),
+            id: Some("origin-http1".into()),
+            capability_refresh_secs: 60,
+            request_timeout_secs: 30,
+            transport: OriginTransportMode::Http1,
+            quic_addr: None,
+            fail_threshold: 2,
+            cooldown_secs: 15,
+        },
+        origins: Vec::new(),
+        hub: None,
+        limits: EdgeLimitsConfig::default(),
+        return_policy: ReturnPolicyConfig {
+            sse_batch_max_delay_ms: 15,
+            sse_batch_max_bytes: 1536,
+            ..Default::default()
+        },
+    };
+    let out_edge = EdgeServer::bind(out_edge_cfg).await.unwrap();
+    let out_addr = out_edge.local_addr;
+    let out_state = Arc::clone(&out_edge.state);
+    tokio::spawn(async move {
+        let _ = out_edge.serve().await;
+    });
+
+    let req_out = Request::builder()
+        .method(Method::POST)
+        .uri(format!("http://{out_addr}/v1/messages"))
+        .header(CONTENT_TYPE, "application/json")
+        .header(USER_AGENT, "claude-cli/2.0")
+        .header(ACCEPT_ENCODING, "gzip")
+        .body(boxed_full(Bytes::from_static(b"{\"stream\":true}")))
+        .unwrap();
+    let resp_out = client.request(req_out).await.unwrap();
+    assert_eq!(resp_out.status(), StatusCode::OK);
+    assert_eq!(
+        resp_out
+            .headers()
+            .get(CONTENT_ENCODING)
+            .and_then(|v| v.to_str().ok()),
+        Some("gzip")
+    );
+    assert!(
+        resp_out.headers().get("x-vg-raw-down-bytes").is_none(),
+        "internal x-vg-raw-down-bytes header must never leak to client"
+    );
+    let collected = resp_out.into_body().collect().await.unwrap();
+    assert!(
+        collected
+            .trailers()
+            .and_then(|t| t.get("x-vg-raw-down-bytes"))
+            .is_none(),
+        "internal x-vg-raw-down-bytes trailer must be stripped before reaching client"
+    );
+    let gz_out_bytes = collected.to_bytes();
+    let mut plain_out = Vec::new();
+    flate2::read::GzDecoder::new(&gz_out_bytes[..])
+        .read_to_end(&mut plain_out)
+        .unwrap();
+    let text_out = String::from_utf8(plain_out.clone()).unwrap();
+    assert!(text_out.contains("message_start"));
+    assert!(text_out.contains("[DONE]"));
+
+    let out_traces = out_state.telemetry.recent_traces(5);
+    let out_trace = out_traces.first().expect("passthrough trace emitted");
+    assert_eq!(out_trace.return_encoding, "gzip");
+    assert_eq!(
+        out_trace.raw_down_bytes,
+        plain_out.len() as u64,
+        "passthrough gzip mode must report true pre-compression plaintext bytes via trailer"
+    );
+    assert_eq!(out_trace.wire_down_bytes, gz_out_bytes.len() as u64);
+    assert!(
+        out_trace.raw_down_bytes > out_trace.wire_down_bytes,
+        "pre-compression raw_down_bytes ({}) must exceed gzipped wire_down_bytes ({})",
+        out_trace.raw_down_bytes,
+        out_trace.wire_down_bytes
+    );
+}
