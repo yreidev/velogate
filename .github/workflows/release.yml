@@ -25,11 +25,13 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # Build on Ubuntu 22.04 (glibc 2.35) for broad Debian 12 / Ubuntu 22.04+ / RHEL 9+ portability
+          # Build both glibc (Ubuntu 22.04, glibc 2.35) and pure-static musl binaries natively per arch
           - arch: amd64
             os: ubuntu-22.04
+            musl_target: x86_64-unknown-linux-musl
           - arch: arm64
             os: ubuntu-22.04-arm
+            musl_target: aarch64-unknown-linux-musl
     steps:
       - uses: actions/checkout@v4
 
@@ -45,7 +47,7 @@ jobs:
       - name: Install native build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends cmake clang pkg-config
+          sudo apt-get install -y --no-install-recommends cmake clang file musl-tools pkg-config
 
       - name: Setup pnpm 10 & Node.js 22
         uses: pnpm/action-setup@v4
@@ -60,19 +62,32 @@ jobs:
           pnpm --dir web install --no-frozen-lockfile
           pnpm --dir web build
 
-      - name: Setup Rust stable
+      - name: Setup Rust stable + musl target
         uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.musl_target }}
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
         with:
-          key: release-${{ matrix.arch }}
+          key: release-${{ matrix.arch }}-gnu-musl
 
-      - name: Build release binary (velogate)
-        run: cargo build --release -p vg-cli
+      - name: Build & package gnu release binary (velogate)
+        run: |
+          cargo build --release -p vg-cli
+          bash scripts/package-release.sh "${{ steps.meta.outputs.tag }}" "${{ matrix.arch }}"
 
-      - name: Package release tarball & SHA-256 checksum
-        run: bash scripts/package-release.sh "${{ steps.meta.outputs.tag }}" "${{ matrix.arch }}"
+      - name: Build & package pure-static musl release binary (velogate)
+        env:
+          CC_x86_64_unknown_linux_musl: musl-gcc
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS: "-C target-feature=+crt-static"
+          CC_aarch64_unknown_linux_musl: musl-gcc
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUSTFLAGS: "-C target-feature=+crt-static"
+        run: |
+          cargo build --release -p vg-cli --target "${{ matrix.musl_target }}"
+          bash scripts/package-release.sh "${{ steps.meta.outputs.tag }}" "${{ matrix.arch }}-musl" "target/${{ matrix.musl_target }}/release/velogate"
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4

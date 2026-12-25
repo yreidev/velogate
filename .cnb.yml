@@ -51,29 +51,31 @@ $:
           options:
             title: "VeloGate ${CNB_BRANCH}"
             description: |
-              VeloGate ${CNB_BRANCH} production release (M1 + M2 + M3).
+              VeloGate ${CNB_BRANCH} production release (M1 + M2 + M3, dual-arch glibc + pure-static musl).
               Single Rust binary with embedded HeroUI v3 Pro WebUI, Linux TCP_INFO billing observability, FastCDC hybrid chunking, SSE micro-batching + static Zstd dict (`sse-v1`), `origin-link` H2/QUIC multiplexed tunnel, multi-origin HRW pool, `velogate doctor`, and dual-VPS deployment kit.
             latest: true
         - name: build webui (amd64)
           script: |
             pnpm --dir web install --no-frozen-lockfile
             pnpm --dir web build
-        - name: verify & build release binary (amd64)
+        - name: verify & build release binaries (amd64 gnu + musl static)
           script: |
             cargo fmt --all -- --check
             cargo clippy --workspace --all-targets -- -D warnings
             cargo test --workspace
             cargo build --release -p vg-cli
             bash scripts/package-release.sh "${CNB_BRANCH}" amd64
+            cargo build --release -p vg-cli --target x86_64-unknown-linux-musl
+            bash scripts/package-release.sh "${CNB_BRANCH}" amd64-musl target/x86_64-unknown-linux-musl/release/velogate
         - name: upload amd64 release assets
           image: cnbcool/attachments:latest
           settings:
             attachments:
-              - dist/velogate-*-linux-amd64.tar.gz
-              - dist/velogate-*-linux-amd64.tar.gz.sha256
+              - dist/velogate-*-linux-amd64*.tar.gz
+              - dist/velogate-*-linux-amd64*.tar.gz.sha256
               - deploy/install.sh
 
-    # 2. Linux arm64/v8：原生 ARM64 编译并上传 arm64 产物与 SHA256
+    # 2. Linux arm64/v8：原生 ARM64 编译 gnu + musl 静态产物并上传
     - runner:
         tags: cnb:arch:arm64:v8
         cpus: 8
@@ -92,16 +94,18 @@ $:
           script: |
             pnpm --dir web install --no-frozen-lockfile
             pnpm --dir web build
-        - name: build release binary (arm64)
+        - name: build release binaries (arm64 gnu + musl static)
           script: |
             cargo build --release -p vg-cli
             bash scripts/package-release.sh "${CNB_BRANCH}" arm64 "${CARGO_TARGET_DIR}/release/velogate"
+            cargo build --release -p vg-cli --target aarch64-unknown-linux-musl
+            bash scripts/package-release.sh "${CNB_BRANCH}" arm64-musl "${CARGO_TARGET_DIR}/aarch64-unknown-linux-musl/release/velogate"
         - name: upload arm64 release assets
           image: cnbcool/attachments:latest
           settings:
             attachments:
-              - dist/velogate-*-linux-arm64.tar.gz
-              - dist/velogate-*-linux-arm64.tar.gz.sha256
+              - dist/velogate-*-linux-arm64*.tar.gz
+              - dist/velogate-*-linux-arm64*.tar.gz.sha256
 
 main:
   push:

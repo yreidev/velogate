@@ -50,7 +50,7 @@ flowchart LR
 
 | 文件 | 部署节点 | 作用 |
 |---|---|---|
-| `deploy/install.sh` | Origin / Edge | 一键从 CNB 或 GitHub Release 拉取二进制、校验 SHA-256、创建 `velogate` 用户、装 systemd 与 sysctl 并跑 `velogate doctor` |
+| `deploy/install.sh` | Origin / Edge | 一键从 CNB 或 GitHub（支持私有仓库 `--token`/`CNB_TOKEN`/`GITHUB_TOKEN`）拉取二进制，自动检测宿主机 glibc/musl（`--check-compat`、`--libc <auto|gnu|musl>`），校验 SHA-256 与静态/动态链接兼容性后安装 `velogate` 用户、systemd 与 sysctl 并跑 `velogate doctor` |
 | `deploy/origin.example.toml` | Origin VPS | 主源站 + 内嵌 Panel 生产配置模板（TLS/H2 + QUIC `9444` + 大内存三层缓存 + 多 Host 路由） |
 | `deploy/edge.example.toml` | Edge VPS | 贵线前置生产配置模板（单/双向计费 + `origin-link` + 多源站池 + FastCDC + SSE 微批） |
 | `deploy/nginx-origin-panel.conf` | Origin VPS | 暴露 Panel HTTPS 与 WSS（`/control/ws`、`/api/live/ws`），含可选复用 443 回源片段 |
@@ -71,15 +71,25 @@ flowchart LR
    ```bash
    openssl rand -hex 32
    ```
-2. **拉取 Release 并安装 Origin**（二选一：从 CNB 或 GitHub）：
+2. **上线前体检宿主机兼容性，并拉取 Release 安装 Origin**（支持公/私有仓库与自动 `musl` 静态包选择）：
+   > **glibc / musl 说明**：CNB 默认容器基于 Debian 13（`gnu` 包要求 `GLIBC_2.38+`）。在 Debian 12（glibc 2.36）、Ubuntu 22.04（glibc 2.35）、CentOS 7/8 或 Alpine 上，`install.sh` 的 `--libc auto` 会自动选择零动态库依赖的 **`-musl` 全静态包**（并在覆盖 `/usr/local/bin/velogate` 前预检 `ldd`/`--version`）。
    ```bash
-   # 从 CNB Release 安装
-   curl -fsSL https://cnb.cool/June-Ink/velogate/-/releases/download/v0.1.0/install.sh \
-     | sudo bash -s -- --role origin --version v0.1.0 --source cnb --repo June-Ink/velogate
+   # 先免 root 检查宿主机架构、glibc 版本及推荐安装包（可先下载 install.sh 或从仓库拷贝）
+   bash install.sh --check-compat
 
-   # 或从 GitHub Release 安装
-   curl -fsSL https://github.com/<owner>/velogate/releases/download/v0.1.0/install.sh \
-     | sudo bash -s -- --role origin --version v0.1.0 --source github --repo <owner>/velogate
+   # 方式 A：从 CNB 私有仓库安装（支持 --token 或环境变量 CNB_TOKEN，--version latest 自动解析最新版）
+   export CNB_TOKEN="<你的 CNB 访问令牌>"
+   curl -fsSL -H "Authorization: Bearer ${CNB_TOKEN}" \
+     "https://api.cnb.cool/June-Ink/velogate/-/releases/download/v0.1.1/install.sh" \
+     -o install.sh
+   sudo -E bash install.sh --role origin --version latest --source cnb --repo June-Ink/velogate
+
+   # 方式 B：从 GitHub（公开或私有仓库，私有仓传入 --token 或 export GITHUB_TOKEN=...）
+   curl -fsSL https://github.com/<owner>/velogate/releases/download/v0.1.1/install.sh \
+     | sudo -E bash -s -- --role origin --version latest --source github --repo <owner>/velogate
+
+   # 方式 C：强制使用全静态 musl 包（或离线 --tarball 安装）
+   sudo -E bash install.sh --role origin --version latest --libc musl --source cnb --repo June-Ink/velogate
    ```
 3. **编辑 `/etc/velogate/origin.toml`**：
    - 填入 `shared_secret`、`default_upstream`（本机 AI 网关地址，如 `http://127.0.0.1:3000`）；
@@ -99,10 +109,13 @@ flowchart LR
 
 ### 第二步：部署贵线前置 VPS（Edge）
 
-1. **安装 Edge 二进制、systemd 模板与内核调优**：
+1. **安装 Edge 二进制、systemd 模板与内核调优**（私有仓同样透传 `CNB_TOKEN` / `GITHUB_TOKEN`，`--libc auto` 自动匹配 `musl` 静态包）：
    ```bash
-   curl -fsSL https://cnb.cool/June-Ink/velogate/-/releases/download/v0.1.0/install.sh \
-     | sudo bash -s -- --role edge --version v0.1.0 --source cnb --repo June-Ink/velogate
+   export CNB_TOKEN="<你的 CNB 访问令牌>"
+   curl -fsSL -H "Authorization: Bearer ${CNB_TOKEN}" \
+     "https://api.cnb.cool/June-Ink/velogate/-/releases/download/v0.1.1/install.sh" \
+     -o install.sh
+   sudo -E bash install.sh --role edge --version latest --source cnb --repo June-Ink/velogate
    ```
 2. **确认外网网卡名并编辑 `/etc/velogate/edge-18080.toml`**：
    ```bash
@@ -158,11 +171,13 @@ sudo velogate-ab-switch /etc/nginx/conf.d/velogate.conf
 ## 6. GitHub + CNB 双平台自动化 Release 发布流程
 
 仓库已内置统一打包脚本 `scripts/package-release.sh` 与双平台发布流水线：
-- **CNB Release（`.cnb.yml` → `$: tag_push`）**：在 `cnb:arch:amd64`（16 核）与 `cnb:arch:arm64:v8`（8 核）原生双架构并发构建前端 + 单二进制，自动调用 `git:release` 创建 Release 并通过 `cnbcool/attachments` 挂载：
-  - `velogate-vX.Y.Z-linux-amd64.tar.gz` + `.sha256`
-  - `velogate-vX.Y.Z-linux-arm64.tar.gz` + `.sha256`
+- **CNB Release（`.cnb.yml` → `$: tag_push`）**：在 `cnb:arch:amd64`（16 核）与 `cnb:arch:arm64:v8`（8 核）原生双架构并发构建前端 + `gnu` / `musl` 双形态单二进制（`scripts/package-release.sh` 内置 `readelf`/`ldd` 零动态库强门禁），自动调用 `git:release` 创建 Release 并通过 `cnbcool/attachments` 挂载：
+  - `velogate-vX.Y.Z-linux-amd64.tar.gz` + `.sha256`（glibc）
+  - `velogate-vX.Y.Z-linux-amd64-musl.tar.gz` + `.sha256`（**100% 静态无 glibc 依赖，通用全发行版**）
+  - `velogate-vX.Y.Z-linux-arm64.tar.gz` + `.sha256`（glibc）
+  - `velogate-vX.Y.Z-linux-arm64-musl.tar.gz` + `.sha256`（**100% 静态无 glibc 依赖，通用全发行版**）
   - `install.sh`
-- **GitHub Releases（`.github/workflows/release.yml`）**：在原生 `ubuntu-22.04`（`amd64`，glibc 2.35 广泛兼容）与 `ubuntu-22.04-arm`（`arm64`）双架构构建，自动合并生成 `SHA256SUMS.txt` 并由 `softprops/action-gh-release@v2` 自动生成 Release Notes 发布。
+- **GitHub Releases（`.github/workflows/release.yml`）**：在原生 `ubuntu-22.04`（`amd64`）与 `ubuntu-22.04-arm`（`arm64`）同步产出上述 4 组 `gnu` + `musl` 产物，自动合并生成 `SHA256SUMS.txt` 并由 `softprops/action-gh-release@v2` 自动生成 Release Notes 发布。
 - **GitHub CI（`.github/workflows/ci.yml`）**：每次推送 `main` 或提 PR 自动校验 `web/` 构建、`cargo fmt --check`、`cargo clippy -- -D warnings` 与 `cargo test --workspace`。
 
 ### 标准发版命令（同步触发双平台构建）
