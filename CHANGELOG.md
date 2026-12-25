@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-25
+
 ### Added
 - 补齐 **生产双 VPS 部署套件与 CNB/GitHub 双平台多架构 Release 流程**：
   - 生产配置模板与自动化脚本：`deploy/origin.example.toml`、`deploy/edge.example.toml`、`deploy/nginx-origin-panel.conf`、`deploy/nginx-edge-ai.conf`、`deploy/99-velogate.conf`、`deploy/velogate-panel.service`、`deploy/install.sh` 及非 root 加固后的 `systemd` 单元

@@ -50,7 +50,10 @@ $:
           type: git:release
           options:
             title: "VeloGate ${CNB_BRANCH}"
-            description: "VeloGate ${CNB_BRANCH} production release (single binary with embedded HeroUI v3 Pro WebUI + dual-VPS deploy kit)."
+            description: |
+              VeloGate ${CNB_BRANCH} production release (M1 + M2 + M3).
+              Single Rust binary with embedded HeroUI v3 Pro WebUI, Linux TCP_INFO billing observability, FastCDC hybrid chunking, SSE micro-batching + static Zstd dict (`sse-v1`), `origin-link` H2/QUIC multiplexed tunnel, multi-origin HRW pool, `velogate doctor`, and dual-VPS deployment kit.
+            latest: true
         - name: build webui (amd64)
           script: |
             pnpm --dir web install --no-frozen-lockfile
@@ -78,10 +81,12 @@ $:
         build: .ide/Dockerfile
         image: cnbcool/default-dev-env:latest
         volumes:
+          # 与 amd64 隔离编译目标目录，避免跨架构 ELF/原生 npm 模块缓存污染
           - /usr/local/cargo/registry:copy-on-write
           - /usr/local/cargo/git:copy-on-write
-          - ./target:copy-on-write
-          - ./web/node_modules:copy-on-write
+          - /cache/target-arm64:copy-on-write
+      env:
+        CARGO_TARGET_DIR: /cache/target-arm64
       stages:
         - name: build webui (arm64)
           script: |
@@ -90,7 +95,7 @@ $:
         - name: build release binary (arm64)
           script: |
             cargo build --release -p vg-cli
-            bash scripts/package-release.sh "${CNB_BRANCH}" arm64
+            bash scripts/package-release.sh "${CNB_BRANCH}" arm64 "${CARGO_TARGET_DIR}/release/velogate"
         - name: upload arm64 release assets
           image: cnbcool/attachments:latest
           settings:
