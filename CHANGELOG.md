@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-25
+
 ### Added
 - **私有仓库 Token 下载支持与双架构 `musl` 全静态发布/检查**：
   - `deploy/install.sh`：新增 `--token`（以及 `CNB_TOKEN` / `GITHUB_TOKEN` / `GH_TOKEN` / `VELOGATE_TOKEN` 环境变量，通过 `chmod 600` 临时 `curl -K` 传递不泄露到 `ps`）、CNB `--version latest` 自动解析、免 root 宿主机体检 `--check-compat`、`--libc <auto|gnu|musl>` 自动选包（CNB Debian 13 `glibc < 2.38` 或 Alpine 自动切 `musl`），以及覆盖 `/usr/local/bin/velogate` 前的静态/动态链接与 `--version` 运行预检
