@@ -5,6 +5,10 @@
 ## [Unreleased]
 
 ### Added
+- 完成 **M1 核心双端省流引擎** Rust Workspace 实现并在 CNB 16 核容器验证通过：
+  - 8 个高内聚 Crate：`vg-proto`、`vg-codec`、`vg-cache`、`vg-sse`、`vg-origin`、`vg-edge`、`vg-panel`（M2 占位）、`vg-cli`（单二进制 `velogate`，`mimalloc` + `zstd-safe with-rust-allocator`）
+  - 运维产物：`deploy/velogate-edge@.service`、`deploy/velogate-origin.service`、`deploy/ab-switch.sh` 及 `velogate nginx-snippet`
+  - 27 项单元与端到端集成测试（`crates/vg-edge/tests/e2e_m1.rs`）及 3 组可复现基准压测（`crates/vg-edge/examples/m1_bench.rs`）
 - 完成 **VeloGate 技术方案 v3（务实专注省流版）** 定稿并初始化仓库规范文档体系：
   - `README.md`、`ROADMAP.md`、`SECURITY.md`、`CHANGELOG.md`
   - `docs/ARCHITECTURE.md`：单二进制解耦架构、8 个高内聚 Crate 布局与经 `crates.io` 实时校验的 Rust/WebUI 最优依赖栈

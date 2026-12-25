@@ -1,0 +1,18 @@
+[Unit]
+Description=VeloGate Origin Decode & Forward Engine
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/velogate origin --config /etc/velogate/origin.toml
+Restart=on-failure
+RestartSec=2s
+LimitNOFILE=65535
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/velogate-hub
+
+[Install]
+WantedBy=multi-user.target

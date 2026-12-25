@@ -1,0 +1,22 @@
+[package]
+name = "vg-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "velogate"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+mimalloc.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+vg-edge.workspace = true
+vg-origin.workspace = true
+vg-panel.workspace = true
+vg-proto.workspace = true

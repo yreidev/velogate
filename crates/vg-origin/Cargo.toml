@@ -1,0 +1,25 @@
+[package]
+name = "vg-origin"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+bytes.workspace = true
+http.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+rustls-pemfile.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tokio-rustls.workspace = true
+tower-service.workspace = true
+tracing.workspace = true
+vg-cache.workspace = true
+vg-codec.workspace = true
+vg-proto.workspace = true
+vg-sse.workspace = true
+webpki-roots.workspace = true
