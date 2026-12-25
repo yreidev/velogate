@@ -1,0 +1,55 @@
+# VeloGate CNB 云原生开发与 CI 配置
+# 文档：https://docs.cnb.cool/
+
+$:
+  vscode:
+    - runner:
+        tags: cnb:arch:amd64
+        # 16 核兼顾 Rust 编译速度与核时消耗；轻量改文档/前端可按需下调至 8
+        cpus: 16
+      docker:
+        build: .ide/Dockerfile
+        # Dockerfile 构建异常时的兜底镜像
+        image: cnbcool/default-dev-env:latest
+        volumes:
+          # 仅缓存 registry/git，避免遮挡 /usr/local/cargo/bin 中的 rustc/cargo/nextest
+          - /usr/local/cargo/registry:copy-on-write
+          - /usr/local/cargo/git:copy-on-write
+          - ./target:copy-on-write
+          - ./web/node_modules:copy-on-write
+      services:
+        - vscode
+        - docker
+      stages:
+        - name: verify toolchain
+          script: |
+            rustc --version
+            cargo --version
+            mold --version
+            cmake --version | head -n 1
+            node -v
+            pnpm -v
+            nginx -v
+
+main:
+  push:
+    - runner:
+        tags: cnb:arch:amd64
+        cpus: 8
+      docker:
+        build: .ide/Dockerfile
+        image: cnbcool/default-dev-env:latest
+        volumes:
+          - /usr/local/cargo/registry:copy-on-write
+          - /usr/local/cargo/git:copy-on-write
+          - ./target:copy-on-write
+      stages:
+        - name: rust check & test
+          script: |
+            if [ ! -f Cargo.toml ]; then
+              echo "Cargo.toml not initialized yet (docs-only stage), skipping Rust CI."
+              exit 0
+            fi
+            cargo fmt --all -- --check
+            cargo clippy --workspace --all-targets -- -D warnings
+            cargo test --workspace

@@ -22,7 +22,7 @@
 | `velogate origin --with-panel` | 不限流普通线主源站（初期最省事） | 源站 AI 还原转发引擎 + 内嵌轻量控制面与 WebUI；后续可随时拆分迁移。 |
 | `velogate origin` | 扩展不限流源站 | 纯数据面源站节点，注册入主控并加入一致性哈希源站池。 |
 | `velogate panel` | 独立低配主控机（可选） | 仅跑控制面 + SQLite + WebUI，方便源站换机或横向扩容。 |
-| `velogate edge` | 贵线路前置机（单向 OUT 或双向计费） | 轻量旁路引擎（监听 `127.0.0.1:18080`，基础 RSS `< 25 MB` + 严格内存硬边界）；凭 Token 自动注册，断网依本地快照自治。 |
+| `velogate edge` | 贵线路前置机（或可选开发者本机/内网出口） | 轻量数据面引擎（默认作为服务端透明旁路监听 `127.0.0.1:18080`，基础 RSS `< 25 MB` + 严格内存硬边界；亦支持本地发包模式直连远端 Origin 并对普通上游自动降级透传）。 |
 | `velogate doctor` / `nginx-snippet` | 运维辅助 | 宿主机内核调优体检（M3）与标准 Nginx 配置片段生成。 |
 
 ---
@@ -106,9 +106,9 @@ velogate/
 | **TLS 加密栈** | `rustls 0.23` + `tokio-rustls 0.26` + `aws-lc-rs 1.20`（静态 musl 交叉编译可切 `ring 0.17`） | 摆脱系统 OpenSSL 动态库版本依赖；`aws-lc-rs` 提供硬件 AES-NI/AVX2 汇编加速。 |
 | **去程 Delta 压缩** | `zstd 0.14` + `zstd-safe 8.5`（内置绑定官方 C `libzstd`） | **唯一完整方案**：直接调用 `CCtx::ref_prefix` / `DCtx::ref_prefix` + `EnableLongDistanceMatching` + 动态 `WindowLog` + `set_pledged_src_size`，且支持复用固定 `CCtx/DCtx` 池避免内存碎片。 |
 | **回程流式压缩** | `flate2 1.1`（`zlib-rs 0.6` 后端）+ `brotli 9.1`（独立白名单按需） | `zlib-rs` 为纯 Rust SIMD（AVX2/NEON）加速 zlib 实现，比传统 C zlib 与 `miniz_oxide` 更快且原生支持 `FlushCompress::Sync`（`Z_SYNC_FLUSH`）精确控制 SSE 逐块刷出。 |
-| **冷启动分块（M3）** | `fastcdc 5.0` | 高速 Gear-Hash 变长内容分块，用于 M3 新会话首轮公共 `system`/`tools` 块去重。 |
+| **冷启动/超长分块（M3）** | `fastcdc 5.0` | 高速 Gear-Hash 变长内容分块，用于 M3 超长上下文（破除 4 MB 窗口上限）与新会话首轮公共 `system`/`tools` 混合去重。 |
 | **哈希与高速扫描** | `sha2 0.11` + `xxhash-rust 0.8`（`xxh3`）+ `memchr 2.8` | `sha2` 硬件 SHA-NI/ARMv8 加速验真；`xxh3` 高速前缀指纹聚类；`memchr` SIMD 加速扫描 Base64、multipart boundary 与 SSE `\n\n` 边界。 |
-| **内存预算缓存** | `moka 0.12` + `arc-swap 1.9` + `dashmap 6.2` + `parking_lot 0.13` | `moka` 采用 W-TinyLFU（天生抗一次性垃圾扫描污染），原生内置按字节 `weigher` 上限与 `time_to_idle`；`arc-swap` 实现热配置与 Key 熔断无锁原子切换。 |
+| **内存预算缓存** | `moka 0.12` + `lz4_flex 0.14` + `arc-swap 1.9` + `dashmap 6.2` + `parking_lot 0.13` | `moka` 采用 W-TinyLFU（天生抗一次性垃圾扫描污染），原生内置按字节 `weigher` 上限与 `time_to_idle`；`lz4_flex` 压缩 Edge `BaseCache` 骨架使小内存会话容量翻 4×~6×；`arc-swap` 实现热配置与 Key 熔断无锁原子切换。 |
 | **全局内存分配器** | `mimalloc 3.7`（备选 `tikv-jemallocator 0.8`） | **小内存前置保命项**：替代默认 `glibc malloc`，积极向 OS 归还大 Body/Zstd 释放页，大幅压低 RSS 碎片并防止 512 MiB 限制下 OOM。 |
 | **控制面与持久化** | `axum 0.8` + `tokio-tungstenite 0.30` + `rusqlite 0.44`（`bundled`）+ `rust-embed 8.14` | `rusqlite bundled` 零外部数据库依赖且编译轻快（淘汰重型 `sqlx`）；`rust-embed` 将前端产物直接编译进单二进制。 |
 | **序列化、安全与系统** | `serde 1.0` + `serde_json 1.0` + `toml 1.2` + `postcard 1.2` + `ulid 3.0` + `argon2 0.6` + `globset 0.4` + `libc 0.2` + `tempfile 3.27` + `tracing 0.1` + `clap 4.6` | `postcard` 用于 WSS 控制通道与 `origin-link` 极简二进制帧；`argon2` 保护面板密码；`globset` 高效匹配 UA 白名单；`libc` 调 Linux `getsockopt(TCP_INFO)` 与 `O_TMPFILE`。 |

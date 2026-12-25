@@ -1,0 +1,24 @@
+# VeloGate Workspace Cargo 配置
+# 说明：CNB 云原生开发容器通过环境变量自动启用 clang + mold 链接加速；
+# 本文件保持跨主机可移植，不强依赖未安装 mold 的本地环境。
+
+[registries.crates-io]
+protocol = "sparse"
+
+[net]
+git-fetch-with-cli = true
+retry = 3
+
+[alias]
+lint = "clippy --workspace --all-targets -- -D warnings"
+fmt-check = "fmt --all -- --check"
+t = "test --workspace"
+
+# 若本机已安装 clang 与 mold，可取消下方注释或写入 ~/.cargo/config.toml 开启极速链接：
+# [target.x86_64-unknown-linux-gnu]
+# linker = "clang"
+# rustflags = ["-C", "link-arg=-fuse-ld=mold"]
+#
+# [target.aarch64-unknown-linux-gnu]
+# linker = "clang"
+# rustflags = ["-C", "link-arg=-fuse-ld=mold"]

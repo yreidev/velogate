@@ -58,7 +58,10 @@ wan_iface = "eth0"                   # 用于读取 /proc/net/dev 真实网卡�
 state_dir = "/var/lib/velogate"      # 本地配置快照缓存与匿名溢写目录
 
 [listen]
-addr = "127.0.0.1:18080"             # 挂在 Nginx 后；升级备用槽用 18081
+addr = "127.0.0.1:18080"             # 挂在 Nginx 后；升级备用槽用 18081；本地发包模式直接指向本机代理端口
+
+[mode]
+role = "server_proxy"                # server_proxy (默认，挂前置 Nginx 后) | local_agent (本机/内网出口发包，遇普通上游自动降级透传)
 
 [hub]
 url = "wss://origin-hub.example.com:9443/control"
