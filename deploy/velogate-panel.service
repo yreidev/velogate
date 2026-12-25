@@ -1,0 +1,22 @@
+[Unit]
+Description=VeloGate Standalone Control Plane Panel & WebUI
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=velogate
+Group=velogate
+ExecStart=/usr/local/bin/velogate panel --config /etc/velogate/panel.toml
+Restart=on-failure
+RestartSec=2s
+LimitNOFILE=65535
+MemoryMax=256M
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/velogate-hub
+
+[Install]
+WantedBy=multi-user.target

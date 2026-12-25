@@ -1,10 +1,13 @@
 [Unit]
-Description=VeloGate Origin Decode & Forward Engine
+Description=VeloGate Origin Decode, Forward & Embedded Panel Engine
 After=network-online.target
 Wants=network-online.target
 
 [Service]
 Type=simple
+User=velogate
+Group=velogate
+# 是否启用内嵌 Panel 由 /etc/velogate/origin.toml 中的 [panel].enabled 决定
 ExecStart=/usr/local/bin/velogate origin --config /etc/velogate/origin.toml
 Restart=on-failure
 RestartSec=2s
@@ -12,6 +15,7 @@ LimitNOFILE=65535
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
+ProtectHome=true
 ReadWritePaths=/var/lib/velogate-hub
 
 [Install]

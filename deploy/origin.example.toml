@@ -1,0 +1,63 @@
+# =============================================================================
+# VeloGate Origin + Embedded Panel 生产配置模板（部署在不限流普通线主源站）
+# 复制到 /etc/velogate/origin.toml，并确保权限为 600 (chown velogate:velogate)
+# 启动命令: velogate origin --with-panel --config /etc/velogate/origin.toml
+# =============================================================================
+
+[node]
+name = "origin-us-01"
+data_dir = "/var/lib/velogate-hub"
+
+[origin]
+# 方案 A（推荐）：独立 TLS 端口监听（同时支持 HTTP/1.1 Keep-Alive 与 HTTP/2 origin_link_h2）
+# 方案 B（复用源站 443 Nginx）：改为 "127.0.0.1:19443" 并注释下方 tls_* 字段
+listen_addr = "0.0.0.0:9443"
+
+# M3 可选：启用 QUIC origin-link 复用长隧道（需在防火墙放行 UDP 9444，弱网跨洋强烈推荐）
+quic_listen_addr = "0.0.0.0:9444"
+
+# 默认转发到的本机 AI 业务网关（如 New API / One API / LiteLLM / 自研网关）
+default_upstream = "http://127.0.0.1:3000"
+
+# 强随机共享密钥（建议: openssl rand -hex 32），与所有 Edge 节点的 shared_secret 保持一致
+shared_secret = "REPLACE_WITH_OPENSSL_RAND_HEX_32"
+
+# 独立端口模式 TLS 证书（可用 certbot / acme.sh 签发，需 velogate 用户可读）
+# tls_cert_path = "/etc/velogate/certs/origin.fullchain.pem"
+# tls_key_path = "/etc/velogate/certs/origin.privkey.pem"
+
+# 源站廉价大内存缓存预算（单位 MiB，按机器可用内存调整）
+base_cache_mb = 2048      # 历史去图骨架缓存（Prefix Delta 基准）
+blob_cache_mb = 4096      # 多模态图片/文件附件缓存（L1 抠图还原）
+chunk_cache_mb = 1024     # M3 FastCDC 变长块缓存（新会话冷启动与 >4MB 上下文）
+
+# 安全防压缩炸弹上限与解压并发槽位
+max_decompressed_mb = 64
+decompress_concurrency = 16
+auth_max_skew_secs = 120
+request_timeout_secs = 900
+
+# 可选：按来路 Host 分发至本机多个内部网关，并支持按需重写 Host
+# [[origin.routes]]
+# match_host = "api-fast.example.com"
+# upstream = "http://127.0.0.1:3000"
+# rewrite_host = "api.example.com"
+#
+# [[origin.routes]]
+# match_host = "claude-fast.example.com"
+# upstream = "http://127.0.0.1:3001"
+
+[panel]
+# 设为 true 在主源站内嵌控制面与 WebUI；后续横向扩容可拆出独立 `velogate panel`
+enabled = true
+# 仅绑定本机回环，通过源站现有 Nginx 反向代理暴露 HTTPS（见 deploy/nginx-origin-panel.conf）
+listen_addr = "127.0.0.1:9090"
+admin_username = "admin"
+# 仅首次初始化 SQLite 时生效；留空则首次启动自动生成随机密码并打印在 journalctl 日志中
+# admin_password = "CHANGE_ME_STRONG_PASSWORD"
+
+# 供 WebUI「一键接入前置节点」向导自动拼装配置的外网地址
+public_hub_url = "https://panel.example.com"
+public_origin_url = "https://origin-us.example.com:9443"
+# 留空时默认自动复用上方 [origin].shared_secret
+# origin_shared_secret = "REPLACE_WITH_OPENSSL_RAND_HEX_32"

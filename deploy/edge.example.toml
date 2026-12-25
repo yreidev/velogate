@@ -1,0 +1,103 @@
+# =============================================================================
+# VeloGate Edge 生产配置模板（部署在贵线路前置机，挂在前置 Nginx 之后）
+# A/B 零中断热升级双槽路径:
+#   /etc/velogate/edge-18080.toml  (槽位 A)
+#   /etc/velogate/edge-18081.toml  (槽位 B，将 [listen].addr 改为 127.0.0.1:18081)
+# 启动命令: sudo systemctl enable --now velogate-edge@18080.service
+# =============================================================================
+
+[node]
+name = "edge-hk-gia-01"
+# 按贵线 VPS 真实计费方式二选一：
+#   "out_only"      - 单向 OUT 计费（如常见 CN2 GIA / 轻量云，IN 免费）
+#   "bidirectional" - 双向 IN+OUT 计费（启用 Origin->Edge zstd+sse-v1 压缩省回程 IN）
+billing_mode = "out_only"
+# 真实外网网卡名（ip -o link show 查看，如 eth0 / ens3 / enp0s3），用于 /proc/net/dev 账单对照
+wan_iface = "eth0"
+state_dir = "/var/lib/velogate"
+
+[listen]
+# 仅监听本机回环，由前置原有 Nginx 反代 AI 路由到此端口（见 deploy/nginx-edge-ai.conf）
+addr = "127.0.0.1:18080"
+
+[mode]
+# "server_proxy"（默认，服务端透明旁路） | "local_agent"（本机/内网出口发包模式）
+role = "server_proxy"
+
+[origin]
+id = "origin-us-01"
+url = "https://origin-us.example.com:9443"
+shared_secret = "REPLACE_WITH_OPENSSL_RAND_HEX_32"
+# 回源传输后端三选一：
+#   "http1"            - 经典 HTTP/1.1 Keep-Alive（最通用，兼容经源站 Nginx 443 转发）
+#   "origin_link_h2"   - M3 HTTP/2 常驻多路复用（HPACK 头压缩 + TCP 复用）
+#   "origin_link_quic" - M3 QUIC 复用长隧道（动态 Header 字典 + 异步 AckBlobs + 抗丢包）
+transport = "origin_link_quic"
+# 当 transport = "origin_link_quic" 时填写源站 UDP 端口
+quic_addr = "origin-us.example.com:9444"
+capability_refresh_secs = 60
+request_timeout_secs = 900
+fail_threshold = 2
+cooldown_secs = 15
+
+# M3 可选：多源站一致性哈希池（配置 [[origins]] 后将替代上方单 [origin] 启用 HRW 路由与故障自动摘除）
+# [[origins]]
+# id = "origin-us-01"
+# url = "https://origin-us-01.example.com:9443"
+# shared_secret = "REPLACE_WITH_OPENSSL_RAND_HEX_32"
+# weight = 100
+# transport = "origin_link_quic"
+# quic_addr = "origin-us-01.example.com:9444"
+#
+# [[origins]]
+# id = "origin-sg-02"
+# url = "https://origin-sg-02.example.com:9443"
+# shared_secret = "REPLACE_WITH_OPENSSL_RAND_HEX_32"
+# weight = 100
+# transport = "origin_link_h2"
+
+[hub]
+# Panel 控制台地址（HTTPS 经 Nginx 暴露，自动升级为 WSS 控制通道）
+url = "https://panel.example.com"
+# 在 WebUI「节点管理 -> 一键接入前置节点」生成的一次性 Token；
+# 首次注册成功后自动将持久凭据落盘到 /var/lib/velogate/node-credential.json，后续重启自动复用
+bootstrap_token = "vgk_boot_REPLACE_FROM_PANEL_WEBUI"
+rollup_interval_secs = 60
+
+[limits]
+# 硬件档位参考（Edge BaseCache 为 LZ4 压缩态，实际可承载 4x~6x 原文会话）：
+#   512M 小机: base_cache_mb=96,  max_window_log=22, compress_concurrency=1
+#   1~2G 混跑: base_cache_mb=192, max_window_log=22, compress_concurrency=2
+#   4G+  专机: base_cache_mb=512, max_window_log=24, compress_concurrency=4
+base_cache_mb = 192
+blob_index_entries = 500000
+chunk_index_entries = 500000
+max_inflight_body_mb = 128
+spill_threshold_mb = 8
+min_compress_bytes = 16384
+max_window_log = 22
+compress_concurrency = 2
+compress_queue_timeout_ms = 1500
+max_bases_per_session = 4
+decode_client_encoding = false
+# M3 FastCDC 混合分块引擎（冷启动公共提示词、超 4MB 上下文与中间编辑自动加速）
+fastcdc_enabled = true
+fastcdc_min_chunk = 4096
+fastcdc_avg_chunk = 8192
+fastcdc_max_chunk = 16384
+
+[return_policy]
+# 以下回程策略均可在 Panel WebUI 实时热更新并秒级全网生效
+gzip_level = 1
+br_level = 4
+# M3 SSE 微批合包（0=关闭；建议线上按需调为 15ms 以大幅降低 SSE 小包 TCP/TLS 头开销）
+sse_batch_max_delay_ms = 15
+sse_batch_max_bytes = 1536
+sse_keepalive_min_interval_secs = 15
+# M3 双向计费回程内置静态 Zstd 字典（单向计费自动忽略）
+resp_dict_id = "sse-v1"
+# 独立实测流式 Brotli / Zstd UA 白名单（默认留空保证最高流式兼容性）
+br_ua_whitelist = []
+zstd_ua_whitelist = []
+# 应急静态 API Key 熔断列表（推荐直接在 Panel WebUI 秒级热配）
+kill_switch_keys = []

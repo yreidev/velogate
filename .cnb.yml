@@ -1,4 +1,4 @@
-# VeloGate CNB 云原生开发与 CI 配置
+# VeloGate CNB 云原生开发、CI 与多架构 Release 配置
 # 文档：https://docs.cnb.cool/
 
 $:
@@ -30,6 +30,73 @@ $:
             node -v
             pnpm -v
             nginx -v
+
+  # 推送任意 v* 标签（如 git tag v0.1.0 && git push origin v0.1.0）自动构建并发布双架构 CNB Release
+  tag_push:
+    # 1. Linux amd64：先建 Release，再跑全量校验、编译并上传 amd64 产物与 SHA256
+    - runner:
+        tags: cnb:arch:amd64
+        cpus: 16
+      docker:
+        build: .ide/Dockerfile
+        image: cnbcool/default-dev-env:latest
+        volumes:
+          - /usr/local/cargo/registry:copy-on-write
+          - /usr/local/cargo/git:copy-on-write
+          - ./target:copy-on-write
+          - ./web/node_modules:copy-on-write
+      stages:
+        - name: create cnb release
+          type: git:release
+          options:
+            title: "VeloGate ${CNB_BRANCH}"
+            description: "VeloGate ${CNB_BRANCH} production release (single binary with embedded HeroUI v3 Pro WebUI + dual-VPS deploy kit)."
+        - name: build webui (amd64)
+          script: |
+            pnpm --dir web install --no-frozen-lockfile
+            pnpm --dir web build
+        - name: verify & build release binary (amd64)
+          script: |
+            cargo fmt --all -- --check
+            cargo clippy --workspace --all-targets -- -D warnings
+            cargo test --workspace
+            cargo build --release -p vg-cli
+            bash scripts/package-release.sh "${CNB_BRANCH}" amd64
+        - name: upload amd64 release assets
+          image: cnbcool/attachments:latest
+          settings:
+            attachments:
+              - dist/velogate-*-linux-amd64.tar.gz
+              - dist/velogate-*-linux-amd64.tar.gz.sha256
+              - deploy/install.sh
+
+    # 2. Linux arm64/v8：原生 ARM64 编译并上传 arm64 产物与 SHA256
+    - runner:
+        tags: cnb:arch:arm64:v8
+        cpus: 8
+      docker:
+        build: .ide/Dockerfile
+        image: cnbcool/default-dev-env:latest
+        volumes:
+          - /usr/local/cargo/registry:copy-on-write
+          - /usr/local/cargo/git:copy-on-write
+          - ./target:copy-on-write
+          - ./web/node_modules:copy-on-write
+      stages:
+        - name: build webui (arm64)
+          script: |
+            pnpm --dir web install --no-frozen-lockfile
+            pnpm --dir web build
+        - name: build release binary (arm64)
+          script: |
+            cargo build --release -p vg-cli
+            bash scripts/package-release.sh "${CNB_BRANCH}" arm64
+        - name: upload arm64 release assets
+          image: cnbcool/attachments:latest
+          settings:
+            attachments:
+              - dist/velogate-*-linux-arm64.tar.gz
+              - dist/velogate-*-linux-arm64.tar.gz.sha256
 
 main:
   push:

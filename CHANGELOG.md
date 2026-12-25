@@ -5,6 +5,9 @@
 ## [Unreleased]
 
 ### Added
+- 补齐 **生产双 VPS 部署套件与 CNB/GitHub 双平台多架构 Release 流程**：
+  - 生产配置模板与自动化脚本：`deploy/origin.example.toml`、`deploy/edge.example.toml`、`deploy/nginx-origin-panel.conf`、`deploy/nginx-edge-ai.conf`、`deploy/99-velogate.conf`、`deploy/velogate-panel.service`、`deploy/install.sh` 及非 root 加固后的 `systemd` 单元
+  - 双平台多架构发布流水线：新增统一打包脚本 `scripts/package-release.sh`、`.cnb.yml` `tag_push`（原生 `amd64` + `arm64:v8` 构建 + `git:release` + `cnbcool/attachments`）以及 `.github/workflows/{ci,release}.yml`（原生 `ubuntu-22.04` + `ubuntu-22.04-arm` 构建 + `SHA256SUMS.txt` + GitHub Release），并更新 `docs/DEPLOYMENT.md` 完整上线手册
 - 完成 **M3 极致省流、复用长隧道与多源站高可用** 全量实现并在 CNB 16 核环境与真实浏览器验证通过（工作空间 **42/42** 全绿，单二进制 `21 MiB`，HeroUI v3 Pro WebUI `489 KB` gzip）：
   - **FastCDC 混合分块引擎 (`vg-codec/src/cdc.rs`, `vg-cache/src/edge_chunk.rs`)**：新增 Fail-Closed `x-vg-cdc+zstd` / `x-vg-skel+cdc+zstd` 编码、`EdgeChunkIndex` 零原文块哈希索引、`OriginChunkCache` 及 `409 missing-chunk` 精准自愈；当冷启动新会话、超 4 MiB 滑动窗口或中间编辑裁剪触发时自动切换 FastCDC 混合模式，CNB 实测 9 组全新会话首轮 180 KiB 公共提示词达 **`106.0×`（省流 `99.06%`）**
   - **SSE 微批合包、心跳降频、流式 Brotli 与静态 Zstd 字典 (`vg-sse`)**：实现 `SseCoalescerBody`（首块 0ms 直吐、可配延迟/字节窗、关键事件硬 flush、`: keep-alive` 降频）、`StreamingBrotliEncoder`（独立实测 UA 白名单）与内置只读静态字典 `sse-v1`（`X-VG-Resp-Dict`）；实测 80-token 高频 SSE 爆发帧数从 `90 -> 17`（降 `5.3×`），净荷再降 `46.3%`
