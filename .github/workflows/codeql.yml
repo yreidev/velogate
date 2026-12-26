@@ -48,6 +48,10 @@ jobs:
           pnpm --dir web install --frozen-lockfile
           pnpm --dir web build
 
+      - name: Setup Rust stable for CodeQL analysis
+        if: matrix.language == 'rust'
+        uses: dtolnay/rust-toolchain@stable
+
       - name: Initialize CodeQL
         uses: github/codeql-action/init@v3
         with:

@@ -2,6 +2,16 @@
 
 本项目变更记录遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 规范。
 
+## [0.2.1] - 2026-12-26
+
+首个公开发布至 GitHub（`June-Ink/velogate`）与 GHCR 的多架构版本，补齐 WebUI 全页面 100% 中英双语本地化并加固 GitHub Release / CodeQL 流水线。
+
+### Added
+- **WebUI 全页面 100% 中英双语（`EN` / `中文`）本地化**：补齐 `OverviewPage`（图表标题/图例/系列名/节点榜表头）、`NodesPage`（接入向导/表格与卡片全字段/操作按钮）、`PoliciesPage`（熔断中心/M3 策略/源站池/版本回滚/密码轮换/Toast 提示）、`LiveInspector`（筛选栏/异常表/实时流表/三标签抽屉/QUIC & TCP 连接卡/性能瀑布）与侧边栏无障碍标签的全部英文文案，并在切换语言时同步更新 `<html lang>` 与 `document.title`；新增 Vitest 双语描述单测。
+
+### Fixed
+- **GitHub Actions 发布与安全扫描加固**：修复 `.github/workflows/release.yml` 多架构 GHCR Manifest 合并步骤对多行 Tag 输出的数组传递方式，并在 `.github/workflows/codeql.yml` 为 Rust 静态分析显式配置稳定版 Rust 工具链。
+
 ## [0.2.0] - 2026-12-26
 
 首个 100% 纯净 Apache-2.0 开源标准里程碑版本（含全量 Git 历史清洗、模块化重构、前后端工程化硬化、供应链安全门禁、模糊/性质测试、Prometheus `/metrics`、TOML JSON Schema 与双架构 GHCR 容器镜像）。

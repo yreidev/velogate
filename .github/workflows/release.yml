@@ -265,10 +265,16 @@ jobs:
 
       - name: Create & push multi-arch OCI manifest list
         working-directory: /tmp/digests
+        env:
+          IMAGE: ${{ steps.img.outputs.name }}
+          TAGS_LIST: ${{ steps.meta.outputs.tags }}
         run: |
-          IMAGE="${{ steps.img.outputs.name }}"
-          TAGS_ARGS=$(printf -- "-t %s " ${{ steps.meta.outputs.tags }})
-          DIGEST_REFS=$(printf "${IMAGE}@sha256:%s " *)
-          # shellcheck disable=SC2086
-          docker buildx imagetools create ${TAGS_ARGS} ${DIGEST_REFS}
+          args=()
+          while IFS= read -r tag; do
+            [ -n "$tag" ] && args+=("-t" "$tag")
+          done <<< "$TAGS_LIST"
+          for f in *; do
+            args+=("${IMAGE}@sha256:${f}")
+          done
+          docker buildx imagetools create "${args[@]}"
           docker buildx imagetools inspect "${IMAGE}:${{ steps.rel.outputs.tag }}"
