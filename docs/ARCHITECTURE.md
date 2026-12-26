@@ -114,7 +114,7 @@ velogate/
 | **序列化、安全与系统** | `serde 1.0` + `serde_json 1.0` + `toml 0.9` + `postcard 1.1` + `ulid 3.0` + `argon2 0.6` + `globset 0.4` + `libc 0.2` + `tempfile 3.27` + `tracing 0.1` + `clap 4.6` | `postcard` 用于 WSS 控制通道与 `origin-link` 极简二进制帧；`argon2` 保护面板密码；`globset` 高效匹配 UA 白名单；`libc` 调 Linux `getsockopt(TCP_INFO)` 与 `O_TMPFILE`。 |
 | **复用隧道（M3）** | `h2 0.4` / `quinn 0.11`（QUIC） | M3 `origin-link` 专用复用长隧道，弱网跨洋可选 QUIC 规避队头阻塞。 |
 
-### 5.2 WebUI 前端栈（实测内嵌体积 ~490 KB gzip，`< 500 KB` 目标）
+### 5.2 WebUI 前端栈（实测内嵌体积 ~342 KB gzip，纯开源零商业依赖）
 
 | 领域 | 选型 | 选型理由 |
 |---|---|---|

@@ -1029,7 +1029,20 @@ async fn e2e_m3_quic_origin_restart_zero_502_auto_reconnect() {
     let mut cfg2 = make_origin_cfg(gw_addr, true);
     cfg2.origin.listen_addr = origin_http_addr.to_string();
     cfg2.origin.quic_listen_addr = Some(origin_quic_addr.to_string());
-    let origin2 = OriginServer::bind(cfg2).await.unwrap();
+    let mut origin2 = None;
+    for attempt in 0..20 {
+        match OriginServer::bind(cfg2.clone()).await {
+            Ok(srv) => {
+                origin2 = Some(srv);
+                break;
+            }
+            Err(_) if attempt < 19 => {
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            Err(err) => panic!("failed to re-bind restarted Origin after retries: {err:#}"),
+        }
+    }
+    let origin2 = origin2.unwrap();
     tokio::spawn(async move {
         let _ = origin2.serve().await;
     });

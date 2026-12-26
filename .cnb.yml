@@ -56,7 +56,7 @@ $:
             latest: true
         - name: build webui (amd64)
           script: |
-            pnpm --dir web install --no-frozen-lockfile
+            pnpm --dir web install --frozen-lockfile
             pnpm --dir web typecheck
             pnpm --dir web build
         - name: verify & build release binaries (amd64 gnu + musl static)
@@ -93,7 +93,7 @@ $:
       stages:
         - name: build webui (arm64)
           script: |
-            pnpm --dir web install --no-frozen-lockfile
+            pnpm --dir web install --frozen-lockfile
             pnpm --dir web typecheck
             pnpm --dir web build
         - name: build release binaries (arm64 gnu + musl static)
@@ -126,7 +126,7 @@ main:
         - name: build webui
           script: |
             if [ -f web/package.json ]; then
-              pnpm --dir web install --no-frozen-lockfile
+              pnpm --dir web install --frozen-lockfile
               pnpm --dir web typecheck
               pnpm --dir web build
             fi
