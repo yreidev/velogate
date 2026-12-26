@@ -6,14 +6,17 @@ set shell := ["bash", "-euo", "pipefail", "-c"]
 default:
     @just --list
 
-# Install WebUI dependencies and build embedded bundle
+# Install WebUI dependencies, lint (Biome), typecheck (strict), test (Vitest), and build
 web-build:
     pnpm --dir web install --frozen-lockfile
+    pnpm --dir web lint
     pnpm --dir web typecheck
+    pnpm --dir web test
     pnpm --dir web build
 
-# Run formatting, Clippy, WebUI typecheck/build, and full workspace tests
+# Run full verification suite (WebUI + Rust fmt/clippy/tests + ShellCheck)
 check: web-build
+    shellcheck deploy/*.sh scripts/*.sh
     cargo fmt --all -- --check
     cargo clippy --workspace --all-targets -- -D warnings
     cargo test --workspace --locked
@@ -23,9 +26,17 @@ audit:
     cargo deny check
     cargo audit
 
-# Format Rust code
+# Format Rust & WebUI code
 fmt:
     cargo fmt --all
+    pnpm --dir web format
+
+# Regenerate TOML JSON Schemas into schemas/
+schemas: web-build
+    mkdir -p schemas
+    cargo run --locked -p vg-cli -- schema --target edge > schemas/edge.schema.json
+    cargo run --locked -p vg-cli -- schema --target origin > schemas/origin.schema.json
+    cargo run --locked -p vg-cli -- schema --target panel > schemas/panel.schema.json
 
 # Build release binary (requires web/dist built first)
 build-release: web-build

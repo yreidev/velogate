@@ -23,14 +23,16 @@ fi
 if [[ "${ARCH}" == *-musl ]]; then
   # Hard gate: -musl release binaries MUST be 100% statically linked (no PT_INTERP / no glibc)
   if command -v readelf >/dev/null 2>&1; then
-    if readelf -l "${BIN_PATH}" | grep -q 'INTERP'; then
+    READELF_L="$(readelf -l "${BIN_PATH}" 2>/dev/null || true)"
+    if grep -q 'INTERP' <<< "${READELF_L}"; then
       echo "Error: musl release binary unexpectedly contains PT_INTERP (not statically linked)!" >&2
       readelf -d "${BIN_PATH}" | grep -E 'NEEDED|INTERP' >&2 || true
       exit 1
     fi
-    if readelf -d "${BIN_PATH}" 2>/dev/null | grep -q 'NEEDED'; then
+    READELF_D="$(readelf -d "${BIN_PATH}" 2>/dev/null || true)"
+    if grep -q 'NEEDED' <<< "${READELF_D}"; then
       echo "Error: musl release binary unexpectedly declares dynamic DT_NEEDED dependencies!" >&2
-      readelf -d "${BIN_PATH}" | grep 'NEEDED' >&2 || true
+      grep 'NEEDED' <<< "${READELF_D}" >&2 || true
       exit 1
     fi
   fi

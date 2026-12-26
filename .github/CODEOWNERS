@@ -1,0 +1,11 @@
+# Default repository owners
+* @yreidev
+
+# Security-critical protocol, auth, codec, and deployment boundaries
+/SECURITY.md @yreidev
+/deny.toml @yreidev
+/crates/vg-proto/ @yreidev
+/crates/vg-codec/ @yreidev
+/crates/vg-origin/ @yreidev
+/deploy/ @yreidev
+/.github/ @yreidev

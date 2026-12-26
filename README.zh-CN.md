@@ -6,9 +6,9 @@
 
 [![License](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
 [![Rust](https://img.shields.io/badge/Rust-1.95%2B%20(Edition%202024)-orange.svg)](Cargo.toml)
-[![Release](https://img.shields.io/badge/Release-v0.1.7-brightgreen.svg)](CHANGELOG.md)
+[![Release](https://img.shields.io/badge/Release-v0.2.0-brightgreen.svg)](CHANGELOG.md)
 [![Platforms](https://img.shields.io/badge/Linux-amd64%20%7C%20arm64%20(gnu%20%2B%20musl)-informational.svg)](docs/DEPLOYMENT.md)
-[![CI](https://img.shields.io/github/actions/workflow/status/June-Ink/velogate/ci.yml?label=CI)](.github/workflows/ci.yml)
+[![Supply Chain](https://img.shields.io/badge/cargo--deny%20%2B%20audit-0%20warnings-brightgreen.svg)](deny.toml)
 
 [English](README.md) | **简体中文**
 
@@ -92,7 +92,7 @@ flowchart LR
 - **QUIC `origin-link` 复用长隧道与多源站高可用**：
   - 常驻 `quinn` QUIC 隧道（`AuthHelloV2`/`AuthOkV2` 双向挑战互认、动态头字典、Stream 0 异步 `AckBlobs` / `HasBlobs`、`SIGTERM` 优雅 `CONNECTION_CLOSE` 零 502 重启），支持 H2 自动降级与多源站 HRW 一致性哈希故障摘除。
 - **账单级观测与生产安全加固**：
-  - 实采 `quinn::Connection::stats()`、Linux `TCP_INFO` 与外网网卡 `/proc/net/dev`（4 段双向计费 + 多服务整机网卡 TX 隔离）、SQLite WAL 小时级自动降采样、Panel 登录防爆破限流 + HTTPS `Secure` Cookie、以及 `velogate doctor` 内核体检。
+  - 实采 `quinn::Connection::stats()`、Linux `TCP_INFO` 与外网网卡 `/proc/net/dev`（4 段双向计费 + 多服务整机网卡 TX 隔离）、中英双语（`EN` / `中文`）内嵌 WebUI、标准 Prometheus `/metrics` 指标端点（Edge 回环 / Origin HMAC 鉴权 / Panel 管理员鉴权）、SQLite WAL 小时级自动降采样、Panel 登录防爆破限流 + HTTPS `Secure` Cookie、TOML JSON Schema 自动校验（`velogate schema`）以及 `velogate doctor` 内核体检。
 
 ## 生产双 VPS 上线指南
 
@@ -106,6 +106,9 @@ flowchart LR
 | [docs/PROTOCOL.md](docs/PROTOCOL.md) | 去程 L0–L3 流水线、`X-VG-*` 协议头、`409` 自愈、回程矩阵与 `origin-link` 规范 |
 | [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) | 双 VPS 部署手册、Nginx 黄金片段、A/B 热切、硬件档位与 Release 流程 |
 | [docs/OBSERVABILITY.md](docs/OBSERVABILITY.md) | 4 段双向计费、`/proc/net/dev` + `TCP_INFO`/`quinn` 流量卡、零偷流控制面与 WebUI |
+| [docs/adr/README.md](docs/adr/README.md) | 架构决策记录（ADR），沉淀协议、缓存与隧道核心取舍依据 |
+| [fuzz/README.md](fuzz/README.md) | `cargo-fuzz` 模糊测试套件，覆盖高风险编解码与二进制帧解析器 |
+| [schemas/](schemas/) | `edge.toml` / `origin.toml` / `panel.toml` 自动生成的 JSON Schema |
 | [ROADMAP.md](ROADMAP.md) | M1 → M2 → M3 → M3.5 里程碑与真机验收记录 |
 | [SECURITY.md](SECURITY.md) | 安全与稳定性硬边界检查清单及漏洞响应说明 |
 | [AGENTS.md](AGENTS.md) | 面向贡献者与 AI Agent 的仓库架构图、安全不变式与校验命令 |

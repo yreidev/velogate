@@ -14,6 +14,8 @@ on:
 permissions:
   contents: write
   packages: write
+  id-token: write
+  attestations: write
 
 env:
   CARGO_TERM_COLOR: always
@@ -61,7 +63,9 @@ jobs:
       - name: Build HeroUI v3 WebUI (embedded via rust-embed)
         run: |
           pnpm --dir web install --frozen-lockfile
+          pnpm --dir web lint
           pnpm --dir web typecheck
+          pnpm --dir web test
           pnpm --dir web build
 
       - name: Setup Rust stable + musl target
@@ -124,6 +128,13 @@ jobs:
           cd release-artifacts
           cat *.sha256 | sort > SHA256SUMS.txt
           cat SHA256SUMS.txt
+
+      - name: Attest SLSA Build Provenance for release tarballs
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            release-artifacts/*.tar.gz
+            release-artifacts/SHA256SUMS.txt
 
       - name: Create GitHub Release & attach binaries
         uses: softprops/action-gh-release@v2

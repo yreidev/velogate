@@ -6,9 +6,9 @@
 
 [![License](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
 [![Rust](https://img.shields.io/badge/Rust-1.95%2B%20(Edition%202024)-orange.svg)](Cargo.toml)
-[![Release](https://img.shields.io/badge/Release-v0.1.7-brightgreen.svg)](CHANGELOG.md)
+[![Release](https://img.shields.io/badge/Release-v0.2.0-brightgreen.svg)](CHANGELOG.md)
 [![Platforms](https://img.shields.io/badge/Linux-amd64%20%7C%20arm64%20(gnu%20%2B%20musl)-informational.svg)](docs/DEPLOYMENT.md)
-[![CI](https://img.shields.io/github/actions/workflow/status/June-Ink/velogate/ci.yml?label=CI)](.github/workflows/ci.yml)
+[![Supply Chain](https://img.shields.io/badge/cargo--deny%20%2B%20audit-0%20warnings-brightgreen.svg)](deny.toml)
 
 **English** | [简体中文](README.zh-CN.md)
 
@@ -92,7 +92,7 @@ flowchart LR
 - **QUIC `origin-link` & Multi-Origin High Availability**:
   - Persistent `quinn` QUIC tunnel (`AuthHelloV2`/`AuthOkV2` mutual HMAC-SHA256 challenge, dynamic header dictionary, async Stream 0 `AckBlobs` & `HasBlobs`, graceful `CONNECTION_CLOSE` zero-502 restarts) with automatic H2 fallback and HRW multi-origin failover pool.
 - **Billing-Grade Observability & Hardening**:
-  - Real `quinn::Connection::stats()`, Linux `TCP_INFO`, `/proc/net/dev` host NIC TX isolation, 4-leg bidirectional accounting, hourly SQLite WAL downsampling (`>7d` rolled into 1h buckets), Argon2id login rate-limiting + HTTPS `Secure` cookies, and `velogate doctor` kernel tuning audit.
+  - Real `quinn::Connection::stats()`, Linux `TCP_INFO`, `/proc/net/dev` host NIC TX isolation, 4-leg bidirectional accounting, bilingual (`EN` / `中文`) WebUI, OpenMetrics/Prometheus `/metrics` endpoints (Edge loopback, HMAC-gated Origin, admin-gated Panel), hourly SQLite WAL downsampling (`>7d` rolled into 1h buckets), Argon2id login rate-limiting + HTTPS `Secure` cookies, TOML JSON Schemas (`velogate schema`), and `velogate doctor` kernel tuning audit.
 
 ## Production Deployment
 
@@ -106,6 +106,9 @@ For full dual-VPS installation (`deploy/install.sh` with `gnu` + 100% static `mu
 | [docs/PROTOCOL.md](docs/PROTOCOL.md) | L0–L3 wire pipeline, `X-VG-*` headers, `409` recovery, return matrix, and `origin-link` |
 | [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) | Dual-VPS deployment guide, Nginx snippets, A/B upgrades, hardware tiers, and releases |
 | [docs/OBSERVABILITY.md](docs/OBSERVABILITY.md) | 4-leg billing, `TCP_INFO` / `quinn` telemetry, zero-leak control plane, and WebUI |
+| [docs/adr/README.md](docs/adr/README.md) | Architecture Decision Records (ADRs) explaining core protocol & security trade-offs |
+| [fuzz/README.md](fuzz/README.md) | Standalone `cargo-fuzz` libFuzzer suite for untrusted parsers & wire frames |
+| [schemas/](schemas/) | Auto-generated JSON Schemas for `edge.toml`, `origin.toml`, and `panel.toml` |
 | [ROADMAP.md](ROADMAP.md) | M1 → M2 → M3 → M3.5 milestones and real-VPS verification benchmarks |
 | [SECURITY.md](SECURITY.md) | Security & reliability invariants and private vulnerability reporting |
 | [AGENTS.md](AGENTS.md) | Architecture map, invariants, and verification commands for contributors & AI agents |

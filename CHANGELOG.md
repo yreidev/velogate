@@ -2,14 +2,23 @@
 
 本项目变更记录遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 规范。
 
-## [Unreleased]
+## [0.2.0] - 2026-12-26
+
+首个 100% 纯净 Apache-2.0 开源标准里程碑版本（含全量 Git 历史清洗、模块化重构、前后端工程化硬化、供应链安全门禁、模糊/性质测试、Prometheus `/metrics`、TOML JSON Schema 与双架构 GHCR 容器镜像）。
+
+### Added
+- **Prometheus `/metrics` 观测端点**：Edge（回环）、Origin（强制 HMAC 鉴权）与 Panel（强制管理员鉴权）原生暴露 OpenMetrics/Prometheus 指标端点，兼容现有 Prometheus + Grafana 监控栈。
+- **TOML 配置 JSON Schema 与 `velogate schema` 命令**：通过 `schemars` 自动派生并提交 `schemas/{edge,origin,panel}.schema.json`，在 `deploy/{edge,origin}.example.toml` 标注 `#:schema` 实现编辑器自动补全与静态校验。
+- **`proptest` 随机无损性质测试 & `cargo-fuzz` 模糊测试套件**：新增 `crates/vg-codec/tests/proptest_lossless.rs`、`crates/vg-proto/tests/proptest_wire.rs` 与独立 `fuzz/`（4 个 libFuzzer 目标：`blob_scanner`、`cdc_decode`、`header_parse`、`tunnel_frame`），验证随机与畸形输入下 100% 比特无损且永不 panic/OOM。
+- **前端工程化升级与中英双语（i18n）**：开启 `web/tsconfig.json` `strict: true` / `noUnusedLocals` / `noUnusedParameters`，接入 **Biome**（`pnpm lint`）与 **Vitest** 核心单测（`pnpm test`），并在内嵌 WebUI 顶栏与登录页新增 `EN / 中文` 实时双语切换。
+- **一线安全治理与 AI 协作标准件**：新增 `CLAUDE.md`、`docs/adr/`（4 篇核心架构决策记录）、`.github/CODEOWNERS`、`.github/workflows/codeql.yml`、PR `dependency-review`、`ShellCheck` 脚本门禁与 GitHub Release **SLSA Build Provenance** 产物签名；将 [SECURITY.md](SECURITY.md) 升级为国际标准英文安全策略。
 
 ### Changed
-- **纯开源 Apache-2.0 前端组件替换**：移除 `web/src/ui-pro/` 商业组件源码，以基于开源 `@heroui/react` v3 + Tailwind CSS v4 + Recharts 的自研轻量组件 `web/src/components/ui/` 替代，并精简 `web/package.json` 6 个冗余依赖包。
+- **Rust 工作空间强 Lint 硬化与零生产 `.unwrap()`**：在 `Cargo.toml` 新增完整包元信息与 `[workspace.lints]`（`unsafe_code = "deny"`、`clippy::unwrap_used = "deny"`、`dbg_macro = "deny"`、`todo = "deny"`），清零全部 9 处生产 `.unwrap()`，仅对 3 处 Linux 系统调用加注显式 `#[allow(unsafe_code)]` 与 `// SAFETY:` 证明。
+- **纯开源 Apache-2.0 前端组件替换**：移除 `web/src/ui-pro/` 商业组件源码（并彻底从全量 Git 历史清除 0 残留），以基于开源 `@heroui/react` v3 + Tailwind CSS v4 + Recharts 的自研轻量组件 `web/src/components/ui/` 替代，并精简 `web/package.json` 6 个冗余依赖包。
 - **一线开源大仓工程标准化**：新增 `AGENTS.md`、`CONTRIBUTING.md`、`CODE_OF_CONDUCT.md`、`rust-toolchain.toml`、`rustfmt.toml`、`clippy.toml`、`.editorconfig`、`justfile`、`.github/ISSUE_TEMPLATE/`、`PULL_REQUEST_TEMPLATE.md`、`dependabot.yml`；提交 `Cargo.lock` 与 `web/pnpm-lock.yaml` 实现 CI 可复现构建（`--frozen-lockfile` / `--locked` + `pnpm typecheck`）。
 - **Docker 一键体验与双语门面**：新增多阶段 `Dockerfile`、`docker-compose.yml`（含内置模拟 OpenAI/SSE 网关，30 秒本地起全栈）、英文旗舰 [README.md](README.md) 与中文 [README.zh-CN.md](README.zh-CN.md)（含徽章与脱敏实机面板截图）。
 - **模块化重构、供应链安全门禁与 GHCR 双架构镜像发布**：
-  - 彻底清理 Git 全量历史中的旧 `web/src/ui-pro/` 对象，全仓库历史 100% 纯净 Apache-2.0；
   - 将 5 个千行单体文件拆分为高内聚子模块：`crates/vg-edge/src/server/{mod,state,pipeline,compress,forward,response}.rs`、`crates/vg-origin/src/server/{mod,handler,decode,return_resp}.rs`、`crates/vg-panel/src/db/{mod,types,nodes,metrics,policies,tests}.rs`、`crates/vg-panel/src/server/{mod,auth,ws,nodes,policies}.rs` 与 `web/src/pages/live-inspector/{types,FilterToolbar,TraceTable,TraceDrawer}.tsx`，并移除 `vg-panel` 冗余依赖 `tower-http`；
   - 新增 `deny.toml` 并接入 `cargo-deny`（协议/依赖源/禁令/漏洞门禁）与 `cargo-audit`（RustSec 漏洞库）至 `.github/workflows/ci.yml`、`.cnb.yml` 与 `justfile`；迁移 TLS PEM 加载至 `rustls-pki-types::pem::PemObject` 移除已归档的 `rustls-pemfile`，关闭 `postcard` 未使用的 `heapless` 默认特性，实现 `cargo deny check` 与 `cargo audit --deny warnings` 零漏洞、零告警全绿；
   - 升级 `.github/workflows/release.yml` 与多架构 `Dockerfile`，在 `v*` 标签发布时原生编译 `linux/amd64` + `linux/arm64` 镜像并推送 OCI 多架构 Manifest（含 SBOM 与 Provenance）至 `ghcr.io`。

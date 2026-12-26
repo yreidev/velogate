@@ -11,10 +11,12 @@ This repository contains **VeloGate**, a dual-end lossless bandwidth & transport
 - `crates/vg-edge`: Edge proxy server, L0–L3 outbound pipeline, `409` transparent auto-retry, HTTP/1.1 + H2 + QUIC `origin-link` clients, HRW multi-origin pool, `/proc/net/dev` + `TCP_INFO` + `quinn` telemetry, WSS control client.
 - `crates/vg-origin`: Origin server (`:9443` TLS H1/H2 + `:9444` QUIC `origin-link`), SHA-256 verification, host router, return pre-compression.
 - `crates/vg-panel`: Decoupled control plane (embeddable via `origin --with-panel` or standalone `panel`), SQLite WAL storage + hourly downsampling, Argon2id auth + rate limiting, WSS hub, `rust-embed` WebUI.
-- `crates/vg-cli`: Single binary entry point (`edge`, `origin`, `panel`, `doctor`, `nginx-snippet`) with `mimalloc` global allocator.
-- `web/`: React 19 + TypeScript + Vite 6 + Tailwind CSS v4 + open-source `@heroui/react` v3 + Recharts WebUI (compiled into `web/dist/` and embedded into `vg-panel`).
+- `crates/vg-cli`: Single binary entry point (`edge`, `origin`, `panel`, `doctor`, `nginx-snippet`, `schema`) with `mimalloc` global allocator.
+- `web/`: React 19 + TypeScript (`strict: true`) + Vite 6 + Tailwind CSS v4 + open-source `@heroui/react` v3 + Recharts bilingual (`EN`/`zh-CN`) WebUI with Biome & Vitest (compiled into `web/dist/` and embedded into `vg-panel`).
 - `deploy/`: Production `systemd` units, Nginx golden configs, `install.sh`, `ab-switch.sh`, `99-velogate.conf`, and `origin/edge.example.toml`.
-- `docs/`: `ARCHITECTURE.md`, `PROTOCOL.md`, `DEPLOYMENT.md`, `OBSERVABILITY.md`.
+- `schemas/`: Auto-generated JSON Schemas (`edge.schema.json`, `origin.schema.json`, `panel.schema.json`) via `schemars`.
+- `fuzz/`: Standalone `cargo-fuzz` libFuzzer suite (`blob_scanner`, `cdc_decode`, `header_parse`, `tunnel_frame`).
+- `docs/`: `ARCHITECTURE.md`, `PROTOCOL.md`, `DEPLOYMENT.md`, `OBSERVABILITY.md`, and `adr/` (Architecture Decision Records).
 
 ## 2. Non-Negotiable Security & Reliability Invariants
 
@@ -34,12 +36,15 @@ Never weaken or bypass any of the following invariants:
 WebUI must be built before Rust compilation because `vg-panel` embeds `web/dist/` via `rust-embed`:
 
 ```bash
-# 1. WebUI typecheck & production build
+# 1. WebUI lint (Biome), strict typecheck, unit tests (Vitest) & production build
 pnpm --dir web install --frozen-lockfile
+pnpm --dir web lint
 pnpm --dir web typecheck
+pnpm --dir web test
 pnpm --dir web build
 
-# 2. Rust formatting, linting, supply-chain audit & full workspace tests
+# 2. Shell scripts, Rust formatting, Clippy, supply-chain audit & full workspace tests (incl. proptest)
+shellcheck deploy/*.sh scripts/*.sh
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo deny check

@@ -201,7 +201,8 @@ verify_binary_compat() {
   fi
 
   if [[ "${is_static}" -eq 0 ]] && command -v readelf >/dev/null 2>&1; then
-    if ! readelf -l "${bin}" 2>/dev/null | grep -q 'INTERP'; then
+    readelf_l="$(readelf -l "${bin}" 2>/dev/null || true)"
+    if ! grep -q 'INTERP' <<< "${readelf_l}"; then
       is_static=1
     fi
   fi

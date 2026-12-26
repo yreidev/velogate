@@ -53,18 +53,21 @@ $:
           options:
             title: "VeloGate ${CNB_BRANCH}"
             description: |
-              VeloGate ${CNB_BRANCH} production release (M1 + M2 + M3, dual-arch glibc + pure-static musl).
-              Single Rust binary with embedded open-source HeroUI v3 WebUI, Linux TCP_INFO & QUIC quinn billing observability, FastCDC hybrid chunking, SSE micro-batching + static Zstd dict (`sse-v1`), `origin-link` H2/QUIC multiplexed tunnel with mutual HMAC auth, multi-origin HRW pool, `velogate doctor`, and dual-VPS deployment kit.
+              VeloGate ${CNB_BRANCH} open-source release (Apache-2.0, dual-arch glibc + pure-static musl).
+              Single Rust binary with embedded bilingual (EN/zh-CN) open-source HeroUI v3 WebUI, Linux TCP_INFO & QUIC quinn billing observability, Prometheus `/metrics`, FastCDC hybrid chunking, SSE micro-batching + static Zstd dict (`sse-v1`), `origin-link` H2/QUIC multiplexed tunnel with mutual HMAC auth, multi-origin HRW pool, TOML JSON Schemas (`velogate schema`), `velogate doctor`, and dual-VPS deployment kit.
             latest: true
-        - name: build webui (amd64)
+        - name: build & verify webui (amd64)
           script: |
             pnpm --dir web install --frozen-lockfile
+            pnpm --dir web lint
             pnpm --dir web typecheck
+            pnpm --dir web test
             pnpm --dir web build
         - name: verify & build release binaries (amd64 gnu + musl static)
           script: |
             bash scripts/install-audit-tools.sh /cache/vg-tools
             export PATH="/cache/vg-tools:${PATH}"
+            shellcheck deploy/*.sh scripts/*.sh
             cargo fmt --all -- --check
             cargo clippy --workspace --all-targets -- -D warnings
             cargo deny check
@@ -130,14 +133,16 @@ main:
           - ./target:copy-on-write
           - ./web/node_modules:copy-on-write
       stages:
-        - name: build webui
+        - name: lint, test & build webui
           script: |
             if [ -f web/package.json ]; then
               pnpm --dir web install --frozen-lockfile
+              pnpm --dir web lint
               pnpm --dir web typecheck
+              pnpm --dir web test
               pnpm --dir web build
             fi
-        - name: rust check, security gate & test
+        - name: rust check, shellcheck, security gate & test
           script: |
             if [ ! -f Cargo.toml ]; then
               echo "Cargo.toml not initialized yet (docs-only stage), skipping Rust CI."
@@ -145,6 +150,7 @@ main:
             fi
             bash scripts/install-audit-tools.sh /cache/vg-tools
             export PATH="/cache/vg-tools:${PATH}"
+            shellcheck deploy/*.sh scripts/*.sh
             cargo fmt --all -- --check
             cargo clippy --workspace --all-targets -- -D warnings
             cargo deny check
