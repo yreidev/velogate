@@ -1,66 +1,66 @@
 {
-  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "PanelStandaloneConfig",
   "type": "object",
+  "properties": {
+    "data_dir": {
+      "type": "string",
+      "default": "/var/lib/velogate-hub"
+    },
+    "panel": {
+      "$ref": "#/$defs/PanelConfig"
+    }
+  },
   "required": [
     "panel"
   ],
-  "properties": {
-    "data_dir": {
-      "default": "/var/lib/velogate-hub",
-      "type": "string"
-    },
-    "panel": {
-      "$ref": "#/definitions/PanelConfig"
-    }
-  },
-  "definitions": {
+  "$defs": {
     "PanelConfig": {
       "type": "object",
       "properties": {
         "admin_password": {
           "description": "Optional initial admin password; if omitted on first boot, a random password is generated and logged once.",
-          "default": null,
           "type": [
             "string",
             "null"
-          ]
+          ],
+          "default": null
         },
         "admin_username": {
-          "default": "admin",
-          "type": "string"
+          "type": "string",
+          "default": "admin"
         },
         "enabled": {
-          "default": false,
-          "type": "boolean"
+          "type": "boolean",
+          "default": false
         },
         "listen_addr": {
-          "default": "127.0.0.1:9090",
-          "type": "string"
+          "type": "string",
+          "default": "127.0.0.1:9090"
         },
         "origin_shared_secret": {
           "description": "Shared secret embedded in generated Edge onboarding templates.",
-          "default": null,
           "type": [
             "string",
             "null"
-          ]
+          ],
+          "default": null
         },
         "public_hub_url": {
           "description": "External URL shown in onboarding commands (defaults to `http://<listen_addr>`).",
-          "default": null,
           "type": [
             "string",
             "null"
-          ]
+          ],
+          "default": null
         },
         "public_origin_url": {
           "description": "External Origin URL shown in Edge onboarding templates.",
-          "default": null,
           "type": [
             "string",
             "null"
-          ]
+          ],
+          "default": null
         }
       }
     }
