@@ -1,0 +1,58 @@
+# 30-second local quickstart: Mock AI Gateway + VeloGate Origin/Panel + VeloGate Edge (QUIC)
+# Usage:
+#   docker compose up --build -d
+#   Panel WebUI:  http://localhost:9090   (admin / velogate-demo-pass)
+#   Edge AI API:  http://localhost:18080/v1/chat/completions
+
+services:
+  mock-ai:
+    image: python:3.12-alpine
+    command: ["python3", "/app/mock_ai.py"]
+    volumes:
+      - ./deploy/demo/mock_ai.py:/app/mock_ai.py:ro
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz')"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  origin:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: velogate:local
+    command: ["origin", "--with-panel", "--config", "/etc/velogate/origin.toml"]
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./deploy/demo/origin.toml:/etc/velogate/origin.toml:ro
+      - velogate-hub-data:/var/lib/velogate-hub
+    depends_on:
+      mock-ai:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:9090/healthz"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  edge:
+    image: velogate:local
+    command: ["edge", "--config", "/etc/velogate/edge.toml"]
+    ports:
+      - "18080:18080"
+    volumes:
+      - ./deploy/demo/edge.toml:/etc/velogate/edge.toml:ro
+      - velogate-edge-data:/var/lib/velogate
+    depends_on:
+      origin:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:18080/healthz"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  velogate-hub-data:
+  velogate-edge-data:

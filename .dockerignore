@@ -1,0 +1,15 @@
+.git
+.github
+.cnb.yml
+.ide
+.cloudflare
+target
+dist
+web/node_modules
+web/dist
+*.db
+*.db-shm
+*.db-wal
+*.log
+*.env
+.env.*

@@ -30,7 +30,7 @@ import {
   type OverrideMode,
   type RuntimePolicySnapshot,
 } from '../lib/api';
-import { Segment, Timeline } from '../ui-pro';
+import { Segment, Timeline } from '../components/ui';
 
 export function PoliciesPage() {
   const qc = useQueryClient();

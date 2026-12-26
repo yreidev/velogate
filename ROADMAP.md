@@ -33,7 +33,7 @@ VeloGate 采用务实的 **3 阶段里程碑** 推进，优先以最短路径跑
 - `crates/vg-panel`：逻辑解耦控制面（支持 `origin --with-panel` 内嵌与 `velogate panel` 独立部署）、SQLite WAL 持久化、Bootstrap Token 注册换发凭据、版本化配置热推与一键回滚、WSS 按需订阅代理、`rust-embed` 静态前端内嵌。
 - `crates/vg-edge` & `crates/vg-origin` 协议增强：`409 missing-blob` 按缺失下标精准增量补传、Edge↔Origin HTTP/1.1 Keep-Alive 协议规范化（防上游 `HTTP/1.0` 误拆长连接）；直连模式 `103 Early Hints` 提前回传 `X-VG-Ack-Blobs` 留待 M3 长隧道一并联动优化。
 - 账单级观测：Linux 回源 `getsockopt(TCP_INFO)` 精确单请求/共享连接采集 + `/proc/net/dev` 外网网卡增量采集 + Edge 本地 60s 预聚合 Zstd 上报 + 本地 5,000 条脱敏环形诊断缓冲（仅异常主动上报，正常明细按需拉流）。
-- `web/`（HeroUI v3 Pro 4 大核心页面，总内嵌体积 `487 KB` gzip）：
+- `web/`（HeroUI v3 + Apache-2.0 自研轻组件 4 大核心页面）：
   1. 省流账单总览（Overview）
   2. 节点管理与一键接入向导（Nodes）
   3. 按需拉流实时诊断与连接流量卡（Live Inspector）

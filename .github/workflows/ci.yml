@@ -29,9 +29,10 @@ jobs:
         with:
           node-version: 22
 
-      - name: Build HeroUI v3 Pro WebUI
+      - name: Build HeroUI v3 WebUI
         run: |
           pnpm --dir web install --no-frozen-lockfile
+          pnpm --dir web typecheck
           pnpm --dir web build
 
       - name: Setup Rust stable
@@ -48,4 +49,4 @@ jobs:
           cargo clippy --workspace --all-targets -- -D warnings
 
       - name: Run full workspace test suite
-        run: cargo test --workspace
+        run: cargo test --workspace --locked

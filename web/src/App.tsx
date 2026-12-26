@@ -17,7 +17,7 @@ import { LiveInspectorPage } from './pages/LiveInspectorPage';
 import { NodesPage } from './pages/NodesPage';
 import { OverviewPage } from './pages/OverviewPage';
 import { PoliciesPage } from './pages/PoliciesPage';
-import { AppLayout, Navbar, Sidebar } from './ui-pro';
+import { AppLayout, Navbar, Sidebar } from './components/ui';
 
 type PageId = '/' | '/nodes' | '/live' | '/policies';
 

@@ -16,7 +16,7 @@ import {
   formatSavedPct,
   formatTimeShort,
 } from '../lib/api';
-import { AreaChart, BarChart, EmptyState, KPI, Segment, TrendChip } from '../ui-pro';
+import { AreaChart, BarChart, EmptyState, KPI, Segment, TrendChip } from '../components/ui';
 
 export function OverviewPage() {
   const [range, setRange] = useState<'1h' | '24h' | '7d' | '30d'>('24h');

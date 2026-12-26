@@ -1,0 +1,27 @@
+# Local Docker Compose demo configuration — DO NOT use demo credentials in production!
+
+[node]
+name = "demo-origin-01"
+data_dir = "/var/lib/velogate-hub"
+
+[origin]
+listen_addr = "0.0.0.0:9443"
+quic_listen_addr = "0.0.0.0:9444"
+default_upstream = "http://mock-ai:8000"
+shared_secret = "demo-shared-secret-change-me-in-production"
+
+base_cache_mb = 256
+blob_cache_mb = 256
+chunk_cache_mb = 128
+max_decompressed_mb = 64
+decompress_concurrency = 4
+auth_max_skew_secs = 120
+request_timeout_secs = 120
+
+[panel]
+enabled = true
+listen_addr = "0.0.0.0:9090"
+admin_username = "admin"
+admin_password = "velogate-demo-pass"
+public_hub_url = "http://origin:9090"
+public_origin_url = "http://origin:9443"

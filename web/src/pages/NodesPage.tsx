@@ -28,7 +28,7 @@ import {
   type BillingMode,
   type OnboardingBundle,
 } from '../lib/api';
-import { EmptyState, Segment } from '../ui-pro';
+import { EmptyState, Segment } from '../components/ui';
 import { StatusChip } from './OverviewPage';
 
 export function NodesPage() {

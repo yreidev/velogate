@@ -1,0 +1,52 @@
+# Local Docker Compose demo configuration — DO NOT use demo credentials in production!
+
+[node]
+name = "demo-edge-01"
+billing_mode = "bidirectional"
+wan_iface = "eth0"
+state_dir = "/var/lib/velogate"
+
+[listen]
+addr = "0.0.0.0:18080"
+
+[mode]
+role = "server_proxy"
+
+[origin]
+id = "demo-origin-01"
+url = "http://origin:9443"
+shared_secret = "demo-shared-secret-change-me-in-production"
+transport = "origin_link_quic"
+quic_addr = "origin:9444"
+capability_refresh_secs = 30
+request_timeout_secs = 120
+fail_threshold = 2
+cooldown_secs = 10
+
+[limits]
+base_cache_mb = 128
+blob_index_entries = 100000
+chunk_index_entries = 100000
+max_inflight_body_mb = 64
+spill_threshold_mb = 8
+min_compress_bytes = 4096
+max_window_log = 22
+compress_concurrency = 2
+compress_queue_timeout_ms = 1500
+max_bases_per_session = 4
+decode_client_encoding = false
+fastcdc_enabled = true
+fastcdc_min_chunk = 4096
+fastcdc_avg_chunk = 8192
+fastcdc_max_chunk = 16384
+
+[return_policy]
+gzip_level = 1
+br_level = 4
+sse_batch_max_delay_ms = 15
+sse_batch_max_bytes = 1536
+sse_keepalive_min_interval_secs = 15
+resp_dict_id = "sse-v1"
+br_ua_whitelist = []
+zstd_ua_whitelist = []
+kill_switch_keys = []

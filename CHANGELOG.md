@@ -4,6 +4,11 @@
 
 ## [Unreleased]
 
+### Changed
+- **纯开源 Apache-2.0 前端组件替换**：移除 `web/src/ui-pro/` 商业组件源码，以基于开源 `@heroui/react` v3 + Tailwind CSS v4 + Recharts 的自研轻量组件 `web/src/components/ui/` 替代，并精简 `web/package.json` 6 个冗余依赖包。
+- **一线开源大仓工程标准化**：新增 `AGENTS.md`、`CONTRIBUTING.md`、`CODE_OF_CONDUCT.md`、`rust-toolchain.toml`、`rustfmt.toml`、`clippy.toml`、`.editorconfig`、`justfile`、`.github/ISSUE_TEMPLATE/`、`PULL_REQUEST_TEMPLATE.md`、`dependabot.yml`；提交 `Cargo.lock` 与 `web/pnpm-lock.yaml` 实现 CI 可复现构建（`--frozen-lockfile` / `--locked` + `pnpm typecheck`）。
+- **Docker 一键体验与双语门面**：新增多阶段 `Dockerfile`、`docker-compose.yml`（含内置模拟 OpenAI/SSE 网关，30 秒本地起全栈）、英文旗舰 [README.md](README.md) 与中文 [README.zh-CN.md](README.zh-CN.md)（含徽章与脱敏实机面板截图）。
+
 ## [0.1.7] - 2026-12-26
 
 ### Fixed

@@ -57,9 +57,10 @@ jobs:
         with:
           node-version: 22
 
-      - name: Build HeroUI v3 Pro WebUI (embedded via rust-embed)
+      - name: Build HeroUI v3 WebUI (embedded via rust-embed)
         run: |
           pnpm --dir web install --no-frozen-lockfile
+          pnpm --dir web typecheck
           pnpm --dir web build
 
       - name: Setup Rust stable + musl target
@@ -74,7 +75,7 @@ jobs:
 
       - name: Build & package gnu release binary (velogate)
         run: |
-          cargo build --release -p vg-cli
+          cargo build --release --locked -p vg-cli
           bash scripts/package-release.sh "${{ steps.meta.outputs.tag }}" "${{ matrix.arch }}"
 
       - name: Build & package pure-static musl release binary (velogate)
@@ -86,7 +87,7 @@ jobs:
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUSTFLAGS: "-C target-feature=+crt-static"
         run: |
-          cargo build --release -p vg-cli --target "${{ matrix.musl_target }}"
+          cargo build --release --locked -p vg-cli --target "${{ matrix.musl_target }}"
           bash scripts/package-release.sh "${{ steps.meta.outputs.tag }}" "${{ matrix.arch }}-musl" "target/${{ matrix.musl_target }}/release/velogate"
 
       - name: Upload build artifacts

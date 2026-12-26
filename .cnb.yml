@@ -52,20 +52,21 @@ $:
             title: "VeloGate ${CNB_BRANCH}"
             description: |
               VeloGate ${CNB_BRANCH} production release (M1 + M2 + M3, dual-arch glibc + pure-static musl).
-              Single Rust binary with embedded HeroUI v3 Pro WebUI, Linux TCP_INFO billing observability, FastCDC hybrid chunking, SSE micro-batching + static Zstd dict (`sse-v1`), `origin-link` H2/QUIC multiplexed tunnel, multi-origin HRW pool, `velogate doctor`, and dual-VPS deployment kit.
+              Single Rust binary with embedded HeroUI v3 WebUI, Linux TCP_INFO & QUIC quinn billing observability, FastCDC hybrid chunking, SSE micro-batching + static Zstd dict (`sse-v1`), `origin-link` H2/QUIC multiplexed tunnel with mutual HMAC auth, multi-origin HRW pool, `velogate doctor`, and dual-VPS deployment kit.
             latest: true
         - name: build webui (amd64)
           script: |
             pnpm --dir web install --no-frozen-lockfile
+            pnpm --dir web typecheck
             pnpm --dir web build
         - name: verify & build release binaries (amd64 gnu + musl static)
           script: |
             cargo fmt --all -- --check
             cargo clippy --workspace --all-targets -- -D warnings
-            cargo test --workspace
-            cargo build --release -p vg-cli
+            cargo test --workspace --locked
+            cargo build --release --locked -p vg-cli
             bash scripts/package-release.sh "${CNB_BRANCH}" amd64
-            cargo build --release -p vg-cli --target x86_64-unknown-linux-musl
+            cargo build --release --locked -p vg-cli --target x86_64-unknown-linux-musl
             bash scripts/package-release.sh "${CNB_BRANCH}" amd64-musl target/x86_64-unknown-linux-musl/release/velogate
         - name: upload amd64 release assets
           image: cnbcool/attachments:latest
@@ -93,12 +94,13 @@ $:
         - name: build webui (arm64)
           script: |
             pnpm --dir web install --no-frozen-lockfile
+            pnpm --dir web typecheck
             pnpm --dir web build
         - name: build release binaries (arm64 gnu + musl static)
           script: |
-            cargo build --release -p vg-cli
+            cargo build --release --locked -p vg-cli
             bash scripts/package-release.sh "${CNB_BRANCH}" arm64 "${CARGO_TARGET_DIR}/release/velogate"
-            cargo build --release -p vg-cli --target aarch64-unknown-linux-musl
+            cargo build --release --locked -p vg-cli --target aarch64-unknown-linux-musl
             bash scripts/package-release.sh "${CNB_BRANCH}" arm64-musl "${CARGO_TARGET_DIR}/aarch64-unknown-linux-musl/release/velogate"
         - name: upload arm64 release assets
           image: cnbcool/attachments:latest
@@ -125,6 +127,7 @@ main:
           script: |
             if [ -f web/package.json ]; then
               pnpm --dir web install --no-frozen-lockfile
+              pnpm --dir web typecheck
               pnpm --dir web build
             fi
         - name: rust check & test
@@ -135,4 +138,4 @@ main:
             fi
             cargo fmt --all -- --check
             cargo clippy --workspace --all-targets -- -D warnings
-            cargo test --workspace
+            cargo test --workspace --locked

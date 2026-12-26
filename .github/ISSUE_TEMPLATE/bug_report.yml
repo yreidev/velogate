@@ -1,0 +1,50 @@
+name: Bug Report
+description: Report a bug, protocol incompatibility, or unexpected behavior in VeloGate
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for reporting an issue! **Never paste real API keys, shared secrets, passwords, or private production domains.**
+  - type: input
+    id: version
+    attributes:
+      label: VeloGate Version
+      description: Output of `velogate --version` on both Edge and Origin
+      placeholder: "velogate 0.1.7 (amd64-musl)"
+    validations:
+      required: true
+  - type: dropdown
+    id: transport
+    attributes:
+      label: Origin Transport & Billing Mode
+      options:
+        - origin_link_quic (bidirectional)
+        - origin_link_quic (out_only)
+        - origin_link_h2 (bidirectional)
+        - origin_link_h2 (out_only)
+        - http1 (bidirectional)
+        - http1 (out_only)
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe the issue clearly, including expected vs actual behavior.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to Reproduce
+      placeholder: |
+        1. Configure Edge with ...
+        2. Send request using ...
+        3. Observe ...
+  - type: textarea
+    id: logs
+    attributes:
+      label: Redacted Logs / `velogate doctor` Output
+      description: Attach redacted `journalctl` logs or `velogate doctor` output.
+      render: shell

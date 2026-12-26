@@ -87,7 +87,7 @@ velogate/
 │   ├── vg-origin/              # Origin 解码还原验真、多 Host 路由转发、回程按需预压缩
 │   ├── vg-panel/               # 解耦控制面 (支持内嵌或独立运行)、SQLite WAL、WSS 注册/按需订阅、rust-embed WebUI
 │   └── vg-cli/                 # 单二进制入口 (`edge` | `origin` | `panel` | `doctor` | `nginx-snippet`)
-├── web/                        # React 19 + TypeScript + Vite 6 + Tailwind v4 + HeroUI v3 Pro + Recharts（4 大核心页面）
+├── web/                        # React 19 + TypeScript + Vite 6 + Tailwind v4 + HeroUI v3 + Recharts（4 大核心页面）
 ├── docs/                       # 架构、协议、部署与可观测性规范文档
 └── deploy/                     # systemd 模板、Nginx 黄金片段、A/B 双端口热切升级脚本
 ```
@@ -119,6 +119,6 @@ velogate/
 | 领域 | 选型 | 选型理由 |
 |---|---|---|
 | **框架与构建** | React 19 + TypeScript + Vite 6 + `pnpm 10` | 生态稳定、Tree-shaking 彻底、构建快（CNB 容器 3.8s 全量打包）。 |
-| **UI 与样式** | Tailwind CSS v4 + `@heroui/react`（HeroUI v3）+ HeroUI v3 Pro 精简内联子集 + `lucide-react` | 原生暗/亮双主题 oklch 设计变量、高密度运维布局（`AppLayout`/`Sidebar`/`Navbar`/`Kpi`/`TrendChip`/`Segment`/`Timeline`/`EmptyState`），剔除编辑器/地图等重型组件保持极致轻量。 |
-| **可视化** | Recharts + HeroUI v3 Pro 图表封装（`AreaChart`/`BarChart`/`ChartTooltip`） | 支撑“原始去程 vs 应用层压缩后 vs VeloGate L3 出站 / 整机网卡 TX”趋势对比与节点省流对比柱状图，全量前端 gzip 约 `490 KB`。 |
+| **UI 与样式** | Tailwind CSS v4 + `@heroui/react`（HeroUI v3 开源版）+ `web/src/components/ui/` 自研 Apache-2.0 轻组件 + `lucide-react` | 原生暗/亮双主题 oklch 设计变量、零商业源码依赖、高密度运维布局（`AppLayout`/`Sidebar`/`Navbar`/`KPI`/`TrendChip`/`Segment`/`Timeline`/`EmptyState`）。 |
+| **可视化** | Recharts + `web/src/components/ui/charts.tsx` 轻封装（`AreaChart`/`BarChart`/`ChartTooltipContent`） | 支撑“原始去程 vs 应用层压缩后 vs VeloGate L3 出站 / 整机网卡 TX”趋势对比与节点省流对比柱状图，内嵌体积轻快。 |
 | **数据流** | `@tanstack/react-query` + 轻量 WebSocket Hook | 聚合看板定时轮询缓存；Live Inspector 进页建连、离页即断，配合零偷流策略。 |

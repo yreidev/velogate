@@ -30,7 +30,7 @@ import {
   liveWsUrl,
   type LiveTraceSample,
 } from '../lib/api';
-import { EmptyState, Segment } from '../ui-pro';
+import { EmptyState, Segment } from '../components/ui';
 
 type QuickPillId =
   | 'failed'
