@@ -15,11 +15,11 @@ import {
 import { useState } from 'react';
 import { EmptyState, Segment } from '../components/ui';
 import {
-  type BillingMode,
-  type OnboardingBundle,
   api,
+  type BillingMode,
   formatBytes,
   formatTimeShort,
+  type OnboardingBundle,
 } from '../lib/api';
 import { useI18n } from '../lib/i18n';
 import { StatusChip } from './OverviewPage';
@@ -57,13 +57,8 @@ export function NodesPage() {
   });
 
   const actionMut = useMutation({
-    mutationFn: ({
-      id,
-      action,
-    }: {
-      id: string;
-      action: 'bypass' | 'drain' | 'resume';
-    }) => api.nodeAction(id, action),
+    mutationFn: ({ id, action }: { id: string; action: 'bypass' | 'drain' | 'resume' }) =>
+      api.nodeAction(id, action),
     onSuccess: () => qc.invalidateQueries({ queryKey: ['nodes'] }),
   });
 

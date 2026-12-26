@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { LiveTraceSample } from '../../../lib/api';
-import { QUICK_PILLS, describeReturnMode, describeUpMode, formatDuration } from '../types';
+import { describeReturnMode, describeUpMode, formatDuration, QUICK_PILLS } from '../types';
 
 function makeSample(overrides: Partial<LiveTraceSample> = {}): LiveTraceSample {
   return {

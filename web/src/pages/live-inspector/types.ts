@@ -1,15 +1,8 @@
-import { type LiveTraceSample, formatBytes, formatRatio } from '../../lib/api';
+import { formatBytes, formatRatio, type LiveTraceSample } from '../../lib/api';
 import type { Locale } from '../../lib/i18n';
 
 export type QuickPillId =
-  | 'failed'
-  | 'retry409'
-  | 'slow'
-  | 'delta'
-  | 'cdc'
-  | 'blob'
-  | 'transcode'
-  | 'retrans';
+  'failed' | 'retry409' | 'slow' | 'delta' | 'cdc' | 'blob' | 'transcode' | 'retrans';
 
 export type SortKey = 'newest' | 'slowest' | 'largest' | 'ratio';
 export type DrawerTab = 'overview' | 'chain' | 'perf';

@@ -1,17 +1,17 @@
 import { useQuery } from '@tanstack/react-query';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { type LiveTraceSample, api, liveWsUrl } from '../lib/api';
+import { api, type LiveTraceSample, liveWsUrl } from '../lib/api';
 import { FilterToolbar } from './live-inspector/FilterToolbar';
 import { TraceDrawer } from './live-inspector/TraceDrawer';
 import { AnomaliesTable, LiveTraceTable } from './live-inspector/TraceTable';
 import {
   type ColumnId,
   type DrawerTab,
+  exportTracesFile,
   type FieldFilters,
   QUICK_PILLS,
   type QuickPillId,
   type SortKey,
-  exportTracesFile,
 } from './live-inspector/types';
 
 export function LiveInspectorPage() {

@@ -527,13 +527,7 @@ export function OverviewPage() {
   );
 }
 
-function MiniSparkline({
-  values,
-  color,
-}: {
-  values: number[];
-  color: string;
-}) {
+function MiniSparkline({ values, color }: { values: number[]; color: string }) {
   if (values.length < 2) {
     return <div className="h-7 w-full rounded-md bg-surface-secondary/40" />;
   }

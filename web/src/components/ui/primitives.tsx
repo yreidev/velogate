@@ -1,41 +1,23 @@
 import { Card, Chip } from '@heroui/react';
 import { Inbox, Minus, TrendingDown, TrendingUp } from 'lucide-react';
-import { type HTMLAttributes, type ReactNode, createContext, useContext } from 'react';
+import { createContext, type HTMLAttributes, type ReactNode, useContext } from 'react';
 import { twMerge } from 'tailwind-merge';
 
 /* -------------------------------------------------------------------------- */
 /*                                    KPI                                     */
 /* -------------------------------------------------------------------------- */
 
-function KpiRoot({
-  className,
-  children,
-}: {
-  className?: string;
-  children: ReactNode;
-}) {
+function KpiRoot({ className, children }: { className?: string; children: ReactNode }) {
   return (
     <Card className={twMerge('flex flex-col justify-between gap-2', className)}>{children}</Card>
   );
 }
 
-function KpiHeader({
-  className,
-  children,
-}: {
-  className?: string;
-  children: ReactNode;
-}) {
+function KpiHeader({ className, children }: { className?: string; children: ReactNode }) {
   return <Card.Header className={twMerge('pb-0', className)}>{children}</Card.Header>;
 }
 
-function KpiTitle({
-  className,
-  children,
-}: {
-  className?: string;
-  children: ReactNode;
-}) {
+function KpiTitle({ className, children }: { className?: string; children: ReactNode }) {
   return (
     <Card.Title className={twMerge('text-xs font-medium text-muted', className)}>
       {children}
@@ -43,23 +25,11 @@ function KpiTitle({
   );
 }
 
-function KpiContent({
-  className,
-  children,
-}: {
-  className?: string;
-  children: ReactNode;
-}) {
+function KpiContent({ className, children }: { className?: string; children: ReactNode }) {
   return <Card.Content className={twMerge('flex py-1', className)}>{children}</Card.Content>;
 }
 
-function KpiFooter({
-  className,
-  children,
-}: {
-  className?: string;
-  children: ReactNode;
-}) {
+function KpiFooter({ className, children }: { className?: string; children: ReactNode }) {
   return <Card.Footer className={twMerge('pt-0', className)}>{children}</Card.Footer>;
 }
 
@@ -187,13 +157,7 @@ export const Segment = Object.assign(SegmentRoot, {
 /*                                 EmptyState                                 */
 /* -------------------------------------------------------------------------- */
 
-function EmptyStateRoot({
-  className,
-  children,
-}: {
-  className?: string;
-  children: ReactNode;
-}) {
+function EmptyStateRoot({ className, children }: { className?: string; children: ReactNode }) {
   return (
     <div
       className={twMerge('flex flex-col items-center justify-center px-4 text-center', className)}
@@ -206,13 +170,7 @@ function EmptyStateRoot({
   );
 }
 
-function EmptyStateTitle({
-  className,
-  children,
-}: {
-  className?: string;
-  children: ReactNode;
-}) {
+function EmptyStateTitle({ className, children }: { className?: string; children: ReactNode }) {
   return (
     <div className={twMerge('text-sm font-semibold text-foreground', className)}>{children}</div>
   );
@@ -292,13 +250,7 @@ function TimelineItem({
   );
 }
 
-function TimelineContent({
-  className,
-  children,
-}: {
-  className?: string;
-  children: ReactNode;
-}) {
+function TimelineContent({ className, children }: { className?: string; children: ReactNode }) {
   return <div className={twMerge('min-w-0', className)}>{children}</div>;
 }
 

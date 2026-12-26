@@ -24,7 +24,7 @@
     "tailwind-variants": "^4.0.2"
   },
   "devDependencies": {
-    "@biomejs/biome": "1.9.4",
+    "@biomejs/biome": "2.6.12",
     "@tailwindcss/vite": "^4.1.11",
     "@types/node": "^22.15.0",
     "@types/react": "^19.2.0",

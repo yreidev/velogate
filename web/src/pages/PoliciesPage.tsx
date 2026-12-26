@@ -15,12 +15,12 @@ import {
 import { useEffect, useState } from 'react';
 import { Segment, Timeline } from '../components/ui';
 import {
+  api,
+  formatTimeShort,
   type OriginEndpointConfig,
   type OriginTransportMode,
   type OverrideMode,
   type RuntimePolicySnapshot,
-  api,
-  formatTimeShort,
 } from '../lib/api';
 import { useI18n } from '../lib/i18n';
 
