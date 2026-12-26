@@ -10,12 +10,27 @@ members = [
     "crates/vg-panel",
     "crates/vg-cli",
 ]
+exclude = ["fuzz"]
 
 [workspace.package]
-version = "0.1.7"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.95"
 license = "Apache-2.0"
+description = "Bit-exact lossless dual-end bandwidth and transport acceleration engine for AI API gateways"
+repository = "https://github.com/June-Ink/velogate"
+readme = "README.md"
+keywords = ["ai", "proxy", "zstd", "quic", "bandwidth"]
+categories = ["network-programming", "compression", "web-programming"]
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+dbg_macro = "deny"
+todo = "deny"
 
 [workspace.dependencies]
 # Internal crates
@@ -66,6 +81,8 @@ mimalloc = "3.7"
 # Serialization, CLI & System
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
+schemars = "0.8"
+proptest = "1.6"
 postcard = { version = "1.1", default-features = false, features = ["alloc"] }
 toml = "0.9"
 ulid = "3.0"

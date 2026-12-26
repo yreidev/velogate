@@ -1,10 +1,11 @@
 use std::path::{Path, PathBuf};
 
+use schemars::{JsonSchema, schema_for};
 use serde::{Deserialize, Serialize};
 
 use crate::ProtoError;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum BillingMode {
     #[default]
@@ -12,7 +13,7 @@ pub enum BillingMode {
     Bidirectional,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum EdgeRole {
     #[default]
@@ -20,7 +21,7 @@ pub enum EdgeRole {
     LocalAgent,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum OriginTransportMode {
     #[default]
@@ -29,7 +30,7 @@ pub enum OriginTransportMode {
     OriginLinkQuic,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct OriginEndpointConfig {
     pub id: String,
     pub url: String,
@@ -44,7 +45,7 @@ pub struct OriginEndpointConfig {
     pub quic_addr: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct EdgeConfig {
     pub node: EdgeNodeConfig,
     pub listen: ListenConfig,
@@ -62,7 +63,7 @@ pub struct EdgeConfig {
     pub return_policy: ReturnPolicyConfig,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct EdgeHubConfig {
     /// Control-plane base URL, e.g. `http://127.0.0.1:9090` or `https://panel.example.com`.
     pub url: String,
@@ -77,7 +78,7 @@ pub struct EdgeHubConfig {
     pub rollup_interval_secs: u64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct EdgeNodeConfig {
     pub name: String,
     #[serde(default)]
@@ -88,18 +89,18 @@ pub struct EdgeNodeConfig {
     pub state_dir: PathBuf,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ListenConfig {
     pub addr: String,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 pub struct EdgeModeConfig {
     #[serde(default)]
     pub role: EdgeRole,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct EdgeOriginLinkConfig {
     /// Upstream VeloGate Origin base URL, e.g. `http://127.0.0.1:19443` or `https://origin.example.com:9443`.
     pub url: String,
@@ -128,7 +129,7 @@ pub struct EdgeOriginLinkConfig {
     pub cooldown_secs: u64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct EdgeLimitsConfig {
     #[serde(default = "default_edge_base_cache_mb")]
     pub base_cache_mb: usize,
@@ -188,7 +189,7 @@ impl Default for EdgeLimitsConfig {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ReturnPolicyConfig {
     #[serde(default = "default_gzip_ua_whitelist")]
     pub gzip_ua_whitelist: Vec<String>,
@@ -236,7 +237,7 @@ impl Default for ReturnPolicyConfig {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct OriginConfig {
     pub node: OriginNodeConfig,
     pub origin: OriginServerConfig,
@@ -244,7 +245,7 @@ pub struct OriginConfig {
     pub panel: PanelConfig,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct PanelConfig {
     #[serde(default)]
     pub enabled: bool,
@@ -280,7 +281,7 @@ impl Default for PanelConfig {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct PanelStandaloneConfig {
     #[serde(default = "default_origin_data_dir")]
     pub data_dir: PathBuf,
@@ -296,14 +297,14 @@ impl PanelStandaloneConfig {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct OriginNodeConfig {
     pub name: String,
     #[serde(default = "default_origin_data_dir")]
     pub data_dir: PathBuf,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct OriginServerConfig {
     pub listen_addr: String,
     pub default_upstream: String,
@@ -334,7 +335,7 @@ pub struct OriginServerConfig {
     pub routes: Vec<OriginRoute>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct OriginRoute {
     pub match_host: String,
     pub upstream: String,
@@ -358,6 +359,27 @@ impl OriginConfig {
         toml::from_str(&content)
             .map_err(|e| ProtoError::Config(format!("invalid origin config: {e}")))
     }
+}
+
+/// Generate a JSON Schema (Draft 7) document for `edge.toml` validation and IDE autocomplete.
+pub fn edge_config_schema_json() -> Result<String, ProtoError> {
+    let schema = schema_for!(EdgeConfig);
+    serde_json::to_string_pretty(&schema)
+        .map_err(|e| ProtoError::Config(format!("failed to serialize edge schema: {e}")))
+}
+
+/// Generate a JSON Schema (Draft 7) document for `origin.toml` validation and IDE autocomplete.
+pub fn origin_config_schema_json() -> Result<String, ProtoError> {
+    let schema = schema_for!(OriginConfig);
+    serde_json::to_string_pretty(&schema)
+        .map_err(|e| ProtoError::Config(format!("failed to serialize origin schema: {e}")))
+}
+
+/// Generate a JSON Schema (Draft 7) document for standalone `panel.toml` validation.
+pub fn panel_config_schema_json() -> Result<String, ProtoError> {
+    let schema = schema_for!(PanelStandaloneConfig);
+    serde_json::to_string_pretty(&schema)
+        .map_err(|e| ProtoError::Config(format!("failed to serialize panel schema: {e}")))
 }
 
 fn default_wan_iface() -> String {

@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used)]
+
 use std::io::Read;
 use std::net::SocketAddr;
 use std::sync::Arc;

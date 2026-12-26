@@ -69,6 +69,8 @@ pub fn read_self_rss_bytes() -> u64 {
         .and_then(|s| s.parse::<u64>().ok())
         .unwrap_or(0);
     #[cfg(target_os = "linux")]
+    #[allow(unsafe_code)]
+    // SAFETY: `sysconf(_SC_PAGESIZE)` is a thread-safe read-only POSIX query with no pointer arguments.
     let page_size = unsafe { libc::sysconf(libc::_SC_PAGESIZE).max(4096) as u64 };
     #[cfg(not(target_os = "linux"))]
     let page_size = 4096u64;
@@ -159,9 +161,12 @@ struct LinuxTcpInfo {
 }
 
 #[cfg(target_os = "linux")]
+#[allow(unsafe_code)]
 pub fn sample_tcp_info(fd: std::os::unix::io::RawFd, is_ipv6: bool) -> Option<RawTcpInfo> {
+    // SAFETY: `LinuxTcpInfo` is `#[repr(C)]` containing only integer fields, so zero-init is valid.
     let mut info: LinuxTcpInfo = unsafe { std::mem::zeroed() };
     let mut optlen = std::mem::size_of::<LinuxTcpInfo>() as libc::socklen_t;
+    // SAFETY: `info` is validly aligned and sized to `optlen` bytes for `getsockopt(TCP_INFO)`.
     let rc = unsafe {
         libc::getsockopt(
             fd,

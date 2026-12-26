@@ -25,6 +25,7 @@ use super::forward::{
     OriginCallError, OriginResponse, forward_passthrough_bytes_with_failover,
     forward_passthrough_with_failover, json_response, read_into_store,
     send_passthrough_bytes_to_target, send_vg_request_to_target, simple_response, strip_hop_by_hop,
+    text_response,
 };
 use super::response::{TraceContext, finalize_edge_response};
 use super::{ActivePolicy, EdgeState};
@@ -42,6 +43,10 @@ pub(super) async fn handle_request(
 ) -> Response<BoxedBody> {
     if req.method() == Method::GET && req.uri().path() == "/healthz" {
         return healthz_response(&state);
+    }
+
+    if req.method() == Method::GET && req.uri().path() == "/metrics" {
+        return prometheus_metrics_response(&state);
     }
 
     let t_start = Instant::now();
@@ -419,6 +424,108 @@ fn healthz_response(state: &EdgeState) -> Response<BoxedBody> {
         pool.targets().len()
     );
     json_response(code, &body)
+}
+
+fn prometheus_metrics_response(state: &EdgeState) -> Response<BoxedBody> {
+    let m = &state.metrics;
+    let rt = state.runtime_stats();
+    let pool = state.pool.load();
+    let compat = u8::from(rt.protocol_compatible);
+    let body = format!(
+        "# HELP velogate_edge_requests_total Total HTTP requests handled by VeloGate Edge.\n\
+         # TYPE velogate_edge_requests_total counter\n\
+         velogate_edge_requests_total {}\n\
+         # HELP velogate_edge_compressed_total Requests compressed by the VeloGate outbound pipeline.\n\
+         # TYPE velogate_edge_compressed_total counter\n\
+         velogate_edge_compressed_total {}\n\
+         # HELP velogate_edge_passthrough_total Requests forwarded without outbound compression.\n\
+         # TYPE velogate_edge_passthrough_total counter\n\
+         velogate_edge_passthrough_total {}\n\
+         # HELP velogate_edge_delta_hits_total Requests hitting Zstd Prefix Delta compression.\n\
+         # TYPE velogate_edge_delta_hits_total counter\n\
+         velogate_edge_delta_hits_total {}\n\
+         # HELP velogate_edge_cdc_hits_total Requests encoded with FastCDC hybrid chunking.\n\
+         # TYPE velogate_edge_cdc_hits_total counter\n\
+         velogate_edge_cdc_hits_total {}\n\
+         # HELP velogate_edge_blob_strip_hits_total Requests with L1 content-addressed blobs stripped.\n\
+         # TYPE velogate_edge_blob_strip_hits_total counter\n\
+         velogate_edge_blob_strip_hits_total {}\n\
+         # HELP velogate_edge_retry_409_total Transparent 409 cache-miss self-healing retries.\n\
+         # TYPE velogate_edge_retry_409_total counter\n\
+         velogate_edge_retry_409_total {}\n\
+         # HELP velogate_edge_fallback_415_total Fail-closed 415 passthrough fallbacks.\n\
+         # TYPE velogate_edge_fallback_415_total counter\n\
+         velogate_edge_fallback_415_total {}\n\
+         # HELP velogate_edge_queue_bypass_total Requests bypassed due to compression queue timeout.\n\
+         # TYPE velogate_edge_queue_bypass_total counter\n\
+         velogate_edge_queue_bypass_total {}\n\
+         # HELP velogate_edge_origin_failover_total Multi-origin failover reroutes.\n\
+         # TYPE velogate_edge_origin_failover_total counter\n\
+         velogate_edge_origin_failover_total {}\n\
+         # HELP velogate_edge_raw_up_bytes_total Raw outbound request payload bytes before optimization.\n\
+         # TYPE velogate_edge_raw_up_bytes_total counter\n\
+         velogate_edge_raw_up_bytes_total {}\n\
+         # HELP velogate_edge_wire_up_bytes_total Compressed wire outbound payload bytes.\n\
+         # TYPE velogate_edge_wire_up_bytes_total counter\n\
+         velogate_edge_wire_up_bytes_total {}\n\
+         # HELP velogate_edge_active_inflight Currently active in-flight HTTP requests.\n\
+         # TYPE velogate_edge_active_inflight gauge\n\
+         velogate_edge_active_inflight {}\n\
+         # HELP velogate_edge_base_cache_bytes Current LZ4 BaseCache memory usage in bytes.\n\
+         # TYPE velogate_edge_base_cache_bytes gauge\n\
+         velogate_edge_base_cache_bytes {}\n\
+         # HELP velogate_edge_base_cache_entries Current number of LZ4 BaseCache entries.\n\
+         # TYPE velogate_edge_base_cache_entries gauge\n\
+         velogate_edge_base_cache_entries {}\n\
+         # HELP velogate_edge_blob_index_entries Current zero-plaintext EdgeBlobIndex entry count.\n\
+         # TYPE velogate_edge_blob_index_entries gauge\n\
+         velogate_edge_blob_index_entries {}\n\
+         # HELP velogate_edge_inflight_body_bytes Current in-flight request body buffer bytes.\n\
+         # TYPE velogate_edge_inflight_body_bytes gauge\n\
+         velogate_edge_inflight_body_bytes {}\n\
+         # HELP velogate_edge_rss_bytes Process resident set size in bytes.\n\
+         # TYPE velogate_edge_rss_bytes gauge\n\
+         velogate_edge_rss_bytes {}\n\
+         # HELP velogate_edge_rtt_ms Last observed origin transport RTT in milliseconds.\n\
+         # TYPE velogate_edge_rtt_ms gauge\n\
+         velogate_edge_rtt_ms {:.3}\n\
+         # HELP velogate_edge_protocol_compatible Whether at least one origin supports VeloGate protocol (1=yes).\n\
+         # TYPE velogate_edge_protocol_compatible gauge\n\
+         velogate_edge_protocol_compatible {}\n\
+         # HELP velogate_edge_origins_total Configured origin targets in the HRW pool.\n\
+         # TYPE velogate_edge_origins_total gauge\n\
+         velogate_edge_origins_total {}\n\
+         # HELP velogate_edge_policy_version Active runtime policy version.\n\
+         # TYPE velogate_edge_policy_version gauge\n\
+         velogate_edge_policy_version {}\n",
+        m.requests_total.load(Ordering::Relaxed),
+        m.compressed_total.load(Ordering::Relaxed),
+        m.passthrough_total.load(Ordering::Relaxed),
+        m.delta_hits.load(Ordering::Relaxed),
+        m.cdc_hits.load(Ordering::Relaxed),
+        m.blob_strip_hits.load(Ordering::Relaxed),
+        m.retry_409_total.load(Ordering::Relaxed),
+        m.fallback_415_total.load(Ordering::Relaxed),
+        m.queue_bypass_total.load(Ordering::Relaxed),
+        m.origin_failover_total.load(Ordering::Relaxed),
+        m.raw_up_bytes.load(Ordering::Relaxed),
+        m.wire_up_bytes.load(Ordering::Relaxed),
+        m.active_inflight.load(Ordering::Relaxed),
+        rt.base_cache_bytes,
+        rt.base_cache_entries,
+        rt.blob_index_entries,
+        rt.inflight_bytes,
+        rt.rss_bytes,
+        rt.rtt_ms,
+        compat,
+        pool.targets().len(),
+        state.current_policy_version(),
+    );
+    text_response(
+        StatusCode::OK,
+        "text/plain; version=0.0.4; charset=utf-8",
+        body,
+    )
 }
 
 async fn passthrough_stored_body(

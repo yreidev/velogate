@@ -19,3 +19,10 @@ thiserror.workspace = true
 tokio.workspace = true
 vg-proto.workspace = true
 zstd-safe.workspace = true
+
+[dev-dependencies]
+base64.workspace = true
+proptest.workspace = true
+
+[lints]
+workspace = true

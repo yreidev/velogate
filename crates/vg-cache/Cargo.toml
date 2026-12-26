@@ -15,3 +15,6 @@ moka.workspace = true
 parking_lot.workspace = true
 vg-proto.workspace = true
 xxhash-rust.workspace = true
+
+[lints]
+workspace = true

@@ -20,7 +20,7 @@ use crate::router::OriginRouter;
 
 use super::decode::decode_and_verify_http;
 use super::return_resp::build_return_response;
-use super::{OriginState, json_response, simple_response, strip_hop_by_hop};
+use super::{OriginState, json_response, simple_response, strip_hop_by_hop, text_response};
 
 fn verify_request_auth(
     state: &OriginState,
@@ -65,6 +65,43 @@ pub(super) async fn handle_request(
 ) -> Response<BoxedBody> {
     if req.method() == Method::GET && req.uri().path() == "/healthz" {
         return json_response(StatusCode::OK, r#"{"status":"ok","role":"origin"}"#);
+    }
+
+    if req.method() == Method::GET && req.uri().path() == "/metrics" {
+        if let Err(resp) = verify_request_auth(&state, req.headers()) {
+            return resp;
+        }
+        let body = format!(
+            "# HELP velogate_origin_base_cache_bytes Current Origin BaseCache usage in bytes.\n\
+             # TYPE velogate_origin_base_cache_bytes gauge\n\
+             velogate_origin_base_cache_bytes {}\n\
+             # HELP velogate_origin_base_cache_entries Current Origin BaseCache entry count.\n\
+             # TYPE velogate_origin_base_cache_entries gauge\n\
+             velogate_origin_base_cache_entries {}\n\
+             # HELP velogate_origin_blob_cache_bytes Current Origin BlobCache usage in bytes.\n\
+             # TYPE velogate_origin_blob_cache_bytes gauge\n\
+             velogate_origin_blob_cache_bytes {}\n\
+             # HELP velogate_origin_blob_cache_entries Current Origin BlobCache entry count.\n\
+             # TYPE velogate_origin_blob_cache_entries gauge\n\
+             velogate_origin_blob_cache_entries {}\n\
+             # HELP velogate_origin_chunk_cache_bytes Current Origin FastCDC ChunkCache usage in bytes.\n\
+             # TYPE velogate_origin_chunk_cache_bytes gauge\n\
+             velogate_origin_chunk_cache_bytes {}\n\
+             # HELP velogate_origin_chunk_cache_entries Current Origin FastCDC ChunkCache entry count.\n\
+             # TYPE velogate_origin_chunk_cache_entries gauge\n\
+             velogate_origin_chunk_cache_entries {}\n",
+            state.base_cache.weighted_size(),
+            state.base_cache.entry_count(),
+            state.blob_cache.weighted_size(),
+            state.blob_cache.entry_count(),
+            state.chunk_cache.weighted_size(),
+            state.chunk_cache.entry_count(),
+        );
+        return text_response(
+            StatusCode::OK,
+            "text/plain; version=0.0.4; charset=utf-8",
+            body,
+        );
     }
 
     if req.method() == Method::GET && req.uri().path() == CAPABILITIES_PATH {

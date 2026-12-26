@@ -16,7 +16,8 @@ pub use blobs::{
 pub use capabilities::{Capabilities, NegotiatedCaps, PROTOCOL_VERSION, RESP_DICT_SSE_V1};
 pub use config::{
     BillingMode, EdgeConfig, EdgeHubConfig, EdgeRole, OriginConfig, OriginEndpointConfig,
-    OriginRoute, OriginTransportMode, PanelConfig, PanelStandaloneConfig,
+    OriginRoute, OriginTransportMode, PanelConfig, PanelStandaloneConfig, edge_config_schema_json,
+    origin_config_schema_json, panel_config_schema_json,
 };
 pub use control::{
     AnomalyEventPayload, KeyOverrideRule, LiveTraceSample, MetricRollupPayload, NodeRole,

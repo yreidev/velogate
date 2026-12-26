@@ -604,17 +604,31 @@ pub(super) fn strip_hop_by_hop(headers: &mut HeaderMap) {
 }
 
 pub(super) fn simple_response(status: StatusCode, msg: &str) -> Response<BoxedBody> {
-    Response::builder()
-        .status(status)
-        .header(CONTENT_TYPE, "text/plain; charset=utf-8")
-        .body(boxed_full(Bytes::from(msg.to_string())))
-        .unwrap()
+    let mut resp = Response::new(boxed_full(Bytes::from(msg.to_string())));
+    *resp.status_mut() = status;
+    resp.headers_mut().insert(
+        CONTENT_TYPE,
+        HeaderValue::from_static("text/plain; charset=utf-8"),
+    );
+    resp
 }
 
 pub(super) fn json_response(status: StatusCode, json: &str) -> Response<BoxedBody> {
-    Response::builder()
-        .status(status)
-        .header(CONTENT_TYPE, "application/json")
-        .body(boxed_full(Bytes::from(json.to_string())))
-        .unwrap()
+    let mut resp = Response::new(boxed_full(Bytes::from(json.to_string())));
+    *resp.status_mut() = status;
+    resp.headers_mut()
+        .insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+    resp
+}
+
+pub(super) fn text_response(
+    status: StatusCode,
+    content_type: &'static str,
+    body: String,
+) -> Response<BoxedBody> {
+    let mut resp = Response::new(boxed_full(Bytes::from(body)));
+    *resp.status_mut() = status;
+    resp.headers_mut()
+        .insert(CONTENT_TYPE, HeaderValue::from_static(content_type));
+    resp
 }

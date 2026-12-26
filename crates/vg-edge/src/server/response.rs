@@ -113,13 +113,11 @@ pub(super) fn finalize_edge_response(
                         header_raw_down_hint,
                         target.quic_link.clone(),
                     );
-                    let mut builder = Response::builder()
-                        .status(status)
-                        .version(http::Version::HTTP_11);
-                    if let Some(h) = builder.headers_mut() {
-                        *h = headers;
-                    }
-                    return builder.body(tracked).unwrap();
+                    let mut resp = Response::new(tracked);
+                    *resp.status_mut() = status;
+                    *resp.version_mut() = http::Version::HTTP_11;
+                    *resp.headers_mut() = headers;
+                    return resp;
                 }
                 Err(e) => {
                     warn!(error = %e, "Failed to init Edge zstd streaming decoder");
@@ -154,13 +152,11 @@ pub(super) fn finalize_edge_response(
                         header_raw_down_hint,
                         target.quic_link.clone(),
                     );
-                    let mut builder = Response::builder()
-                        .status(status)
-                        .version(http::Version::HTTP_11);
-                    if let Some(h) = builder.headers_mut() {
-                        *h = headers;
-                    }
-                    return builder.body(tracked).unwrap();
+                    let mut resp = Response::new(tracked);
+                    *resp.status_mut() = status;
+                    *resp.version_mut() = http::Version::HTTP_11;
+                    *resp.headers_mut() = headers;
+                    return resp;
                 }
                 Err(e) => {
                     warn!(error = %e, "Failed to init Edge zstd->gzip streaming transcoder");
@@ -181,13 +177,11 @@ pub(super) fn finalize_edge_response(
         header_raw_down_hint,
         target.quic_link.clone(),
     );
-    let mut builder = Response::builder()
-        .status(status)
-        .version(http::Version::HTTP_11);
-    if let Some(h) = builder.headers_mut() {
-        *h = headers;
-    }
-    builder.body(tracked).unwrap()
+    let mut resp = Response::new(tracked);
+    *resp.status_mut() = status;
+    *resp.version_mut() = http::Version::HTTP_11;
+    *resp.headers_mut() = headers;
+    resp
 }
 
 /// Zero-copy body wrapper that emits a sanitized `LiveTraceSample` + `TCP_INFO` card upon stream completion.

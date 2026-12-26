@@ -1,0 +1,42 @@
+[package]
+name = "velogate-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+bytes = "1"
+libfuzzer-sys = "0.4"
+vg-codec = { path = "../crates/vg-codec" }
+vg-proto = { path = "../crates/vg-proto" }
+
+[[bin]]
+name = "blob_scanner"
+path = "fuzz_targets/blob_scanner.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "cdc_decode"
+path = "fuzz_targets/cdc_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "header_parse"
+path = "fuzz_targets/header_parse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "tunnel_frame"
+path = "fuzz_targets/tunnel_frame.rs"
+test = false
+doc = false
+bench = false

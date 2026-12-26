@@ -175,7 +175,7 @@ impl OriginQuicLink {
         transport.max_concurrent_bidi_streams(1024u32.into());
         client_cfg.transport_config(Arc::new(transport));
 
-        let bind_addr: SocketAddr = "0.0.0.0:0".parse().unwrap();
+        let bind_addr = SocketAddr::from(([0, 0, 0, 0], 0));
         let mut endpoint = quinn::Endpoint::client(bind_addr)
             .context("failed to create QUIC client UDP endpoint")?;
         endpoint.set_default_client_config(client_cfg);

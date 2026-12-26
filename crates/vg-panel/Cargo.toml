@@ -39,3 +39,6 @@ tokio-tungstenite.workspace = true
 vg-edge.workspace = true
 vg-origin.workspace = true
 vg-sse.workspace = true
+
+[lints]
+workspace = true

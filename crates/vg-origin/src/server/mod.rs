@@ -239,33 +239,50 @@ pub(super) fn conflict_response(
     reason: RetryReason,
     missing_indices: Option<&[usize]>,
 ) -> Response<BoxedBody> {
-    let mut builder = Response::builder()
-        .status(StatusCode::CONFLICT)
-        .header(X_VG_RETRY, reason.as_str());
+    let mut resp = Response::new(boxed_full(Bytes::from_static(b"velogate cache miss")));
+    *resp.status_mut() = StatusCode::CONFLICT;
+    resp.headers_mut()
+        .insert(X_VG_RETRY, http::HeaderValue::from_static(reason.as_str()));
     if let Some(indices) = missing_indices {
         let hdr = match reason {
             RetryReason::MissingChunk => X_VG_MISSING_CHUNKS,
             _ => X_VG_MISSING_BLOBS,
         };
-        builder = builder.header(hdr, encode_missing_blobs(indices));
+        if let Ok(hv) = http::HeaderValue::from_str(&encode_missing_blobs(indices)) {
+            resp.headers_mut().insert(hdr, hv);
+        }
     }
-    builder
-        .body(boxed_full(Bytes::from_static(b"velogate cache miss")))
-        .unwrap()
+    resp
 }
 
 pub(super) fn simple_response(status: StatusCode, msg: &str) -> Response<BoxedBody> {
-    Response::builder()
-        .status(status)
-        .header(CONTENT_TYPE, "text/plain; charset=utf-8")
-        .body(boxed_full(Bytes::from(msg.to_string())))
-        .unwrap()
+    let mut resp = Response::new(boxed_full(Bytes::from(msg.to_string())));
+    *resp.status_mut() = status;
+    resp.headers_mut().insert(
+        CONTENT_TYPE,
+        http::HeaderValue::from_static("text/plain; charset=utf-8"),
+    );
+    resp
 }
 
 pub(super) fn json_response(status: StatusCode, json: &str) -> Response<BoxedBody> {
-    Response::builder()
-        .status(status)
-        .header(CONTENT_TYPE, "application/json")
-        .body(boxed_full(Bytes::from(json.to_string())))
-        .unwrap()
+    let mut resp = Response::new(boxed_full(Bytes::from(json.to_string())));
+    *resp.status_mut() = status;
+    resp.headers_mut().insert(
+        CONTENT_TYPE,
+        http::HeaderValue::from_static("application/json"),
+    );
+    resp
+}
+
+pub(super) fn text_response(
+    status: StatusCode,
+    content_type: &'static str,
+    body: String,
+) -> Response<BoxedBody> {
+    let mut resp = Response::new(boxed_full(Bytes::from(body)));
+    *resp.status_mut() = status;
+    resp.headers_mut()
+        .insert(CONTENT_TYPE, http::HeaderValue::from_static(content_type));
+    resp
 }

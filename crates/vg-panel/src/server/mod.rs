@@ -23,7 +23,7 @@ use crate::db::now_ms;
 use self::auth::{api_change_password, api_login, api_logout, api_me};
 use self::nodes::{
     api_anomalies, api_create_bootstrap, api_node_action, api_node_register, api_nodes_list,
-    api_overview,
+    api_overview, api_prometheus_metrics,
 };
 use self::policies::{
     api_delete_key_override, api_get_policies, api_put_policies, api_rollback_policy,
@@ -103,6 +103,7 @@ pub async fn run_panel(data_dir: PathBuf, config: PanelConfig) -> anyhow::Result
 pub fn build_router(state: Arc<PanelState>) -> Router {
     Router::new()
         .route("/healthz", get(healthz))
+        .route("/metrics", get(api_prometheus_metrics))
         .route("/api/auth/login", post(api_login))
         .route("/api/auth/logout", post(api_logout))
         .route("/api/auth/me", get(api_me))

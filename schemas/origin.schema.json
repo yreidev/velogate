@@ -1,0 +1,212 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "OriginConfig",
+  "type": "object",
+  "required": [
+    "node",
+    "origin"
+  ],
+  "properties": {
+    "node": {
+      "$ref": "#/definitions/OriginNodeConfig"
+    },
+    "origin": {
+      "$ref": "#/definitions/OriginServerConfig"
+    },
+    "panel": {
+      "default": {
+        "admin_password": null,
+        "admin_username": "admin",
+        "enabled": false,
+        "listen_addr": "127.0.0.1:9090",
+        "origin_shared_secret": null,
+        "public_hub_url": null,
+        "public_origin_url": null
+      },
+      "allOf": [
+        {
+          "$ref": "#/definitions/PanelConfig"
+        }
+      ]
+    }
+  },
+  "definitions": {
+    "OriginNodeConfig": {
+      "type": "object",
+      "required": [
+        "name"
+      ],
+      "properties": {
+        "data_dir": {
+          "default": "/var/lib/velogate-hub",
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        }
+      }
+    },
+    "OriginRoute": {
+      "type": "object",
+      "required": [
+        "match_host",
+        "upstream"
+      ],
+      "properties": {
+        "match_host": {
+          "type": "string"
+        },
+        "rewrite_host": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "upstream": {
+          "type": "string"
+        }
+      }
+    },
+    "OriginServerConfig": {
+      "type": "object",
+      "required": [
+        "default_upstream",
+        "listen_addr",
+        "shared_secret"
+      ],
+      "properties": {
+        "auth_max_skew_secs": {
+          "default": 120,
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "base_cache_mb": {
+          "default": 2048,
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0.0
+        },
+        "blob_cache_mb": {
+          "default": 4096,
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0.0
+        },
+        "chunk_cache_mb": {
+          "description": "M3 Origin FastCDC chunk cache budget in MiB.",
+          "default": 1024,
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0.0
+        },
+        "decompress_concurrency": {
+          "default": 16,
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0.0
+        },
+        "default_upstream": {
+          "type": "string"
+        },
+        "listen_addr": {
+          "type": "string"
+        },
+        "max_decompressed_mb": {
+          "default": 64,
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0.0
+        },
+        "quic_listen_addr": {
+          "description": "M3 Optional QUIC UDP listen address for `origin-link` multiplexed tunnel (e.g. `0.0.0.0:9444`).",
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "request_timeout_secs": {
+          "default": 900,
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "routes": {
+          "default": [],
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/OriginRoute"
+          }
+        },
+        "shared_secret": {
+          "type": "string"
+        },
+        "tls_cert_path": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tls_key_path": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "PanelConfig": {
+      "type": "object",
+      "properties": {
+        "admin_password": {
+          "description": "Optional initial admin password; if omitted on first boot, a random password is generated and logged once.",
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "admin_username": {
+          "default": "admin",
+          "type": "string"
+        },
+        "enabled": {
+          "default": false,
+          "type": "boolean"
+        },
+        "listen_addr": {
+          "default": "127.0.0.1:9090",
+          "type": "string"
+        },
+        "origin_shared_secret": {
+          "description": "Shared secret embedded in generated Edge onboarding templates.",
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "public_hub_url": {
+          "description": "External URL shown in onboarding commands (defaults to `http://<listen_addr>`).",
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "public_origin_url": {
+          "description": "External Origin URL shown in Edge onboarding templates.",
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    }
+  }
+}

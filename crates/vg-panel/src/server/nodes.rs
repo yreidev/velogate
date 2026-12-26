@@ -291,3 +291,77 @@ pub(super) async fn api_anomalies(
             .into_response(),
     }
 }
+
+pub(super) async fn api_prometheus_metrics(
+    State(state): State<Arc<PanelState>>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(r) = state.require_admin(&headers) {
+        return r;
+    }
+    match state.db.query_overview("24h") {
+        Ok(ov) => {
+            let t = ov.totals;
+            let body = format!(
+                "# HELP velogate_panel_nodes_total Total registered VeloGate nodes.\n\
+                 # TYPE velogate_panel_nodes_total gauge\n\
+                 velogate_panel_nodes_total {}\n\
+                 # HELP velogate_panel_nodes_online Currently online VeloGate nodes.\n\
+                 # TYPE velogate_panel_nodes_online gauge\n\
+                 velogate_panel_nodes_online {}\n\
+                 # HELP velogate_panel_requests_24h Total requests recorded over the trailing 24h window.\n\
+                 # TYPE velogate_panel_requests_24h gauge\n\
+                 velogate_panel_requests_24h {}\n\
+                 # HELP velogate_panel_raw_up_bytes_24h Raw outbound bytes over the trailing 24h window.\n\
+                 # TYPE velogate_panel_raw_up_bytes_24h gauge\n\
+                 velogate_panel_raw_up_bytes_24h {}\n\
+                 # HELP velogate_panel_wire_up_bytes_24h Wire outbound bytes over the trailing 24h window.\n\
+                 # TYPE velogate_panel_wire_up_bytes_24h gauge\n\
+                 velogate_panel_wire_up_bytes_24h {}\n\
+                 # HELP velogate_panel_blob_saved_bytes_24h Bytes saved by L1 blob deduplication over 24h.\n\
+                 # TYPE velogate_panel_blob_saved_bytes_24h gauge\n\
+                 velogate_panel_blob_saved_bytes_24h {}\n\
+                 # HELP velogate_panel_raw_down_bytes_24h Raw downstream bytes over the trailing 24h window.\n\
+                 # TYPE velogate_panel_raw_down_bytes_24h gauge\n\
+                 velogate_panel_raw_down_bytes_24h {}\n\
+                 # HELP velogate_panel_wire_down_bytes_24h Wire downstream bytes over the trailing 24h window.\n\
+                 # TYPE velogate_panel_wire_down_bytes_24h gauge\n\
+                 velogate_panel_wire_down_bytes_24h {}\n\
+                 # HELP velogate_panel_client_out_bytes_24h Edge-to-client downstream bytes over 24h.\n\
+                 # TYPE velogate_panel_client_out_bytes_24h gauge\n\
+                 velogate_panel_client_out_bytes_24h {}\n\
+                 # HELP velogate_panel_retry_409_24h Transparent 409 self-healing retries over 24h.\n\
+                 # TYPE velogate_panel_retry_409_24h gauge\n\
+                 velogate_panel_retry_409_24h {}\n\
+                 # HELP velogate_panel_retrans_segs_24h Transport retransmission segments over 24h.\n\
+                 # TYPE velogate_panel_retrans_segs_24h gauge\n\
+                 velogate_panel_retrans_segs_24h {}\n",
+                ov.total_nodes,
+                ov.online_nodes,
+                t.req_count,
+                t.raw_up_bytes,
+                t.wire_up_bytes,
+                t.blob_saved_bytes,
+                t.raw_down_bytes,
+                t.wire_down_bytes,
+                t.client_out_bytes,
+                t.retry_409_count,
+                t.origin_retrans_segs,
+            );
+            (
+                StatusCode::OK,
+                [(
+                    axum::http::header::CONTENT_TYPE,
+                    "text/plain; version=0.0.4; charset=utf-8",
+                )],
+                body,
+            )
+                .into_response()
+        }
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}

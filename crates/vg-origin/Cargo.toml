@@ -29,3 +29,6 @@ vg-codec.workspace = true
 vg-proto.workspace = true
 vg-sse.workspace = true
 webpki-roots.workspace = true
+
+[lints]
+workspace = true

@@ -40,3 +40,6 @@ zstd.workspace = true
 brotli.workspace = true
 flate2.workspace = true
 vg-origin.workspace = true
+
+[lints]
+workspace = true

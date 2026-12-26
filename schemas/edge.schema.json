@@ -1,0 +1,529 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "EdgeConfig",
+  "type": "object",
+  "required": [
+    "listen",
+    "node",
+    "origin"
+  ],
+  "properties": {
+    "hub": {
+      "default": null,
+      "anyOf": [
+        {
+          "$ref": "#/definitions/EdgeHubConfig"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "limits": {
+      "default": {
+        "base_cache_mb": 192,
+        "blob_index_entries": 500000,
+        "chunk_index_entries": 500000,
+        "compress_concurrency": 2,
+        "compress_queue_timeout_ms": 1500,
+        "decode_client_encoding": false,
+        "fastcdc_avg_chunk": 8192,
+        "fastcdc_enabled": true,
+        "fastcdc_max_chunk": 16384,
+        "fastcdc_min_chunk": 4096,
+        "max_bases_per_session": 4,
+        "max_inflight_body_mb": 128,
+        "max_window_log": 22,
+        "min_compress_bytes": 16384,
+        "session_headers": [
+          "x-claude-code-session-id",
+          "x-session-id",
+          "session_id",
+          "conversation_id",
+          "x-conversation-id"
+        ],
+        "spill_threshold_mb": 8
+      },
+      "allOf": [
+        {
+          "$ref": "#/definitions/EdgeLimitsConfig"
+        }
+      ]
+    },
+    "listen": {
+      "$ref": "#/definitions/ListenConfig"
+    },
+    "mode": {
+      "default": {
+        "role": "server_proxy"
+      },
+      "allOf": [
+        {
+          "$ref": "#/definitions/EdgeModeConfig"
+        }
+      ]
+    },
+    "node": {
+      "$ref": "#/definitions/EdgeNodeConfig"
+    },
+    "origin": {
+      "$ref": "#/definitions/EdgeOriginLinkConfig"
+    },
+    "origins": {
+      "description": "M3 multi-origin consistent-hash pool; when empty, uses `[origin]` as the single pool entry.",
+      "default": [],
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/OriginEndpointConfig"
+      }
+    },
+    "return_policy": {
+      "default": {
+        "br_level": 4,
+        "br_ua_whitelist": [],
+        "gzip_level": 1,
+        "gzip_ua_whitelist": [
+          "*openai*",
+          "*anthropic*",
+          "*claude*",
+          "*codex*",
+          "*python-httpx*",
+          "*axios*",
+          "*undici*",
+          "*node-fetch*",
+          "*okhttp*",
+          "*go-http-client*",
+          "*reqwest*",
+          "*curl*"
+        ],
+        "kill_switch_keys": [],
+        "resp_dict_id": "sse-v1",
+        "sse_batch_max_bytes": 1536,
+        "sse_batch_max_delay_ms": 0,
+        "sse_keepalive_min_interval_secs": 15,
+        "zstd_ua_whitelist": []
+      },
+      "allOf": [
+        {
+          "$ref": "#/definitions/ReturnPolicyConfig"
+        }
+      ]
+    }
+  },
+  "definitions": {
+    "BillingMode": {
+      "type": "string",
+      "enum": [
+        "out_only",
+        "bidirectional"
+      ]
+    },
+    "EdgeHubConfig": {
+      "type": "object",
+      "required": [
+        "url"
+      ],
+      "properties": {
+        "bootstrap_token": {
+          "description": "One-time bootstrap token issued by Panel for first-time registration.",
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "node_token": {
+          "description": "Persistent node token (or automatically saved to `<state_dir>/node-credential.json`).",
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "rollup_interval_secs": {
+          "description": "Pre-aggregation rollup flush interval in seconds (default 60s).",
+          "default": 60,
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "url": {
+          "description": "Control-plane base URL, e.g. `http://127.0.0.1:9090` or `https://panel.example.com`.",
+          "type": "string"
+        }
+      }
+    },
+    "EdgeLimitsConfig": {
+      "type": "object",
+      "properties": {
+        "base_cache_mb": {
+          "default": 192,
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0.0
+        },
+        "blob_index_entries": {
+          "default": 500000,
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "chunk_index_entries": {
+          "default": 500000,
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "compress_concurrency": {
+          "default": 2,
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0.0
+        },
+        "compress_queue_timeout_ms": {
+          "default": 1500,
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "decode_client_encoding": {
+          "default": false,
+          "type": "boolean"
+        },
+        "fastcdc_avg_chunk": {
+          "default": 8192,
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0.0
+        },
+        "fastcdc_enabled": {
+          "description": "M3 FastCDC hybrid content-defined chunking engine.",
+          "default": true,
+          "type": "boolean"
+        },
+        "fastcdc_max_chunk": {
+          "default": 16384,
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0.0
+        },
+        "fastcdc_min_chunk": {
+          "default": 4096,
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0.0
+        },
+        "max_bases_per_session": {
+          "default": 4,
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0.0
+        },
+        "max_inflight_body_mb": {
+          "default": 128,
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0.0
+        },
+        "max_window_log": {
+          "default": 22,
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "min_compress_bytes": {
+          "default": 16384,
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0.0
+        },
+        "session_headers": {
+          "default": [
+            "x-claude-code-session-id",
+            "x-session-id",
+            "session_id",
+            "conversation_id",
+            "x-conversation-id"
+          ],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "spill_threshold_mb": {
+          "default": 8,
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0.0
+        }
+      }
+    },
+    "EdgeModeConfig": {
+      "type": "object",
+      "properties": {
+        "role": {
+          "default": "server_proxy",
+          "allOf": [
+            {
+              "$ref": "#/definitions/EdgeRole"
+            }
+          ]
+        }
+      }
+    },
+    "EdgeNodeConfig": {
+      "type": "object",
+      "required": [
+        "name"
+      ],
+      "properties": {
+        "billing_mode": {
+          "default": "out_only",
+          "allOf": [
+            {
+              "$ref": "#/definitions/BillingMode"
+            }
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "state_dir": {
+          "default": "/var/lib/velogate",
+          "type": "string"
+        },
+        "wan_iface": {
+          "default": "eth0",
+          "type": "string"
+        }
+      }
+    },
+    "EdgeOriginLinkConfig": {
+      "type": "object",
+      "required": [
+        "shared_secret",
+        "url"
+      ],
+      "properties": {
+        "capability_refresh_secs": {
+          "description": "Periodic capability refresh interval in seconds.",
+          "default": 60,
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "cooldown_secs": {
+          "description": "Cooldown seconds before re-admitting an ejected Origin after health probe succeeds.",
+          "default": 15,
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "fail_threshold": {
+          "description": "Consecutive transport failures before temporarily ejecting an unhealthy Origin.",
+          "default": 2,
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "id": {
+          "description": "Optional explicit Origin identifier (defaults to `url`).",
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "quic_addr": {
+          "description": "Optional QUIC UDP address for `origin_link_quic` mode (e.g. `127.0.0.1:9444`).",
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "request_timeout_secs": {
+          "description": "Optional request timeout in seconds (0 = default 900s for long reasoning models).",
+          "default": 900,
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "shared_secret": {
+          "description": "Shared HMAC-SHA256 secret matching Origin's `origin.shared_secret`.",
+          "type": "string"
+        },
+        "transport": {
+          "description": "M3 transport backend (`http1` | `origin_link_h2` | `origin_link_quic`).",
+          "default": "http1",
+          "allOf": [
+            {
+              "$ref": "#/definitions/OriginTransportMode"
+            }
+          ]
+        },
+        "url": {
+          "description": "Upstream VeloGate Origin base URL, e.g. `http://127.0.0.1:19443` or `https://origin.example.com:9443`.",
+          "type": "string"
+        }
+      }
+    },
+    "EdgeRole": {
+      "type": "string",
+      "enum": [
+        "server_proxy",
+        "local_agent"
+      ]
+    },
+    "ListenConfig": {
+      "type": "object",
+      "required": [
+        "addr"
+      ],
+      "properties": {
+        "addr": {
+          "type": "string"
+        }
+      }
+    },
+    "OriginEndpointConfig": {
+      "type": "object",
+      "required": [
+        "id",
+        "url"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "quic_addr": {
+          "description": "Optional QUIC UDP address (e.g. `127.0.0.1:9444`) when `transport = \"origin_link_quic\"`.",
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "shared_secret": {
+          "default": "",
+          "type": "string"
+        },
+        "transport": {
+          "default": "http1",
+          "allOf": [
+            {
+              "$ref": "#/definitions/OriginTransportMode"
+            }
+          ]
+        },
+        "url": {
+          "type": "string"
+        },
+        "weight": {
+          "default": 100,
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        }
+      }
+    },
+    "OriginTransportMode": {
+      "type": "string",
+      "enum": [
+        "http1",
+        "origin_link_h2",
+        "origin_link_quic"
+      ]
+    },
+    "ReturnPolicyConfig": {
+      "type": "object",
+      "properties": {
+        "br_level": {
+          "default": 4,
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "br_ua_whitelist": {
+          "description": "Independent verified streaming Brotli UA whitelist (M3; opt-in for safety).",
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "gzip_level": {
+          "default": 1,
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "gzip_ua_whitelist": {
+          "default": [
+            "*openai*",
+            "*anthropic*",
+            "*claude*",
+            "*codex*",
+            "*python-httpx*",
+            "*axios*",
+            "*undici*",
+            "*node-fetch*",
+            "*okhttp*",
+            "*go-http-client*",
+            "*reqwest*",
+            "*curl*"
+          ],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "kill_switch_keys": {
+          "description": "Raw API key strings or `sha256:<hex>` hashes forced to plaintext `identity`.",
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "resp_dict_id": {
+          "description": "M3 static Zstd dictionary ID for bidirectional Origin -> Edge leg (`sse-v1`).",
+          "default": "sse-v1",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sse_batch_max_bytes": {
+          "description": "M3 SSE micro-batching flush threshold in bytes (default `1536`).",
+          "default": 1536,
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0.0
+        },
+        "sse_batch_max_delay_ms": {
+          "description": "M3 SSE micro-batching window in ms (`0` = disabled, recommended `15`~`20`).",
+          "default": 0,
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0.0
+        },
+        "sse_keepalive_min_interval_secs": {
+          "description": "M3 SSE `: keep-alive` heartbeat throttling minimum interval in seconds (default `15`).",
+          "default": 15,
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "zstd_ua_whitelist": {
+          "description": "Independent verified streaming Zstd UA whitelist (M3; opt-in for safety).",
+          "default": [],
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  }
+}

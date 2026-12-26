@@ -213,8 +213,10 @@ fn read_sysctl_u64(rel_path: &str) -> Option<u64> {
     read_sysctl(rel_path)?.parse::<u64>().ok()
 }
 
+#[allow(unsafe_code)]
 fn read_nofile_limit() -> (u64, u64) {
     #[cfg(unix)]
+    // SAFETY: `libc::rlimit` is a plain C struct safe to zero-initialize; `getrlimit` writes into it.
     unsafe {
         let mut rlim: libc::rlimit = std::mem::zeroed();
         if libc::getrlimit(libc::RLIMIT_NOFILE, &mut rlim) == 0 {

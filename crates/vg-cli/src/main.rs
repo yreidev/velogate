@@ -6,7 +6,10 @@ use anyhow::Result;
 use clap::{Parser, Subcommand};
 use tracing::info;
 use tracing_subscriber::EnvFilter;
-use vg_proto::{EdgeConfig, OriginConfig, PanelConfig, PanelStandaloneConfig};
+use vg_proto::{
+    EdgeConfig, OriginConfig, PanelConfig, PanelStandaloneConfig, edge_config_schema_json,
+    origin_config_schema_json, panel_config_schema_json,
+};
 
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
@@ -68,6 +71,12 @@ enum Commands {
         /// Location regex matching AI API routes
         #[arg(long, default_value = "^/(v1|v1beta)(/|$)")]
         location_regex: String,
+    },
+    /// Emit JSON Schema for TOML config files (edge | origin | panel)
+    Schema {
+        /// Config target (`edge`, `origin`, or `panel`)
+        #[arg(long, default_value = "edge")]
+        target: String,
     },
 }
 
@@ -139,6 +148,17 @@ async fn main() -> Result<()> {
             location_regex,
         } => {
             print_nginx_snippet(port, &location_regex);
+        }
+        Commands::Schema { target } => {
+            let json = match target.as_str() {
+                "edge" => edge_config_schema_json()?,
+                "origin" => origin_config_schema_json()?,
+                "panel" => panel_config_schema_json()?,
+                other => {
+                    anyhow::bail!("unknown schema target '{other}'; expected edge|origin|panel")
+                }
+            };
+            println!("{json}");
         }
     }
 

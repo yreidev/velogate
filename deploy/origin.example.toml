@@ -1,3 +1,4 @@
+#:schema ../schemas/origin.schema.json
 # =============================================================================
 # VeloGate Origin + Embedded Panel 生产配置模板（部署在不限流普通线主源站）
 # 复制到 /etc/velogate/origin.toml，并确保权限为 600 (chown velogate:velogate)
