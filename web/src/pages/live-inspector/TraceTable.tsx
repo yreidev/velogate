@@ -3,10 +3,10 @@ import { AlertTriangle } from 'lucide-react';
 import { EmptyState } from '../../components/ui';
 import {
   type AnomalyEvent,
-  type LiveTraceSample,
   formatBytes,
   formatRatio,
   formatTimeShort,
+  type LiveTraceSample,
 } from '../../lib/api';
 import { useI18n } from '../../lib/i18n';
 import { type ColumnId, formatDuration } from './types';

@@ -2,9 +2,9 @@ import { Button } from '@heroui/react';
 import { Menu, PanelLeft, X } from 'lucide-react';
 import {
   type AnchorHTMLAttributes,
+  createContext,
   type HTMLAttributes,
   type ReactNode,
-  createContext,
   useContext,
   useEffect,
   useState,
@@ -137,13 +137,7 @@ export const Navbar = Object.assign(NavbarRoot, {
   Spacer: NavbarSpacer,
 });
 
-function SidebarRoot({
-  className,
-  children,
-}: {
-  className?: string;
-  children: ReactNode;
-}) {
+function SidebarRoot({ className, children }: { className?: string; children: ReactNode }) {
   const { desktopOpen } = useContext(LayoutContext);
   return (
     <aside
@@ -200,35 +194,17 @@ function SidebarTrigger() {
   );
 }
 
-function SidebarHeader({
-  className,
-  children,
-}: {
-  className?: string;
-  children: ReactNode;
-}) {
+function SidebarHeader({ className, children }: { className?: string; children: ReactNode }) {
   return (
     <div className={twMerge('border-b border-border/60 px-3 py-3', className)}>{children}</div>
   );
 }
 
-function SidebarContent({
-  className,
-  children,
-}: {
-  className?: string;
-  children: ReactNode;
-}) {
+function SidebarContent({ className, children }: { className?: string; children: ReactNode }) {
   return <div className={twMerge('flex-1 overflow-y-auto px-2.5 py-3', className)}>{children}</div>;
 }
 
-function SidebarGroup({
-  className,
-  children,
-}: {
-  className?: string;
-  children: ReactNode;
-}) {
+function SidebarGroup({ className, children }: { className?: string; children: ReactNode }) {
   return <div className={twMerge('space-y-1', className)}>{children}</div>;
 }
 
@@ -297,13 +273,7 @@ function SidebarMenuChip({ children }: { children: ReactNode }) {
   return <span className="shrink-0">{children}</span>;
 }
 
-function SidebarFooter({
-  className,
-  children,
-}: {
-  className?: string;
-  children: ReactNode;
-}) {
+function SidebarFooter({ className, children }: { className?: string; children: ReactNode }) {
   return (
     <div className={twMerge('border-t border-border/60 px-3 py-2.5', className)}>{children}</div>
   );

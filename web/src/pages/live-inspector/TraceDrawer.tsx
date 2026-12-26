@@ -1,13 +1,13 @@
 import { Button, Chip } from '@heroui/react';
 import { Check, Copy, Filter, GitBranch, Timer, Wifi, X } from 'lucide-react';
 import { Segment } from '../../components/ui';
-import { type LiveTraceSample, formatBytes, formatRatio, formatSavedPct } from '../../lib/api';
+import { formatBytes, formatRatio, formatSavedPct, type LiveTraceSample } from '../../lib/api';
 import { useI18n } from '../../lib/i18n';
 import {
   type DrawerTab,
-  type FieldFilters,
   describeReturnMode,
   describeUpMode,
+  type FieldFilters,
   formatDuration,
 } from './types';
 
@@ -635,15 +635,7 @@ function ChainStep({
   );
 }
 
-function MetricTile({
-  label,
-  value,
-  danger,
-}: {
-  label: string;
-  value: string;
-  danger?: boolean;
-}) {
+function MetricTile({ label, value, danger }: { label: string; value: string; danger?: boolean }) {
   return (
     <div className="rounded-xl bg-surface-secondary/50 px-3 py-2">
       <div className="text-[11px] text-muted">{label}</div>
