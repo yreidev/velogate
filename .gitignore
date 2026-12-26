@@ -6,6 +6,7 @@
 /web/node_modules/
 /web/dist/
 /web/.vite/
+/.pnpm-store/
 *.tsbuildinfo
 
 # Local runtime state, databases & secrets
