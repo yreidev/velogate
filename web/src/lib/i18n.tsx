@@ -1,4 +1,4 @@
-import { type ReactNode, createContext, useCallback, useContext, useState } from 'react';
+import { type ReactNode, createContext, useCallback, useContext, useEffect, useState } from 'react';
 
 export type Locale = 'zh' | 'en';
 
@@ -41,11 +41,22 @@ export function I18nProvider({ children }: { children: ReactNode }) {
     }
   });
 
+  useEffect(() => {
+    try {
+      document.documentElement.lang = lang === 'en' ? 'en' : 'zh-CN';
+      document.title =
+        lang === 'en'
+          ? 'VeloGate Panel — AI Bandwidth Control Plane'
+          : 'VeloGate Panel — AI 网关双端省流控制台';
+    } catch {
+      // ignore non-DOM environments
+    }
+  }, [lang]);
+
   const setLang = useCallback((next: Locale) => {
     setLangState(next);
     try {
       localStorage.setItem(STORAGE_KEY, next);
-      document.documentElement.lang = next === 'en' ? 'en' : 'zh-CN';
     } catch {
       // ignore storage restrictions
     }

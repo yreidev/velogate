@@ -1,4 +1,5 @@
 import { type LiveTraceSample, formatBytes, formatRatio } from '../../lib/api';
+import type { Locale } from '../../lib/i18n';
 
 export type QuickPillId =
   | 'failed'
@@ -80,43 +81,72 @@ export const FIELD_FILTER_LABELS: Record<keyof FieldFilters, string> = {
   transport: '传输',
 };
 
+export const FIELD_FILTER_LABELS_EN: Record<keyof FieldFilters, string> = {
+  path: 'Path',
+  mode: 'Outbound Mode',
+  return_encoding: 'Return Encoding',
+  key_fp: 'Key',
+  ua: 'UA',
+  transport: 'Transport',
+};
+
 export function formatDuration(ms: number): string {
   if (!Number.isFinite(ms) || ms <= 0) return '0 ms';
   if (ms >= 1000) return `${(ms / 1000).toFixed(2)} s`;
   return `${ms < 10 ? ms.toFixed(2) : ms.toFixed(0)} ms`;
 }
 
-export function describeUpMode(s: LiveTraceSample): string {
+export function describeUpMode(s: LiveTraceSample, lang: Locale = 'zh'): string {
   if (s.mode.includes('delta')) {
-    return `命中多基准 Zstd Prefix Delta，去程 ${formatBytes(
-      s.raw_up_bytes,
-    )} 压缩至 ${formatBytes(s.wire_up_bytes)}（${formatRatio(s.raw_up_bytes, s.wire_up_bytes)}）`;
+    return lang === 'en'
+      ? `Matched multi-base Zstd Prefix Delta: ${formatBytes(s.raw_up_bytes)} compressed to ${formatBytes(
+          s.wire_up_bytes,
+        )} (${formatRatio(s.raw_up_bytes, s.wire_up_bytes)}).`
+      : `命中多基准 Zstd Prefix Delta，去程 ${formatBytes(
+          s.raw_up_bytes,
+        )} 压缩至 ${formatBytes(s.wire_up_bytes)}（${formatRatio(s.raw_up_bytes, s.wire_up_bytes)}）`;
   }
   if (s.mode.includes('cdc')) {
-    return `触发 FastCDC 内容寻址分块混合引擎（冷启动共享提示词 / 超 4M 窗口 / 中段编辑），压缩至 ${formatBytes(
-      s.wire_up_bytes,
-    )}`;
+    return lang === 'en'
+      ? `Triggered FastCDC hybrid content-defined chunking (cold-start shared prompt / >4 MiB window / mid-prompt edits), compressed to ${formatBytes(
+          s.wire_up_bytes,
+        )}.`
+      : `触发 FastCDC 内容寻址分块混合引擎（冷启动共享提示词 / 超 4M 窗口 / 中段编辑），压缩至 ${formatBytes(
+          s.wire_up_bytes,
+        )}`;
   }
   if (s.mode.includes('zstd')) {
-    return `首轮或整包 Zstd 压缩并写入双端缓存基准，压缩至 ${formatBytes(s.wire_up_bytes)}`;
+    return lang === 'en'
+      ? `First-turn or full-payload Zstd compression persisted as a dual-end base, compressed to ${formatBytes(
+          s.wire_up_bytes,
+        )}.`
+      : `首轮或整包 Zstd 压缩并写入双端缓存基准，压缩至 ${formatBytes(s.wire_up_bytes)}`;
   }
   if (s.mode === 'passthrough') {
-    return '请求体小于压缩阈值或非写方法，走零开销直通路径';
+    return lang === 'en'
+      ? 'Payload below compression threshold or non-mutating method; forwarded on zero-overhead passthrough.'
+      : '请求体小于压缩阈值或非写方法，走零开销直通路径';
   }
-  return `编码模式：${s.mode}`;
+  return lang === 'en' ? `Encoding mode: ${s.mode}` : `编码模式：${s.mode}`;
 }
 
-export function describeReturnMode(enc: string): string {
+export function describeReturnMode(enc: string, lang: Locale = 'zh'): string {
   if (enc.includes('zstd') && enc.includes('->gzip')) {
-    return '双向计费模式：Origin 用静态字典 zstd(sse-v1) 省回程 IN，Edge 实时流式转码 gzip (Z_SYNC_FLUSH) 省回程 OUT';
+    return lang === 'en'
+      ? 'Bidirectional mode: Origin compresses with static sse-v1 zstd dict to save return IN; Edge streams gzip (Z_SYNC_FLUSH) to save return OUT.'
+      : '双向计费模式：Origin 用静态字典 zstd(sse-v1) 省回程 IN，Edge 实时流式转码 gzip (Z_SYNC_FLUSH) 省回程 OUT';
   }
   if (enc.includes('zstd') && enc.includes('->raw')) {
-    return '双向计费模式：Origin 用 zstd(sse-v1) 压缩回程省 IN，Edge 实时解压为明文兼容未加白名单客户端';
+    return lang === 'en'
+      ? 'Bidirectional mode: Origin compresses return stream with zstd(sse-v1) to save IN; Edge decompresses to plaintext for non-whitelisted clients.'
+      : '双向计费模式：Origin 用 zstd(sse-v1) 压缩回程省 IN，Edge 实时解压为明文兼容未加白名单客户端';
   }
   if (enc === 'gzip' || enc === 'br' || enc === 'zstd') {
-    return `回程直通 ${enc} 流式压缩，客户端原生支持并已通过 Trailer/RespStats 精确核算压缩前明文字节`;
+    return lang === 'en'
+      ? `Passthrough streaming ${enc} return compression; plaintext bytes accounted via Trailer/RespStats.`
+      : `回程直通 ${enc} 流式压缩，客户端原生支持并已通过 Trailer/RespStats 精确核算压缩前明文字节`;
   }
-  return `回程原样透传（${enc}）`;
+  return lang === 'en' ? `Return stream passed through (${enc}).` : `回程原样透传（${enc}）`;
 }
 
 export function exportTracesFile(filtered: LiveTraceSample[], format: 'json' | 'csv'): void {

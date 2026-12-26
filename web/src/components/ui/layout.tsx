@@ -10,6 +10,7 @@ import {
   useState,
 } from 'react';
 import { twMerge } from 'tailwind-merge';
+import { useI18n } from '../../lib/i18n';
 
 interface LayoutContextValue {
   desktopOpen: boolean;
@@ -70,10 +71,15 @@ function AppLayoutRoot({ navbar, sidebar, navigate, children }: AppLayoutProps) 
 
 function AppLayoutMenuToggle() {
   const { mobileOpen, setMobileOpen } = useContext(LayoutContext);
+  const { bi } = useI18n();
   return (
     <Button
       isIconOnly
-      aria-label={mobileOpen ? '关闭导航菜单' : '打开导航菜单'}
+      aria-label={
+        mobileOpen
+          ? bi('关闭导航菜单', 'Close navigation menu')
+          : bi('打开导航菜单', 'Open navigation menu')
+      }
       className="lg:hidden"
       size="sm"
       variant="ghost"
@@ -177,10 +183,13 @@ function SidebarMobile({ children }: { children: ReactNode }) {
 
 function SidebarTrigger() {
   const { desktopOpen, toggleDesktop } = useContext(LayoutContext);
+  const { bi } = useI18n();
   return (
     <Button
       isIconOnly
-      aria-label={desktopOpen ? '收起侧边栏' : '展开侧边栏'}
+      aria-label={
+        desktopOpen ? bi('收起侧边栏', 'Collapse sidebar') : bi('展开侧边栏', 'Expand sidebar')
+      }
       className="hidden lg:inline-flex"
       size="sm"
       variant="ghost"

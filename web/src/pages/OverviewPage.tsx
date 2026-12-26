@@ -280,36 +280,51 @@ export function OverviewPage() {
           <Card.Header className="flex-row flex-wrap items-start justify-between gap-3">
             <div>
               <Card.Title className="text-base">
-                原始去程 vs 应用层压缩后 vs VeloGate L3 出站（KiB）
+                {bi(
+                  '原始去程 vs 应用层压缩后 vs VeloGate L3 出站（KiB）',
+                  'Raw Outbound vs Compressed Wire vs VeloGate L3 OUT (KiB)',
+                )}
               </Card.Title>
               <Card.Description>
-                60s 预聚合 Zstd 上报，零监控偷流；默认剔除同机其它服务噪声，可一键叠加整机网卡 TX。
+                {bi(
+                  '60s 预聚合 Zstd 上报，零监控偷流；默认剔除同机其它服务噪声，可一键叠加整机网卡 TX。',
+                  '60s pre-aggregated Zstd rollups with zero telemetry overhead; isolates VeloGate from co-hosted traffic with optional host NIC TX overlay.',
+                )}
               </Card.Description>
             </div>
             <div className="flex flex-wrap items-center gap-3 text-xs text-muted">
-              <LegendDot color="var(--chart-1)" label="原始去程" />
-              <LegendDot color="var(--chart-2)" label="压缩后应用层" />
-              <LegendDot color="var(--chart-3)" label="VeloGate L3 出站" />
-              {showHostNic ? <LegendDot color="var(--chart-4)" label="整机网卡 TX" /> : null}
+              <LegendDot color="var(--chart-1)" label={bi('原始去程', 'Raw Up')} />
+              <LegendDot color="var(--chart-2)" label={bi('压缩后应用层', 'Compressed Wire')} />
+              <LegendDot color="var(--chart-3)" label={bi('VeloGate L3 出站', 'VeloGate L3 OUT')} />
+              {showHostNic ? (
+                <LegendDot color="var(--chart-4)" label={bi('整机网卡 TX', 'Host NIC TX')} />
+              ) : null}
               <Button
                 size="sm"
                 variant={showHostNic ? 'primary' : 'secondary'}
                 onPress={() => setShowHostNic((v) => !v)}
               >
-                {showHostNic ? '隐藏整机 TX' : '叠加整机 TX'}
+                {showHostNic
+                  ? bi('隐藏整机 TX', 'Hide Host TX')
+                  : bi('叠加整机 TX', 'Overlay Host TX')}
               </Button>
             </div>
           </Card.Header>
           <Card.Content>
             {isLoading ? (
               <div className="flex h-64 items-center justify-center text-sm text-muted">
-                正在加载预聚合账单数据…
+                {bi('正在加载预聚合账单数据…', 'Loading pre-aggregated billing telemetry…')}
               </div>
             ) : chartData.length === 0 ? (
               <EmptyState className="py-12">
-                <EmptyState.Title>暂无聚合流量记录</EmptyState.Title>
+                <EmptyState.Title>
+                  {bi('暂无聚合流量记录', 'No aggregated traffic yet')}
+                </EmptyState.Title>
                 <EmptyState.Description>
-                  接入前置 Edge 节点并产生 AI API 流量后，60 秒预聚合曲线将自动呈现。
+                  {bi(
+                    '接入前置 Edge 节点并产生 AI API 流量后，60 秒预聚合曲线将自动呈现。',
+                    'Onboard an Edge node and route AI API traffic to populate 60-second rollup charts.',
+                  )}
                 </EmptyState.Description>
               </EmptyState>
             ) : (
@@ -321,7 +336,7 @@ export function OverviewPage() {
                   dataKey="rawUpKiB"
                   fill="var(--chart-1)"
                   fillOpacity={0.14}
-                  name="原始去程 (KiB)"
+                  name={bi('原始去程 (KiB)', 'Raw Up (KiB)')}
                   stroke="var(--chart-1)"
                   strokeWidth={2}
                   type="monotone"
@@ -330,7 +345,7 @@ export function OverviewPage() {
                   dataKey="wireUpKiB"
                   fill="var(--chart-2)"
                   fillOpacity={0.22}
-                  name="压缩后应用层 (KiB)"
+                  name={bi('压缩后应用层 (KiB)', 'Compressed Wire (KiB)')}
                   stroke="var(--chart-2)"
                   strokeWidth={2}
                   type="monotone"
@@ -339,7 +354,7 @@ export function OverviewPage() {
                   dataKey="l3EstKiB"
                   fill="var(--chart-3)"
                   fillOpacity={0.12}
-                  name="VeloGate L3 出站 (KiB)"
+                  name={bi('VeloGate L3 出站 (KiB)', 'VeloGate L3 OUT (KiB)')}
                   stroke="var(--chart-3)"
                   strokeDasharray="4 4"
                   strokeWidth={1.8}
@@ -350,7 +365,7 @@ export function OverviewPage() {
                     dataKey="nicTxKiB"
                     fill="var(--chart-4)"
                     fillOpacity={0.08}
-                    name="整机网卡 TX (KiB)"
+                    name={bi('整机网卡 TX (KiB)', 'Host NIC TX (KiB)')}
                     stroke="var(--chart-4)"
                     strokeDasharray="2 3"
                     strokeWidth={1.5}
@@ -365,15 +380,22 @@ export function OverviewPage() {
 
         <Card className="rounded-2xl">
           <Card.Header>
-            <Card.Title className="text-base">节点去程流量对比（MiB）</Card.Title>
-            <Card.Description>原始去程 vs 线上传输</Card.Description>
+            <Card.Title className="text-base">
+              {bi('节点去程流量对比（MiB）', 'Node Outbound Comparison (MiB)')}
+            </Card.Title>
+            <Card.Description>
+              {bi('原始去程 vs 线上传输', 'Raw Outbound vs Wire')}
+            </Card.Description>
           </Card.Header>
           <Card.Content>
             {lbChartData.length === 0 ? (
               <EmptyState className="py-12">
-                <EmptyState.Title>暂无节点排行</EmptyState.Title>
+                <EmptyState.Title>{bi('暂无节点排行', 'No nodes reported yet')}</EmptyState.Title>
                 <EmptyState.Description>
-                  前往「节点管理」生成一次性 Bootstrap Token 接入节点。
+                  {bi(
+                    '前往「节点管理」生成一次性 Bootstrap Token 接入节点。',
+                    'Go to Nodes to generate a one-time Bootstrap Token and onboard an Edge node.',
+                  )}
                 </EmptyState.Description>
               </EmptyState>
             ) : (
@@ -384,13 +406,13 @@ export function OverviewPage() {
                 <BarChart.Bar
                   dataKey="rawMiB"
                   fill="var(--chart-1)"
-                  name="原始 (MiB)"
+                  name={bi('原始 (MiB)', 'Raw (MiB)')}
                   radius={[6, 6, 0, 0]}
                 />
                 <BarChart.Bar
                   dataKey="wireMiB"
                   fill="var(--chart-2)"
-                  name="线上 (MiB)"
+                  name={bi('线上 (MiB)', 'Wire (MiB)')}
                   radius={[6, 6, 0, 0]}
                 />
                 <BarChart.Tooltip content={<BarChart.TooltipContent />} />
@@ -404,28 +426,42 @@ export function OverviewPage() {
       <Card className="rounded-2xl">
         <Card.Header>
           <Card.Title className="flex items-center gap-2 text-base">
-            <Server className="size-4 text-muted" />单 / 双向计费节点省流效率榜
+            <Server className="size-4 text-muted" />
+            {bi('单 / 双向计费节点省流效率榜', 'Node Efficiency Leaderboard (OUT / IN+OUT)')}
           </Card.Title>
         </Card.Header>
         <Card.Content>
           {(data?.leaderboard ?? []).length === 0 ? (
             <div className="py-6 text-center text-sm text-muted">
-              当前时间窗内暂无节点上报数据。
+              {bi(
+                '当前时间窗内暂无节点上报数据。',
+                'No node telemetry reported in the selected time range.',
+              )}
             </div>
           ) : (
             <div className="overflow-x-auto">
               <table className="w-full text-left text-sm">
                 <thead>
                   <tr className="border-b border-border text-xs text-muted">
-                    <th className="py-2.5 pr-4 font-medium">节点名称</th>
-                    <th className="py-2.5 pr-4 font-medium">计费模式</th>
-                    <th className="py-2.5 pr-4 font-medium">状态</th>
-                    <th className="py-2.5 pr-4 text-right font-medium">请求数</th>
-                    <th className="py-2.5 pr-4 text-right font-medium">去程原始 → 线上</th>
-                    <th className="py-2.5 pr-4 text-right font-medium">去程压缩比 (综合/稳态)</th>
-                    <th className="py-2.5 pr-4 text-right font-medium">回程 (明文 → 客端 OUT)</th>
-                    <th className="py-2.5 pr-4 text-right font-medium">VG L3 / 整机 TX</th>
-                    <th className="py-2.5 text-right font-medium">409 / 重传</th>
+                    <th className="py-2.5 pr-4 font-medium">{bi('节点名称', 'Node')}</th>
+                    <th className="py-2.5 pr-4 font-medium">{bi('计费模式', 'Billing')}</th>
+                    <th className="py-2.5 pr-4 font-medium">{bi('状态', 'Status')}</th>
+                    <th className="py-2.5 pr-4 text-right font-medium">{bi('请求数', 'Reqs')}</th>
+                    <th className="py-2.5 pr-4 text-right font-medium">
+                      {bi('去程原始 → 线上', 'Outbound Raw → Wire')}
+                    </th>
+                    <th className="py-2.5 pr-4 text-right font-medium">
+                      {bi('去程压缩比 (综合/稳态)', 'Ratio (All / Steady)')}
+                    </th>
+                    <th className="py-2.5 pr-4 text-right font-medium">
+                      {bi('回程 (明文 → 客端 OUT)', 'Return (Raw → Client OUT)')}
+                    </th>
+                    <th className="py-2.5 pr-4 text-right font-medium">
+                      {bi('VG L3 / 整机 TX', 'VG L3 / Host TX')}
+                    </th>
+                    <th className="py-2.5 text-right font-medium">
+                      {bi('409 / 重传', '409 / Retrans')}
+                    </th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-border/60 tabular-nums">
@@ -438,7 +474,9 @@ export function OverviewPage() {
                           size="sm"
                           variant="soft"
                         >
-                          {row.billing_mode === 'bidirectional' ? '双向 IN+OUT' : '单向 OUT'}
+                          {row.billing_mode === 'bidirectional'
+                            ? bi('双向 IN+OUT', 'Bidirectional')
+                            : bi('单向 OUT', 'Out-Only')}
                         </Chip>
                       </td>
                       <td className="py-3 pr-4">

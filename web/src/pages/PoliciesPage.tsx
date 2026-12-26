@@ -98,12 +98,20 @@ export function PoliciesPage() {
         br_ua_whitelist: splitLines(brUaText),
         zstd_ua_whitelist: splitLines(zstdUaText),
       };
-      return api.savePolicy(summary.trim() || '热更新全局策略', next);
+      return api.savePolicy(
+        summary.trim() || bi('热更新全局策略', 'Hot-reload global policy'),
+        next,
+      );
     },
     onSuccess: (res) => {
       qc.invalidateQueries({ queryKey: ['policies'] });
       setSummary('');
-      flash(`策略 v${res.snapshot.version} 已发布并热推至 ${res.pushed_nodes} 台在线节点`);
+      flash(
+        bi(
+          `策略 v${res.snapshot.version} 已发布并热推至 ${res.pushed_nodes} 台在线节点`,
+          `Policy v${res.snapshot.version} published and pushed to ${res.pushed_nodes} online node(s)`,
+        ),
+      );
     },
   });
 
@@ -121,7 +129,12 @@ export function PoliciesPage() {
       setKeyInput('');
       setKeyLabel('');
       setKeyNote('');
-      flash(`API Key 熔断规则已秒级推送至 ${res.pushed_nodes} 台节点（v${res.snapshot.version}）`);
+      flash(
+        bi(
+          `API Key 熔断规则已秒级推送至 ${res.pushed_nodes} 台节点（v${res.snapshot.version}）`,
+          `API key override pushed to ${res.pushed_nodes} node(s) (v${res.snapshot.version})`,
+        ),
+      );
     },
   });
 
@@ -129,7 +142,12 @@ export function PoliciesPage() {
     mutationFn: (hash: string) => api.deleteKeyOverride(hash),
     onSuccess: (res) => {
       qc.invalidateQueries({ queryKey: ['policies'] });
-      flash(`已移除熔断规则并同步至 ${res.pushed_nodes} 台节点（v${res.snapshot.version}）`);
+      flash(
+        bi(
+          `已移除熔断规则并同步至 ${res.pushed_nodes} 台节点（v${res.snapshot.version}）`,
+          `Removed override and synced to ${res.pushed_nodes} node(s) (v${res.snapshot.version})`,
+        ),
+      );
     },
   });
 
@@ -137,7 +155,12 @@ export function PoliciesPage() {
     mutationFn: (ver: number) => api.rollbackPolicy(ver),
     onSuccess: (res) => {
       qc.invalidateQueries({ queryKey: ['policies'] });
-      flash(`已一键回滚并下发新版本 v${res.snapshot.version}（推送 ${res.pushed_nodes} 台节点）`);
+      flash(
+        bi(
+          `已一键回滚并下发新版本 v${res.snapshot.version}（推送 ${res.pushed_nodes} 台节点）`,
+          `Rolled back and deployed v${res.snapshot.version} to ${res.pushed_nodes} node(s)`,
+        ),
+      );
     },
   });
 
@@ -145,10 +168,12 @@ export function PoliciesPage() {
     mutationFn: () => {
       setPwdErr(null);
       if (newPwd.length < 10) {
-        throw new Error('新密码长度至少 10 位');
+        throw new Error(
+          bi('新密码长度至少 10 位', 'New password must be at least 10 characters long'),
+        );
       }
       if (newPwd !== confirmPwd) {
-        throw new Error('两次输入的新密码不一致');
+        throw new Error(bi('两次输入的新密码不一致', 'New passwords do not match'));
       }
       return api.changePassword(oldPwd, newPwd);
     },
@@ -157,10 +182,17 @@ export function PoliciesPage() {
       setNewPwd('');
       setConfirmPwd('');
       setPwdErr(null);
-      flash('管理员登录密码已更新，当前会话已自动刷新');
+      flash(
+        bi(
+          '管理员登录密码已更新，当前会话已自动刷新',
+          'Admin password updated; active session refreshed',
+        ),
+      );
     },
     onError: (err) => {
-      setPwdErr(err instanceof Error ? err.message : '修改密码失败');
+      setPwdErr(
+        err instanceof Error ? err.message : bi('修改密码失败', 'Failed to update password'),
+      );
     },
   });
 
@@ -213,9 +245,17 @@ export function PoliciesPage() {
             )}
           </Card.Title>
           <Card.Description>
-            输入明文 Key（后端仅落盘 SHA-256 哈希，不存明文）或 <code>sha256:&lt;hex&gt;</code>
-            ，秒级推送全网 Edge 强制回程明文 <code>identity</code> 或关闭去程 Delta，专治伪造官方
-            SDK UA 却不解压的二级中转。
+            {bi(
+              '输入明文 Key（后端仅落盘 SHA-256 哈希，不存明文）或 ',
+              'Enter a raw key (stored strictly as SHA-256 hash, never plaintext) or ',
+            )}
+            <code>sha256:&lt;hex&gt;</code>
+            {bi('，秒级推送全网 Edge 强制回程明文 ', ' to immediately push plaintext return ')}
+            <code>identity</code>
+            {bi(
+              ' 或关闭去程 Delta，专治伪造官方 SDK UA 却不解压的二级中转。',
+              ' or disable outbound Delta across all Edge nodes—ideal for relays spoofing official SDK User-Agents without decompressing.',
+            )}
           </Card.Description>
         </Card.Header>
         <Card.Content className="space-y-4">
@@ -227,34 +267,34 @@ export function PoliciesPage() {
               onChange={setKeyInput}
             >
               <Label>API Key / sha256:...</Label>
-              <Input fullWidth placeholder="sk-... 或 sha256:..." />
+              <Input fullWidth placeholder={bi('sk-... 或 sha256:...', 'sk-... or sha256:...')} />
             </TextField>
             <TextField name="key-label" value={keyLabel} onChange={setKeyLabel}>
-              <Label>租户标签</Label>
-              <Input fullWidth placeholder="例如：某二级中转" />
+              <Label>{bi('租户标签', 'Tenant Label')}</Label>
+              <Input fullWidth placeholder={bi('例如：某二级中转', 'e.g. downstream-relay')} />
             </TextField>
             <div className="flex flex-col gap-1.5">
-              <Label>回程压缩</Label>
+              <Label>{bi('回程压缩', 'Return Compression')}</Label>
               <Segment
-                aria-label="回程压缩策略"
+                aria-label={bi('回程压缩策略', 'Return compression override')}
                 selectedKey={forceRet}
                 size="sm"
                 onSelectionChange={(k) => setForceRet(String(k) as OverrideMode)}
               >
-                <Segment.Item id="off">强制明文</Segment.Item>
-                <Segment.Item id="auto">跟随白名单</Segment.Item>
+                <Segment.Item id="off">{bi('强制明文', 'Force Plaintext')}</Segment.Item>
+                <Segment.Item id="auto">{bi('跟随白名单', 'Whitelist')}</Segment.Item>
               </Segment>
             </div>
             <div className="flex flex-col gap-1.5">
-              <Label>去程 Delta</Label>
+              <Label>{bi('去程 Delta', 'Outbound Delta')}</Label>
               <Segment
-                aria-label="去程 Delta 策略"
+                aria-label={bi('去程 Delta 策略', 'Outbound Delta override')}
                 selectedKey={forceDelta}
                 size="sm"
                 onSelectionChange={(k) => setForceDelta(String(k) as OverrideMode)}
               >
-                <Segment.Item id="auto">正常开启</Segment.Item>
-                <Segment.Item id="off">禁用 Delta</Segment.Item>
+                <Segment.Item id="auto">{bi('正常开启', 'Auto')}</Segment.Item>
+                <Segment.Item id="off">{bi('禁用 Delta', 'Disable')}</Segment.Item>
               </Segment>
             </div>
           </div>
@@ -266,7 +306,13 @@ export function PoliciesPage() {
               value={keyNote}
               onChange={setKeyNote}
             >
-              <Input fullWidth placeholder="备注原因（可选，如：下游中转 SSE 解压异常）" />
+              <Input
+                fullWidth
+                placeholder={bi(
+                  '备注原因（可选，如：下游中转 SSE 解压异常）',
+                  'Reason note (optional, e.g. downstream relay fails SSE gzip)',
+                )}
+              />
             </TextField>
             <Button
               isDisabled={!keyInput.trim() || addKeyMut.isPending}
@@ -275,7 +321,9 @@ export function PoliciesPage() {
               onPress={() => addKeyMut.mutate()}
             >
               <ShieldBan className="size-4" />
-              {addKeyMut.isPending ? '推送中…' : '立即熔断并推送全网'}
+              {addKeyMut.isPending
+                ? bi('推送中…', 'Pushing…')
+                : bi('立即熔断并推送全网', 'Apply Override & Push Fleet')}
             </Button>
           </div>
 
@@ -284,12 +332,12 @@ export function PoliciesPage() {
               <table className="w-full text-left text-xs">
                 <thead>
                   <tr className="border-b border-border text-muted">
-                    <th className="py-2 pr-3">标签</th>
+                    <th className="py-2 pr-3">{bi('标签', 'Label')}</th>
                     <th className="py-2 pr-3">Key SHA-256</th>
-                    <th className="py-2 pr-3">回程压缩</th>
-                    <th className="py-2 pr-3">去程 Delta</th>
-                    <th className="py-2 pr-3">备注</th>
-                    <th className="py-2 text-right">操作</th>
+                    <th className="py-2 pr-3">{bi('回程压缩', 'Return')}</th>
+                    <th className="py-2 pr-3">{bi('去程 Delta', 'Outbound Delta')}</th>
+                    <th className="py-2 pr-3">{bi('备注', 'Note')}</th>
+                    <th className="py-2 text-right">{bi('操作', 'Action')}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-border/60">
@@ -305,7 +353,9 @@ export function PoliciesPage() {
                           size="sm"
                           variant="soft"
                         >
-                          {rule.force_return_encoding === 'off' ? '强制明文' : '自动'}
+                          {rule.force_return_encoding === 'off'
+                            ? bi('强制明文', 'Force Plaintext')
+                            : bi('自动', 'Auto')}
                         </Chip>
                       </td>
                       <td className="py-2.5 pr-3">
@@ -314,7 +364,7 @@ export function PoliciesPage() {
                           size="sm"
                           variant="soft"
                         >
-                          {rule.force_delta === 'off' ? '禁用' : '自动'}
+                          {rule.force_delta === 'off' ? bi('禁用', 'Disabled') : bi('自动', 'Auto')}
                         </Chip>
                       </td>
                       <td className="py-2.5 pr-3 text-muted">{rule.note || '—'}</td>
@@ -326,7 +376,7 @@ export function PoliciesPage() {
                           onPress={() => delKeyMut.mutate(rule.key_hash)}
                         >
                           <Trash2 className="size-3.5 text-danger" />
-                          解除
+                          {bi('解除', 'Remove')}
                         </Button>
                       </td>
                     </tr>
@@ -336,7 +386,10 @@ export function PoliciesPage() {
             </div>
           ) : (
             <div className="rounded-xl bg-surface-secondary/40 px-3 py-2.5 text-xs text-muted">
-              当前无熔断 Key，所有租户均按下方全局白名单与计费矩阵运行。
+              {bi(
+                '当前无熔断 Key，所有租户均按下方全局白名单与计费矩阵运行。',
+                'No active API key overrides. All tenants follow the global whitelist and billing matrix below.',
+              )}
             </div>
           )}
         </Card.Content>
@@ -353,7 +406,10 @@ export function PoliciesPage() {
                 {bi('）', ')')}
               </Card.Title>
               <Card.Description>
-                保存后自动生成新版本号并经 WSS 推送全网在线 Edge，无需 reload Nginx。
+                {bi(
+                  '保存后自动生成新版本号并经 WSS 推送全网在线 Edge，无需 reload Nginx。',
+                  'Saving publishes a new version over WSS to all online Edge nodes with zero Nginx reloads.',
+                )}
               </Card.Description>
             </div>
             {draft ? (
@@ -364,7 +420,7 @@ export function PoliciesPage() {
                 <Switch.Control>
                   <Switch.Thumb />
                 </Switch.Control>
-                <span className="text-xs font-medium">全局旁路保底</span>
+                <span className="text-xs font-medium">{bi('全局旁路保底', 'Global Bypass')}</span>
               </Switch>
             ) : null}
           </Card.Header>
@@ -377,7 +433,7 @@ export function PoliciesPage() {
                     value={String(draft.min_compress_bytes)}
                     onChange={(v) => setDraft({ ...draft, min_compress_bytes: Number(v) || 0 })}
                   >
-                    <Label>去程压缩阈值 (B)</Label>
+                    <Label>{bi('去程压缩阈值 (B)', 'Min Compress Bytes')}</Label>
                     <Input fullWidth type="number" />
                   </TextField>
                   <TextField
@@ -393,7 +449,7 @@ export function PoliciesPage() {
                     value={String(draft.compress_concurrency)}
                     onChange={(v) => setDraft({ ...draft, compress_concurrency: Number(v) || 2 })}
                   >
-                    <Label>压缩并发槽位</Label>
+                    <Label>{bi('压缩并发槽位', 'Compress Concurrency')}</Label>
                     <Input fullWidth type="number" />
                   </TextField>
                   <TextField
@@ -401,7 +457,7 @@ export function PoliciesPage() {
                     value={String(draft.gzip_level)}
                     onChange={(v) => setDraft({ ...draft, gzip_level: Number(v) || 1 })}
                   >
-                    <Label>SSE Gzip 压缩级别</Label>
+                    <Label>{bi('SSE Gzip 压缩级别', 'SSE Gzip Level')}</Label>
                     <Input fullWidth type="number" />
                   </TextField>
                 </div>
@@ -411,7 +467,10 @@ export function PoliciesPage() {
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
                       <Sparkles className="size-3.5 text-accent" />
-                      M3 极致省流：FastCDC 混合分块 · SSE 微批合包 · 静态字典 sse-v1
+                      {bi(
+                        'M3 极致省流：FastCDC 混合分块 · SSE 微批合包 · 静态字典 sse-v1',
+                        'M3 Extreme Optimization: FastCDC Hybrid Chunking · SSE Micro-Batching · sse-v1 Static Dict',
+                      )}
                     </div>
                     <div className="flex flex-wrap items-center gap-4">
                       <Switch
@@ -421,7 +480,9 @@ export function PoliciesPage() {
                         <Switch.Control>
                           <Switch.Thumb />
                         </Switch.Control>
-                        <span className="text-xs">FastCDC 混合分块</span>
+                        <span className="text-xs">
+                          {bi('FastCDC 混合分块', 'FastCDC Chunking')}
+                        </span>
                       </Switch>
                       <Switch
                         isSelected={draft.resp_dict_enabled}
@@ -430,7 +491,9 @@ export function PoliciesPage() {
                         <Switch.Control>
                           <Switch.Thumb />
                         </Switch.Control>
-                        <span className="text-xs">回程静态字典 sse-v1</span>
+                        <span className="text-xs">
+                          {bi('回程静态字典 sse-v1', 'Return Static Dict sse-v1')}
+                        </span>
                       </Switch>
                     </div>
                   </div>
@@ -443,7 +506,9 @@ export function PoliciesPage() {
                         setDraft({ ...draft, sse_batch_max_delay_ms: Number(v) || 0 })
                       }
                     >
-                      <Label>SSE 微批延迟窗 (ms，0=关闭)</Label>
+                      <Label>
+                        {bi('SSE 微批延迟窗 (ms，0=关闭)', 'SSE Batch Max Delay (ms, 0=off)')}
+                      </Label>
                       <Input fullWidth type="number" />
                     </TextField>
                     <TextField
@@ -453,7 +518,7 @@ export function PoliciesPage() {
                         setDraft({ ...draft, sse_batch_max_bytes: Number(v) || 1536 })
                       }
                     >
-                      <Label>SSE 微批字节阈值 (B)</Label>
+                      <Label>{bi('SSE 微批字节阈值 (B)', 'SSE Batch Max Bytes')}</Label>
                       <Input fullWidth type="number" />
                     </TextField>
                     <TextField
@@ -466,20 +531,30 @@ export function PoliciesPage() {
                         })
                       }
                     >
-                      <Label>SSE 心跳降频间隔 (s)</Label>
+                      <Label>{bi('SSE 心跳降频间隔 (s)', 'SSE Keepalive Interval (s)')}</Label>
                       <Input fullWidth type="number" />
                     </TextField>
                   </div>
                 </div>
 
                 <TextField name="ua-whitelist" value={uaText} onChange={setUaText}>
-                  <Label>回程安全流式 Gzip UA 白名单（每行一条 Glob 规则）</Label>
+                  <Label>
+                    {bi(
+                      '回程安全流式 Gzip UA 白名单（每行一条 Glob 规则）',
+                      'Safe Streaming Gzip Return UA Whitelist (one glob per line)',
+                    )}
+                  </Label>
                   <TextArea fullWidth className="min-h-24 font-mono text-xs" />
                 </TextField>
 
                 <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
                   <TextField name="br-ua-whitelist" value={brUaText} onChange={setBrUaText}>
-                    <Label>独立实测流式 Brotli (br) UA 白名单（默认留空更稳妥）</Label>
+                    <Label>
+                      {bi(
+                        '独立实测流式 Brotli (br) UA 白名单（默认留空更稳妥）',
+                        'Verified Streaming Brotli (br) UA Whitelist (leave empty unless tested)',
+                      )}
+                    </Label>
                     <TextArea
                       fullWidth
                       className="min-h-16 font-mono text-xs"
@@ -487,7 +562,12 @@ export function PoliciesPage() {
                     />
                   </TextField>
                   <TextField name="zstd-ua-whitelist" value={zstdUaText} onChange={setZstdUaText}>
-                    <Label>独立实测流式 Zstd UA 白名单（默认留空更稳妥）</Label>
+                    <Label>
+                      {bi(
+                        '独立实测流式 Zstd UA 白名单（默认留空更稳妥）',
+                        'Verified Streaming Zstd UA Whitelist (leave empty unless tested)',
+                      )}
+                    </Label>
                     <TextArea
                       fullWidth
                       className="min-h-16 font-mono text-xs"
@@ -501,16 +581,22 @@ export function PoliciesPage() {
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
                       <Network className="size-3.5 text-accent" />
-                      多源站一致性哈希池 &amp; origin-link 复用长隧道（留空沿用各 Edge 本地配置）
+                      {bi(
+                        '多源站一致性哈希池 & origin-link 复用长隧道（留空沿用各 Edge 本地配置）',
+                        'Multi-Origin HRW Pool & origin-link Tunnel (empty keeps local Edge config)',
+                      )}
                     </div>
                     <Chip color="accent" size="sm" variant="soft">
-                      HRW 一致性哈希 + 故障自动摘除
+                      {bi('HRW 一致性哈希 + 故障自动摘除', 'HRW Hashing + Auto Ejection')}
                     </Chip>
                   </div>
 
                   <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-5">
                     <TextField name="orig-id" value={newOrigId} onChange={setNewOrigId}>
-                      <Input fullWidth placeholder="源站 ID (origin-us-01)" />
+                      <Input
+                        fullWidth
+                        placeholder={bi('源站 ID (origin-us-01)', 'Origin ID (origin-us-01)')}
+                      />
                     </TextField>
                     <TextField
                       className="lg:col-span-2"
@@ -521,7 +607,7 @@ export function PoliciesPage() {
                       <Input fullWidth placeholder="https://origin1.example.com:9443" />
                     </TextField>
                     <select
-                      aria-label="传输后端"
+                      aria-label={bi('传输后端', 'Transport backend')}
                       className="h-9 rounded-xl border border-border bg-surface px-2.5 text-xs text-foreground"
                       value={newOrigTransport}
                       onChange={(e) => setNewOrigTransport(e.target.value as OriginTransportMode)}
@@ -533,14 +619,14 @@ export function PoliciesPage() {
                     <div className="flex gap-1.5">
                       <Input
                         className="w-16"
-                        placeholder="权重"
+                        placeholder={bi('权重', 'Weight')}
                         type="number"
                         value={newOrigWeight}
                         onChange={(e) => setNewOrigWeight(e.target.value)}
                       />
                       <Button size="sm" variant="secondary" onPress={addOriginRow}>
                         <Plus className="size-3.5" />
-                        添加
+                        {bi('添加', 'Add')}
                       </Button>
                     </div>
                   </div>
@@ -548,7 +634,10 @@ export function PoliciesPage() {
                     <TextField name="orig-quic" value={newOrigQuic} onChange={setNewOrigQuic}>
                       <Input
                         fullWidth
-                        placeholder="QUIC UDP 地址（例如 origin1.example.com:9444）"
+                        placeholder={bi(
+                          'QUIC UDP 地址（例如 origin1.example.com:9444）',
+                          'QUIC UDP address (e.g. origin1.example.com:9444)',
+                        )}
                       />
                     </TextField>
                   ) : null}
@@ -569,7 +658,9 @@ export function PoliciesPage() {
                             {o.quic_addr ? (
                               <span className="text-[11px] text-muted">UDP {o.quic_addr}</span>
                             ) : null}
-                            <span className="text-muted">权重 {o.weight}</span>
+                            <span className="text-muted">
+                              {bi('权重', 'weight')} {o.weight}
+                            </span>
                           </div>
                           <Button size="sm" variant="ghost" onPress={() => removeOriginRow(o.id)}>
                             <Trash2 className="size-3.5 text-danger" />
@@ -589,7 +680,10 @@ export function PoliciesPage() {
                   >
                     <Input
                       fullWidth
-                      placeholder="本次变更摘要（可选，例如：开启 15ms SSE 微批与 FastCDC）"
+                      placeholder={bi(
+                        '本次变更摘要（可选，例如：开启 15ms SSE 微批与 FastCDC）',
+                        'Change summary (optional, e.g. Enable 15ms SSE batching & FastCDC)',
+                      )}
                     />
                   </TextField>
                   <Button
@@ -599,7 +693,9 @@ export function PoliciesPage() {
                     onPress={() => saveMut.mutate()}
                   >
                     <Save className="size-4" />
-                    {saveMut.isPending ? '保存并推送…' : '保存并热推全网'}
+                    {saveMut.isPending
+                      ? bi('保存并推送…', 'Saving & Pushing…')
+                      : bi('保存并热推全网', 'Save & Hot-Push Fleet')}
                   </Button>
                 </div>
               </>
@@ -612,7 +708,7 @@ export function PoliciesPage() {
           <Card.Header>
             <Card.Title className="flex items-center gap-2 text-base">
               <History className="size-4 text-muted" />
-              配置版本历史与一键回滚
+              {bi('配置版本历史与一键回滚', 'Version History & One-Click Rollback')}
             </Card.Title>
           </Card.Header>
           <Card.Content>
@@ -632,7 +728,11 @@ export function PoliciesPage() {
                       <p className="text-xs text-foreground/90">{rec.summary}</p>
                       <div className="flex items-center justify-between pt-0.5 text-[11px] text-muted">
                         <span>
-                          by {rec.created_by} · 熔断 {rec.snapshot.key_overrides.length} 条
+                          by {rec.created_by} ·{' '}
+                          {bi(
+                            `熔断 ${rec.snapshot.key_overrides.length} 条`,
+                            `${rec.snapshot.key_overrides.length} override(s)`,
+                          )}
                         </span>
                         {idx > 0 ? (
                           <Button
@@ -642,11 +742,11 @@ export function PoliciesPage() {
                             onPress={() => rollbackMut.mutate(rec.version)}
                           >
                             <RotateCcw className="size-3" />
-                            回滚
+                            {bi('回滚', 'Rollback')}
                           </Button>
                         ) : (
                           <Chip color="success" size="sm" variant="soft">
-                            当前生效
+                            {bi('当前生效', 'Active')}
                           </Chip>
                         )}
                       </div>
@@ -670,23 +770,37 @@ export function PoliciesPage() {
             )}
           </Card.Title>
           <Card.Description>
-            支持在线轮换控制台密码（至少 10 位）；公网登录接口内置按 IP 防爆破限流与 HTTPS Secure
-            Cookie。
+            {bi(
+              '支持在线轮换控制台密码（至少 10 位）；公网登录接口内置按 IP 防爆破限流与 HTTPS Secure Cookie。',
+              'Rotate console credentials online (minimum 10 characters); public login enforces per-IP rate limiting and HTTPS Secure cookies.',
+            )}
           </Card.Description>
         </Card.Header>
         <Card.Content className="space-y-3">
           <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
             <TextField name="old-pwd" value={oldPwd} onChange={setOldPwd}>
-              <Label>当前密码</Label>
-              <Input fullWidth placeholder="输入当前登录密码" type="password" />
+              <Label>{bi('当前密码', 'Current Password')}</Label>
+              <Input
+                fullWidth
+                placeholder={bi('输入当前登录密码', 'Enter current password')}
+                type="password"
+              />
             </TextField>
             <TextField name="new-pwd" value={newPwd} onChange={setNewPwd}>
-              <Label>新密码（至少 10 位）</Label>
-              <Input fullWidth placeholder="建议字母 + 数字 + 符号" type="password" />
+              <Label>{bi('新密码（至少 10 位）', 'New Password (min 10 chars)')}</Label>
+              <Input
+                fullWidth
+                placeholder={bi('建议字母 + 数字 + 符号', 'Letters + digits + symbols')}
+                type="password"
+              />
             </TextField>
             <TextField name="confirm-pwd" value={confirmPwd} onChange={setConfirmPwd}>
-              <Label>确认新密码</Label>
-              <Input fullWidth placeholder="再次输入新密码" type="password" />
+              <Label>{bi('确认新密码', 'Confirm New Password')}</Label>
+              <Input
+                fullWidth
+                placeholder={bi('再次输入新密码', 'Re-enter new password')}
+                type="password"
+              />
             </TextField>
           </div>
           {pwdErr ? (
@@ -700,7 +814,9 @@ export function PoliciesPage() {
               onPress={() => pwdMut.mutate()}
             >
               <KeyRound className="size-3.5" />
-              {pwdMut.isPending ? '正在更新…' : '更新管理员密码'}
+              {pwdMut.isPending
+                ? bi('正在更新…', 'Updating…')
+                : bi('更新管理员密码', 'Update Admin Password')}
             </Button>
           </div>
         </Card.Content>

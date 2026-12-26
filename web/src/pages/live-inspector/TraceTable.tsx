@@ -8,35 +8,48 @@ import {
   formatRatio,
   formatTimeShort,
 } from '../../lib/api';
+import { useI18n } from '../../lib/i18n';
 import { type ColumnId, formatDuration } from './types';
 
 export function AnomaliesTable({ events }: { events: AnomalyEvent[] }) {
+  const { bi } = useI18n();
   return (
     <Card className="rounded-2xl">
       <Card.Header>
         <Card.Title className="text-base">
-          持久化异常事件（409 回退 / 队列超时 / 高重传）
+          {bi(
+            '持久化异常事件（409 回退 / 队列超时 / 高重传）',
+            'Persisted Anomaly Events (409 Recovery / Queue Timeout / High Retransmits)',
+          )}
         </Card.Title>
         <Card.Description>
-          仅主动记录脱敏异常元数据，绝不保存 Prompt 原文或明文 API Key。
+          {bi(
+            '仅主动记录脱敏异常元数据，绝不保存 Prompt 原文或明文 API Key。',
+            'Records sanitized anomaly metadata only—never persists prompt payloads or plaintext API keys.',
+          )}
         </Card.Description>
       </Card.Header>
       <Card.Content>
         {events.length === 0 ? (
           <EmptyState className="py-10">
-            <EmptyState.Title>暂无异常事件</EmptyState.Title>
-            <EmptyState.Description>当前链路运行平稳，零异常上报。</EmptyState.Description>
+            <EmptyState.Title>{bi('暂无异常事件', 'No anomaly events')}</EmptyState.Title>
+            <EmptyState.Description>
+              {bi(
+                '当前链路运行平稳，零异常上报。',
+                'Links are healthy with zero reported anomalies.',
+              )}
+            </EmptyState.Description>
           </EmptyState>
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs">
               <thead>
                 <tr className="border-b border-border text-muted">
-                  <th className="py-2 pr-3">时间</th>
-                  <th className="py-2 pr-3">类型</th>
-                  <th className="py-2 pr-3">路径</th>
-                  <th className="py-2 pr-3">Key 指纹</th>
-                  <th className="py-2">详情</th>
+                  <th className="py-2 pr-3">{bi('时间', 'Time')}</th>
+                  <th className="py-2 pr-3">{bi('类型', 'Type')}</th>
+                  <th className="py-2 pr-3">{bi('路径', 'Path')}</th>
+                  <th className="py-2 pr-3">{bi('Key 指纹', 'Key Fingerprint')}</th>
+                  <th className="py-2">{bi('详情', 'Details')}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-border/60 font-mono">
@@ -79,26 +92,41 @@ export function LiveTraceTable({
   selectedReqId,
   onSelectSample,
 }: LiveTraceTableProps) {
+  const { bi } = useI18n();
   return (
     <Card className="rounded-2xl">
       <Card.Header className="flex-row flex-wrap items-center justify-between gap-2">
         <Card.Title className="text-base">
-          实时请求记录（展示 {filtered.length} / 已接收 {samplesTotal} 条）
+          {bi(
+            `实时请求记录（展示 ${filtered.length} / 已接收 ${samplesTotal} 条）`,
+            `Live Request Stream (Showing ${filtered.length} / Received ${samplesTotal})`,
+          )}
         </Card.Title>
         <span className="text-xs text-muted">
-          点击任意行打开「概览 / 压缩与传输链 / 性能瀑布」三标签详情抽屉
+          {bi(
+            '点击任意行打开「概览 / 压缩与传输链 / 性能瀑布」三标签详情抽屉',
+            'Click any row to open the 3-tab inspector drawer (Overview / Pipeline & Link / Waterfall)',
+          )}
         </span>
       </Card.Header>
       <Card.Content>
         {filtered.length === 0 ? (
           <EmptyState className="py-16">
             <EmptyState.Title>
-              {samplesTotal > 0 ? '没有符合筛选条件的请求' : '等待实时请求…'}
+              {samplesTotal > 0
+                ? bi('没有符合筛选条件的请求', 'No requests match active filters')
+                : bi('等待实时请求…', 'Waiting for live requests…')}
             </EmptyState.Title>
             <EmptyState.Description>
               {samplesTotal > 0
-                ? '尝试调整顶部快捷筛选胶囊或清除搜索关键词。'
-                : `发往该 Edge 节点的新请求会即时呈现（当前按需回放本地环形缓冲最近 ${backfillLimit} 条）。`}
+                ? bi(
+                    '尝试调整顶部快捷筛选胶囊或清除搜索关键词。',
+                    'Adjust the quick filter pills above or clear your search query.',
+                  )
+                : bi(
+                    `发往该 Edge 节点的新请求会即时呈现（当前按需回放本地环形缓冲最近 ${backfillLimit} 条）。`,
+                    `Incoming requests to this Edge node appear in real time (replaying last ${backfillLimit} ring-buffer samples on demand).`,
+                  )}
             </EmptyState.Description>
           </EmptyState>
         ) : (
@@ -106,27 +134,43 @@ export function LiveTraceTable({
             <table className="w-full text-left text-xs">
               <thead className="sticky top-0 z-10 bg-surface">
                 <tr className="border-b border-border text-[11px] text-muted">
-                  {visibleCols.time ? <th className="py-2.5 pr-3 font-medium">时间</th> : null}
-                  {visibleCols.status ? <th className="py-2.5 pr-3 font-medium">状态</th> : null}
+                  {visibleCols.time ? (
+                    <th className="py-2.5 pr-3 font-medium">{bi('时间', 'Time')}</th>
+                  ) : null}
+                  {visibleCols.status ? (
+                    <th className="py-2.5 pr-3 font-medium">{bi('状态', 'Status')}</th>
+                  ) : null}
                   {visibleCols.path ? (
-                    <th className="py-2.5 pr-3 font-medium">路径与编码</th>
+                    <th className="py-2.5 pr-3 font-medium">
+                      {bi('路径与编码', 'Path & Encoding')}
+                    </th>
                   ) : null}
                   {visibleCols.client ? (
-                    <th className="py-2.5 pr-3 font-medium">客户端 / Key</th>
+                    <th className="py-2.5 pr-3 font-medium">
+                      {bi('客户端 / Key', 'Client / Key')}
+                    </th>
                   ) : null}
                   {visibleCols.up ? (
-                    <th className="py-2.5 pr-3 text-right font-medium">去程 (原 → 线)</th>
+                    <th className="py-2.5 pr-3 text-right font-medium">
+                      {bi('去程 (原 → 线)', 'Outbound (Raw → Wire)')}
+                    </th>
                   ) : null}
                   {visibleCols.down ? (
-                    <th className="py-2.5 pr-3 text-right font-medium">回程 (明文 → 客端)</th>
+                    <th className="py-2.5 pr-3 text-right font-medium">
+                      {bi('回程 (明文 → 客端)', 'Return (Raw → Client)')}
+                    </th>
                   ) : null}
                   {visibleCols.perf ? (
-                    <th className="py-2.5 pr-3 text-right font-medium">性能 (总 / TTFB)</th>
+                    <th className="py-2.5 pr-3 text-right font-medium">
+                      {bi('性能 (总 / TTFB)', 'Latency (Total / TTFB)')}
+                    </th>
                   ) : null}
                   {visibleCols.transport ? (
-                    <th className="py-2.5 pr-3 text-right font-medium">传输 / RTT</th>
+                    <th className="py-2.5 pr-3 text-right font-medium">
+                      {bi('传输 / RTT', 'Transport / RTT')}
+                    </th>
                   ) : null}
-                  <th className="py-2.5 text-right font-medium">详情</th>
+                  <th className="py-2.5 text-right font-medium">{bi('详情', 'Details')}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-border/60 tabular-nums">
@@ -193,7 +237,7 @@ export function LiveTraceTable({
                             </span>
                             {item.blob_saved_bytes > 0 ? (
                               <span className="rounded bg-warning/15 px-1.5 py-0.2 font-mono text-warning">
-                                抠图 {formatBytes(item.blob_saved_bytes)}
+                                {bi('抠图', 'Blob')} {formatBytes(item.blob_saved_bytes)}
                               </span>
                             ) : null}
                           </div>
@@ -229,7 +273,7 @@ export function LiveTraceTable({
                             </span>
                           </div>
                           <div className="text-[11px] text-muted">
-                            回源 IN {formatBytes(item.wire_down_bytes)}
+                            {bi('回源 IN', 'Origin IN')} {formatBytes(item.wire_down_bytes)}
                           </div>
                         </td>
                       ) : null}
@@ -275,7 +319,7 @@ export function LiveTraceTable({
                       ) : null}
                       <td className="whitespace-nowrap py-2.5 text-right">
                         <span className="rounded-lg border border-border px-2 py-1 text-[11px] font-medium text-foreground hover:bg-surface-secondary">
-                          详情
+                          {bi('详情', 'Details')}
                         </span>
                       </td>
                     </tr>

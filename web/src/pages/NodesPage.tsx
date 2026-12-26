@@ -196,37 +196,44 @@ export function NodesPage() {
         <Card className="rounded-2xl border border-accent/30">
           <Card.Header>
             <Card.Title className="text-base">
-              新增前置节点接入向导（一次性 Bootstrap Token）
+              {bi(
+                '新增前置节点接入向导（一次性 Bootstrap Token）',
+                'Onboard Edge Node Wizard (One-Time Bootstrap Token)',
+              )}
             </Card.Title>
             <Card.Description>
-              Token 1
-              小时内有效且仅可兑换一次；节点注册成功后自动换发独立持久凭据并缓存本地策略快照。
+              {bi(
+                'Token 1 小时内有效且仅可兑换一次；节点注册成功后自动换发独立持久凭据并缓存本地策略快照。',
+                'Valid for 1 hour and single-use; after enrollment, the node receives a dedicated persistent credential and caches policy snapshots locally.',
+              )}
             </Card.Description>
           </Card.Header>
           <Card.Content className="space-y-4">
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
               <TextField name="node-name" value={nodeName} onChange={setNodeName}>
-                <Label>节点名称</Label>
+                <Label>{bi('节点名称', 'Node Name')}</Label>
                 <Input fullWidth placeholder="edge-hk-01" />
               </TextField>
               <div className="flex flex-col gap-1.5">
-                <Label>线路计费模式</Label>
+                <Label>{bi('线路计费模式', 'Billing Mode')}</Label>
                 <Segment
-                  aria-label="计费模式"
+                  aria-label={bi('计费模式', 'Billing Mode')}
                   selectedKey={billingMode}
                   size="sm"
                   onSelectionChange={(k) => setBillingMode(String(k) as BillingMode)}
                 >
-                  <Segment.Item id="out_only">单向 OUT</Segment.Item>
-                  <Segment.Item id="bidirectional">双向 IN+OUT</Segment.Item>
+                  <Segment.Item id="out_only">{bi('单向 OUT', 'Out-Only')}</Segment.Item>
+                  <Segment.Item id="bidirectional">
+                    {bi('双向 IN+OUT', 'Bidirectional')}
+                  </Segment.Item>
                 </Segment>
               </div>
               <TextField name="wan-iface" value={wanIface} onChange={setWanIface}>
-                <Label>外网网卡名</Label>
+                <Label>{bi('外网网卡名', 'WAN Interface')}</Label>
                 <Input fullWidth placeholder="eth0" />
               </TextField>
               <TextField name="edge-port" value={port} onChange={setPort}>
-                <Label>本机监听端口</Label>
+                <Label>{bi('本机监听端口', 'Listen Port')}</Label>
                 <Input fullWidth placeholder="18080" />
               </TextField>
             </div>
@@ -238,10 +245,12 @@ export function NodesPage() {
                 variant="primary"
                 onPress={() => createTokenMut.mutate()}
               >
-                {createTokenMut.isPending ? '生成中…' : '生成 Token 与完整部署配置'}
+                {createTokenMut.isPending
+                  ? bi('生成中…', 'Generating…')
+                  : bi('生成 Token 与完整部署配置', 'Generate Token & Deployment Kit')}
               </Button>
               <Button size="sm" variant="tertiary" onPress={() => setShowWizard(false)}>
-                收起
+                {bi('收起', 'Close')}
               </Button>
             </div>
 
@@ -250,25 +259,34 @@ export function NodesPage() {
                 <CodeSnippetCard
                   code={bundle.edge_toml}
                   copied={copiedKey === 'toml'}
-                  title="1. edge.toml（含一次性 Bootstrap Token）"
+                  title={bi(
+                    '1. edge.toml（含一次性 Bootstrap Token）',
+                    '1. edge.toml (with one-time Bootstrap Token)',
+                  )}
                   onCopy={() => copyText('toml', bundle.edge_toml)}
                 />
                 <CodeSnippetCard
                   code={bundle.nginx_snippet}
                   copied={copiedKey === 'nginx'}
-                  title="2. 前置 Nginx 黄金片段（防缓冲 / 防 POST 重试）"
+                  title={bi(
+                    '2. 前置 Nginx 黄金片段（防缓冲 / 防 POST 重试）',
+                    '2. Edge Nginx Golden Snippet (no buffering / no POST retry)',
+                  )}
                   onCopy={() => copyText('nginx', bundle.nginx_snippet)}
                 />
                 <CodeSnippetCard
                   code={bundle.systemd_unit}
                   copied={copiedKey === 'systemd'}
-                  title="3. systemd 硬隔离单元（MemoryMax=512M）"
+                  title={bi(
+                    '3. systemd 硬隔离单元（MemoryMax=512M）',
+                    '3. systemd Hardened Unit (MemoryMax=512M)',
+                  )}
                   onCopy={() => copyText('systemd', bundle.systemd_unit)}
                 />
                 <CodeSnippetCard
                   code={bundle.start_cmd}
                   copied={copiedKey === 'cmd'}
-                  title="4. 快速前台启动命令"
+                  title={bi('4. 快速前台启动命令', '4. Quick Foreground Launch Command')}
                   onCopy={() => copyText('cmd', bundle.start_cmd)}
                 />
               </div>
@@ -283,12 +301,20 @@ export function NodesPage() {
           <Card.Content>
             <EmptyState className="py-14">
               <EmptyState.Title>
-                {nodes.length > 0 ? '没有匹配该状态的节点' : '尚未接入任何节点'}
+                {nodes.length > 0
+                  ? bi('没有匹配该状态的节点', 'No nodes match this status')
+                  : bi('尚未接入任何节点', 'No nodes onboarded yet')}
               </EmptyState.Title>
               <EmptyState.Description>
                 {nodes.length > 0
-                  ? '切换顶部状态筛选查看全部节点。'
-                  : '点击右上角「一键接入前置节点」生成配置，在贵线前置机上运行 velogate edge 即可自动注册上线。'}
+                  ? bi(
+                      '切换顶部状态筛选查看全部节点。',
+                      'Change the status filter above to view all nodes.',
+                    )
+                  : bi(
+                      '点击右上角「一键接入前置节点」生成配置，在贵线前置机上运行 velogate edge 即可自动注册上线。',
+                      'Click "Onboard Edge Node" above to generate a config and run velogate edge on your edge server.',
+                    )}
               </EmptyState.Description>
             </EmptyState>
           </Card.Content>
@@ -299,15 +325,21 @@ export function NodesPage() {
             <table className="w-full text-left text-xs">
               <thead>
                 <tr className="border-b border-border text-[11px] text-muted">
-                  <th className="py-2.5 pr-3 font-medium">节点名称 / ID</th>
-                  <th className="py-2.5 pr-3 font-medium">计费模式</th>
-                  <th className="py-2.5 pr-3 font-medium">状态</th>
+                  <th className="py-2.5 pr-3 font-medium">{bi('节点名称 / ID', 'Node / ID')}</th>
+                  <th className="py-2.5 pr-3 font-medium">{bi('计费模式', 'Billing')}</th>
+                  <th className="py-2.5 pr-3 font-medium">{bi('状态', 'Status')}</th>
                   <th className="py-2.5 pr-3 text-right font-medium">RTT</th>
-                  <th className="py-2.5 pr-3 text-right font-medium">RSS 内存</th>
-                  <th className="py-2.5 pr-3 font-medium">BaseCache 水位</th>
-                  <th className="py-2.5 pr-3 text-right font-medium">Blob 索引</th>
-                  <th className="py-2.5 pr-3 text-right font-medium">策略 / 心跳</th>
-                  <th className="py-2.5 text-right font-medium">操作</th>
+                  <th className="py-2.5 pr-3 text-right font-medium">{bi('RSS 内存', 'RSS')}</th>
+                  <th className="py-2.5 pr-3 font-medium">
+                    {bi('BaseCache 水位', 'BaseCache Usage')}
+                  </th>
+                  <th className="py-2.5 pr-3 text-right font-medium">
+                    {bi('Blob 索引', 'Blob Index')}
+                  </th>
+                  <th className="py-2.5 pr-3 text-right font-medium">
+                    {bi('策略 / 心跳', 'Policy / Heartbeat')}
+                  </th>
+                  <th className="py-2.5 text-right font-medium">{bi('操作', 'Actions')}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-border/60 tabular-nums">
@@ -332,7 +364,9 @@ export function NodesPage() {
                           size="sm"
                           variant="soft"
                         >
-                          {node.billing_mode === 'bidirectional' ? '双向 IN+OUT' : '单向 OUT'}
+                          {node.billing_mode === 'bidirectional'
+                            ? bi('双向 IN+OUT', 'Bidirectional')
+                            : bi('单向 OUT', 'Out-Only')}
                         </Chip>
                       </td>
                       <td className="py-3 pr-3">
@@ -348,7 +382,7 @@ export function NodesPage() {
                           <span className="font-medium text-foreground">{basePct}%</span>
                         </div>
                         <ProgressBar
-                          aria-label="BaseCache 水位"
+                          aria-label={bi('BaseCache 水位', 'BaseCache usage')}
                           color={basePct > 85 ? 'warning' : 'accent'}
                           size="sm"
                           value={basePct}
@@ -378,7 +412,7 @@ export function NodesPage() {
                               variant="primary"
                               onPress={() => actionMut.mutate({ id: node.id, action: 'resume' })}
                             >
-                              恢复
+                              {bi('恢复', 'Resume')}
                             </Button>
                           ) : (
                             <Button
@@ -387,7 +421,7 @@ export function NodesPage() {
                               variant="secondary"
                               onPress={() => actionMut.mutate({ id: node.id, action: 'bypass' })}
                             >
-                              旁路
+                              {bi('旁路', 'Bypass')}
                             </Button>
                           )}
                           <Button
@@ -396,7 +430,7 @@ export function NodesPage() {
                             variant="tertiary"
                             onPress={() => actionMut.mutate({ id: node.id, action: 'drain' })}
                           >
-                            排水
+                            {bi('排水', 'Drain')}
                           </Button>
                         </div>
                       </td>
@@ -433,18 +467,21 @@ export function NodesPage() {
                         size="sm"
                         variant="soft"
                       >
-                        {node.billing_mode === 'bidirectional' ? '双向 IN+OUT' : '单向 OUT'}
+                        {node.billing_mode === 'bidirectional'
+                          ? bi('双向 IN+OUT', 'Bidirectional')
+                          : bi('单向 OUT', 'Out-Only')}
                       </Chip>
                     </div>
                     <Card.Description className="font-mono text-xs">
-                      {node.id} · 策略 v{node.synced_version} · 心跳{' '}
+                      {node.id} · {bi('策略', 'Policy')} v{node.synced_version} ·{' '}
+                      {bi('心跳', 'Heartbeat')}{' '}
                       {node.last_heartbeat_ms > 0
                         ? formatTimeShort(node.last_heartbeat_ms, true)
                         : '—'}
                     </Card.Description>
                   </div>
                   <div className="text-right tabular-nums">
-                    <div className="text-xs text-muted">内核 RTT</div>
+                    <div className="text-xs text-muted">{bi('内核 RTT', 'Kernel RTT')}</div>
                     <div className="text-sm font-semibold text-foreground">
                       {s.rtt_ms > 0
                         ? `${s.rtt_ms < 1 ? s.rtt_ms.toFixed(2) : s.rtt_ms.toFixed(1)} ms`
@@ -456,19 +493,19 @@ export function NodesPage() {
                 <Card.Content className="space-y-4">
                   <div className="grid grid-cols-3 gap-3 rounded-xl bg-surface-secondary/50 p-3 text-xs tabular-nums">
                     <div>
-                      <div className="text-muted">进程 RSS</div>
+                      <div className="text-muted">{bi('进程 RSS', 'Process RSS')}</div>
                       <div className="mt-0.5 text-sm font-semibold text-foreground">
                         {formatBytes(s.rss_bytes)}
                       </div>
                     </div>
                     <div>
-                      <div className="text-muted">在途 Body</div>
+                      <div className="text-muted">{bi('在途 Body', 'In-Flight Body')}</div>
                       <div className="mt-0.5 text-sm font-semibold text-foreground">
                         {formatBytes(s.inflight_bytes)}
                       </div>
                     </div>
                     <div>
-                      <div className="text-muted">队列降级</div>
+                      <div className="text-muted">{bi('队列降级', 'Queue Bypasses')}</div>
                       <div className="mt-0.5 text-sm font-semibold text-foreground">
                         {s.queue_bypasses}
                       </div>
@@ -479,7 +516,10 @@ export function NodesPage() {
                     <div className="space-y-1">
                       <div className="flex justify-between tabular-nums">
                         <span className="text-muted">
-                          BaseCache（LZ4 压缩态 · {s.base_cache_entries} 条）
+                          {bi(
+                            `BaseCache（LZ4 压缩态 · ${s.base_cache_entries} 条）`,
+                            `BaseCache (LZ4 · ${s.base_cache_entries} entries)`,
+                          )}
                         </span>
                         <span className="font-medium text-foreground">
                           {formatBytes(s.base_cache_bytes)} / {formatBytes(s.base_cache_max_bytes)}{' '}
@@ -487,7 +527,7 @@ export function NodesPage() {
                         </span>
                       </div>
                       <ProgressBar
-                        aria-label="BaseCache 水位"
+                        aria-label={bi('BaseCache 水位', 'BaseCache usage')}
                         color={basePct > 85 ? 'warning' : 'accent'}
                         size="sm"
                         value={basePct}
@@ -500,14 +540,16 @@ export function NodesPage() {
 
                     <div className="space-y-1">
                       <div className="flex justify-between tabular-nums">
-                        <span className="text-muted">EdgeBlobIndex（零原文索引）</span>
+                        <span className="text-muted">
+                          {bi('EdgeBlobIndex（零原文索引）', 'EdgeBlobIndex (Zero-Plaintext)')}
+                        </span>
                         <span className="font-medium text-foreground">
                           {s.blob_index_entries.toLocaleString()} /{' '}
                           {s.blob_index_max_entries.toLocaleString()} ({blobPct}%)
                         </span>
                       </div>
                       <ProgressBar
-                        aria-label="BlobIndex 水位"
+                        aria-label={bi('BlobIndex 水位', 'BlobIndex usage')}
                         color="success"
                         size="sm"
                         value={blobPct}
@@ -528,7 +570,7 @@ export function NodesPage() {
                         onPress={() => actionMut.mutate({ id: node.id, action: 'resume' })}
                       >
                         <PlayCircle className="size-3.5" />
-                        恢复省流模式
+                        {bi('恢复省流模式', 'Resume Optimization')}
                       </Button>
                     ) : (
                       <Button
@@ -538,7 +580,7 @@ export function NodesPage() {
                         onPress={() => actionMut.mutate({ id: node.id, action: 'bypass' })}
                       >
                         <ShieldAlert className="size-3.5" />
-                        全量旁路保底
+                        {bi('全量旁路保底', 'Full Bypass')}
                       </Button>
                     )}
                     <Button
@@ -548,7 +590,7 @@ export function NodesPage() {
                       onPress={() => actionMut.mutate({ id: node.id, action: 'drain' })}
                     >
                       <PauseCircle className="size-3.5" />
-                      标记排水
+                      {bi('标记排水', 'Mark Draining')}
                     </Button>
                   </div>
                 </Card.Content>
@@ -572,13 +614,14 @@ function CodeSnippetCard({
   copied: boolean;
   onCopy: () => void;
 }) {
+  const { bi } = useI18n();
   return (
     <div className="flex flex-col overflow-hidden rounded-xl border border-border bg-surface-secondary/40">
       <div className="flex items-center justify-between border-b border-border px-3 py-2">
         <span className="text-xs font-medium text-foreground">{title}</span>
         <Button size="sm" variant="ghost" onPress={onCopy}>
           {copied ? <Check className="size-3.5 text-success" /> : <Copy className="size-3.5" />}
-          {copied ? '已复制' : '复制'}
+          {copied ? bi('已复制', 'Copied') : bi('复制', 'Copy')}
         </Button>
       </div>
       <pre className="max-h-56 overflow-auto p-3 font-mono text-xs leading-relaxed text-foreground/90">

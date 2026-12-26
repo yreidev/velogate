@@ -20,6 +20,7 @@ import {
   ALL_COLUMNS,
   type ColumnId,
   FIELD_FILTER_LABELS,
+  FIELD_FILTER_LABELS_EN,
   type FieldFilters,
   QUICK_PILLS,
   type QuickPillId,
@@ -92,13 +93,14 @@ export function FilterToolbar({
   onResetAllFilters,
 }: FilterToolbarProps) {
   const { lang, bi } = useI18n();
+  const fieldLabels = lang === 'en' ? FIELD_FILTER_LABELS_EN : FIELD_FILTER_LABELS;
   return (
     <>
       {/* Row 1: Primary Control Bar */}
       <div className="flex flex-wrap items-center justify-between gap-2.5">
         <div className="flex flex-wrap items-center gap-2">
           <Segment
-            aria-label="诊断模式"
+            aria-label={bi('诊断模式', 'Inspector mode')}
             selectedKey={viewMode}
             size="sm"
             onSelectionChange={(k) => onViewModeChange(String(k) as 'live' | 'anomalies')}
@@ -108,13 +110,13 @@ export function FilterToolbar({
           </Segment>
 
           <select
-            aria-label="选择目标前置节点"
+            aria-label={bi('选择目标前置节点', 'Select target Edge node')}
             className="h-8 rounded-lg border border-border bg-surface px-2.5 text-xs text-foreground"
             value={effectiveNodeId}
             onChange={(e) => onSelectNode(e.target.value)}
           >
             {nodes.length === 0 ? (
-              <option value="">暂无可用节点</option>
+              <option value="">{bi('暂无可用节点', 'No available nodes')}</option>
             ) : (
               nodes.map((n) => (
                 <option key={n.id} value={n.id}>
@@ -127,16 +129,19 @@ export function FilterToolbar({
           {viewMode === 'live' ? (
             <>
               <select
-                aria-label="按需拉取历史条数"
+                aria-label={bi('按需拉取历史条数', 'On-demand replay count')}
                 className="h-8 rounded-lg border border-border bg-surface px-2.5 text-xs text-foreground"
-                title="从 Edge 本地 5,000 条环形缓冲按需回放，离页自动停推零偷流"
+                title={bi(
+                  '从 Edge 本地 5,000 条环形缓冲按需回放，离页自动停推零偷流',
+                  'Replays on demand from Edge local 5,000-entry ring buffer; stops streaming immediately when closed',
+                )}
                 value={backfillLimit}
                 onChange={(e) => onBackfillChange(Number(e.target.value))}
               >
-                <option value={50}>缓冲回放 50 条</option>
-                <option value={200}>缓冲回放 200 条</option>
-                <option value={500}>缓冲回放 500 条</option>
-                <option value={2000}>缓冲回放 2000 条</option>
+                <option value={50}>{bi('缓冲回放 50 条', 'Replay 50')}</option>
+                <option value={200}>{bi('缓冲回放 200 条', 'Replay 200')}</option>
+                <option value={500}>{bi('缓冲回放 500 条', 'Replay 500')}</option>
+                <option value={2000}>{bi('缓冲回放 2000 条', 'Replay 2000')}</option>
               </select>
 
               <Chip color={wsConnected ? 'success' : 'default'} size="sm" variant="soft">
@@ -152,28 +157,34 @@ export function FilterToolbar({
         {viewMode === 'live' ? (
           <div className="flex flex-wrap items-center gap-1.5">
             <TextField
-              aria-label="搜索请求"
+              aria-label={bi('搜索请求', 'Search requests')}
               className="w-56"
               value={searchQuery}
               onChange={onSearchChange}
             >
-              <Input placeholder="搜索路径 / 模式 / Key / UA / ID" />
+              <Input
+                placeholder={bi(
+                  '搜索路径 / 模式 / Key / UA / ID',
+                  'Search path / mode / key / UA / ID',
+                )}
+              />
             </TextField>
 
             <select
-              aria-label="排序方式"
+              aria-label={bi('排序方式', 'Sort order')}
               className="h-8 rounded-lg border border-border bg-surface px-2.5 text-xs text-foreground"
               value={sortBy}
               onChange={(e) => onSortChange(e.target.value as SortKey)}
             >
-              <option value="newest">最新优先</option>
-              <option value="slowest">耗时最慢</option>
-              <option value="largest">原包最大</option>
-              <option value="ratio">压缩比最高</option>
+              <option value="newest">{bi('最新优先', 'Newest')}</option>
+              <option value="slowest">{bi('耗时最慢', 'Slowest')}</option>
+              <option value="largest">{bi('原包最大', 'Largest Raw')}</option>
+              <option value="ratio">{bi('压缩比最高', 'Highest Ratio')}</option>
             </select>
 
             <Button size="sm" variant="secondary" onPress={onToggleColPicker}>
-              <Columns3 className="size-3.5" />列
+              <Columns3 className="size-3.5" />
+              {bi('列', 'Cols')}
             </Button>
 
             <Button
@@ -197,12 +208,14 @@ export function FilterToolbar({
 
             <Button size="sm" variant={paused ? 'primary' : 'secondary'} onPress={onTogglePaused}>
               {paused ? <Play className="size-3.5" /> : <Pause className="size-3.5" />}
-              {paused ? '继续' : '暂停'}
+              {paused ? bi('继续', 'Resume') : bi('暂停', 'Pause')}
             </Button>
 
             <Button
               isIconOnly
-              aria-label={fullscreen ? '退出全屏' : '全屏表格'}
+              aria-label={
+                fullscreen ? bi('退出全屏', 'Exit fullscreen') : bi('全屏表格', 'Fullscreen table')
+              }
               size="sm"
               variant="secondary"
               onPress={onToggleFullscreen}
@@ -212,7 +225,7 @@ export function FilterToolbar({
 
             <Button
               isIconOnly
-              aria-label="清空列表"
+              aria-label={bi('清空列表', 'Clear list')}
               size="sm"
               variant="tertiary"
               onPress={onClearSamples}
@@ -259,7 +272,7 @@ export function FilterToolbar({
             {hasAnyFilter ? (
               <Button size="sm" variant="ghost" onPress={onResetAllFilters}>
                 <RotateCcw className="size-3" />
-                重置筛选
+                {bi('重置筛选', 'Reset Filters')}
               </Button>
             ) : null}
           </div>
@@ -268,16 +281,16 @@ export function FilterToolbar({
             <div className="flex flex-wrap items-center gap-1.5 text-xs">
               <span className="inline-flex items-center gap-1 text-muted">
                 <Filter className="size-3" />
-                字段精筛:
+                {bi('字段精筛:', 'Field Filters:')}
               </span>
               {activeFieldEntries.map(([k, v]) => (
                 <span
                   key={k}
                   className="inline-flex items-center gap-1.5 rounded-lg bg-accent/12 px-2 py-0.5 font-mono text-[11px] text-accent"
                 >
-                  {FIELD_FILTER_LABELS[k]}: {v}
+                  {fieldLabels[k]}: {v}
                   <button
-                    aria-label={`移除 ${k} 筛选`}
+                    aria-label={bi(`移除 ${k} 筛选`, `Remove ${k} filter`)}
                     className="hover:text-foreground"
                     type="button"
                     onClick={() => onClearFieldFilter(k)}
@@ -291,7 +304,7 @@ export function FilterToolbar({
 
           {showColPicker ? (
             <div className="flex flex-wrap items-center gap-2 rounded-xl border border-border bg-surface-secondary/40 px-3 py-2 text-xs">
-              <span className="text-muted">显示列:</span>
+              <span className="text-muted">{bi('显示列:', 'Columns:')}</span>
               {ALL_COLUMNS.map((col) => (
                 <label
                   key={col.id}
