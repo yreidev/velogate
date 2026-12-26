@@ -8,23 +8,23 @@ set -euo pipefail
 #   # 1. 上线前免 root 体检宿主机架构与 glibc/musl 兼容性
 #   bash install.sh --check-compat
 #
-#   # 2. 从 CNB 私有仓库安装（支持 --token 或环境变量 CNB_TOKEN）
+#   # 2. 从 GitHub 公开仓库安装（默认源，自动匹配 gnu / musl 静态包）
+#   sudo bash install.sh --role edge --version latest --source github --repo yreidev/velogate
+#
+#   # 3. 从 CNB 私有仓库安装（支持 --token 或环境变量 CNB_TOKEN）
 #   export CNB_TOKEN="your_cnb_access_token"
-#   sudo -E bash install.sh --role origin --version v0.1.1 --source cnb --repo June-Ink/velogate
+#   sudo -E bash install.sh --role origin --version latest --source cnb --repo June-Ink/velogate
 #
-#   # 3. 旧版系统（Ubuntu 20.04 / Debian 11 / CentOS 7 / Alpine）自动或强制拉取 musl 静态包
-#   sudo -E bash install.sh --role edge --version latest --libc musl --source cnb --repo June-Ink/velogate
-#
-#   # 4. 从 GitHub 私有仓库安装（支持 --token 或环境变量 GITHUB_TOKEN / GH_TOKEN）
-#   sudo bash install.sh --role edge --version latest --source github --repo <owner>/velogate --token "<ghp_...>"
+#   # 4. 旧版系统（Ubuntu 20.04 / Debian 11 / CentOS 7 / Alpine）自动或强制拉取 musl 静态包
+#   sudo -E bash install.sh --role edge --version latest --libc musl --source github --repo yreidev/velogate
 #
 #   # 5. 离线 / 本地已下载的 tarball 安装（安装前自动做静态/glibc 兼容性预检）
-#   sudo bash install.sh --role edge --tarball ./velogate-v0.1.1-linux-amd64-musl.tar.gz
+#   sudo bash install.sh --role edge --tarball ./velogate-v0.2.1-linux-amd64-musl.tar.gz
 # =============================================================================
 
 ROLE="edge"          # origin | edge | panel
-SOURCE="cnb"         # cnb | github
-REPO="${VELOGATE_REPO:-June-Ink/velogate}"
+SOURCE="github"      # github | cnb
+REPO="${VELOGATE_REPO:-yreidev/velogate}"
 VERSION="${VELOGATE_VERSION:-}"
 TOKEN=""
 LIBC_MODE="${VELOGATE_LIBC:-auto}" # auto | gnu | musl
@@ -38,8 +38,8 @@ Usage: sudo bash install.sh [OPTIONS]
 
 Options:
   --role <origin|edge|panel>  Node role to install (default: edge)
-  --source <cnb|github>       Release hosting source (default: cnb)
-  --repo <owner/repo>         Repository slug (default: June-Ink/velogate)
+  --source <github|cnb>       Release hosting source (default: github)
+  --repo <owner/repo>         Repository slug (default: yreidev/velogate)
   --version <vX.Y.Z|latest>   Release tag to install (default: latest when downloading)
   --token <token>             Access token for private CNB/GitHub repos
                               (or set env CNB_TOKEN / GITHUB_TOKEN / GH_TOKEN / VELOGATE_TOKEN)

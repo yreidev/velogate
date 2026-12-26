@@ -4,9 +4,11 @@
 
 **面向 AI API 网关的比特级无损双端省流与传输加速引擎**
 
+[![CI](https://github.com/yreidev/velogate/actions/workflows/ci.yml/badge.svg)](https://github.com/yreidev/velogate/actions/workflows/ci.yml)
+[![CodeQL](https://github.com/yreidev/velogate/actions/workflows/codeql.yml/badge.svg)](https://github.com/yreidev/velogate/actions/workflows/codeql.yml)
 [![License](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
 [![Rust](https://img.shields.io/badge/Rust-1.95%2B%20(Edition%202024)-orange.svg)](Cargo.toml)
-[![Release](https://img.shields.io/badge/Release-v0.2.0-brightgreen.svg)](CHANGELOG.md)
+[![Release](https://img.shields.io/badge/Release-v0.2.1-brightgreen.svg)](https://github.com/yreidev/velogate/releases)
 [![Platforms](https://img.shields.io/badge/Linux-amd64%20%7C%20arm64%20(gnu%20%2B%20musl)-informational.svg)](docs/DEPLOYMENT.md)
 [![Supply Chain](https://img.shields.io/badge/cargo--deny%20%2B%20audit-0%20warnings-brightgreen.svg)](deny.toml)
 
@@ -62,7 +64,7 @@ curl -N http://localhost:18080/v1/chat/completions \
 每次发布版本标签时，GitHub Actions 也会自动构建并推送原生双架构（`linux/amd64` + `linux/arm64`）容器镜像至 GHCR：
 
 ```bash
-docker pull ghcr.io/june-ink/velogate:latest
+docker pull ghcr.io/yreidev/velogate:latest
 ```
 
 ## 架构速览

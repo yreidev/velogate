@@ -4,7 +4,7 @@
 
 ## [0.2.1] - 2026-12-26
 
-首个公开发布至 GitHub（`June-Ink/velogate`）与 GHCR 的多架构版本，补齐 WebUI 全页面 100% 中英双语本地化并加固 GitHub Release / CodeQL 流水线。
+首个公开发布至 GitHub（`yreidev/velogate`）与 GHCR 的多架构版本，补齐 WebUI 全页面 100% 中英双语本地化并加固 GitHub Release / CodeQL 流水线。
 
 ### Added
 - **WebUI 全页面 100% 中英双语（`EN` / `中文`）本地化**：补齐 `OverviewPage`（图表标题/图例/系列名/节点榜表头）、`NodesPage`（接入向导/表格与卡片全字段/操作按钮）、`PoliciesPage`（熔断中心/M3 策略/源站池/版本回滚/密码轮换/Toast 提示）、`LiveInspector`（筛选栏/异常表/实时流表/三标签抽屉/QUIC & TCP 连接卡/性能瀑布）与侧边栏无障碍标签的全部英文文案，并在切换语言时同步更新 `<html lang>` 与 `document.title`；新增 Vitest 双语描述单测。

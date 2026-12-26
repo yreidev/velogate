@@ -77,19 +77,19 @@ flowchart LR
    # 先免 root 检查宿主机架构、glibc 版本及推荐安装包（可先下载 install.sh 或从仓库拷贝）
    bash install.sh --check-compat
 
-   # 方式 A：从 CNB 私有仓库安装（支持 --token 或环境变量 CNB_TOKEN，--version latest 自动解析最新版）
+   # 方式 A：从 GitHub 公开仓库安装（默认推荐，--version latest 自动解析最新版与 gnu/musl）
+   curl -fsSL https://github.com/yreidev/velogate/releases/latest/download/install.sh \
+     | sudo -E bash -s -- --role origin --version latest --source github --repo yreidev/velogate
+
+   # 方式 B：从 CNB 镜像/私有仓库安装（支持 --token 或环境变量 CNB_TOKEN）
    export CNB_TOKEN="<你的 CNB 访问令牌>"
    curl -fsSL -H "Authorization: Bearer ${CNB_TOKEN}" \
-     "https://api.cnb.cool/June-Ink/velogate/-/releases/download/v0.1.7/install.sh" \
+     "https://api.cnb.cool/June-Ink/velogate/-/releases/download/v0.2.1/install.sh" \
      -o install.sh
    sudo -E bash install.sh --role origin --version latest --source cnb --repo June-Ink/velogate
 
-   # 方式 B：从 GitHub（公开或私有仓库，私有仓传入 --token 或 export GITHUB_TOKEN=...）
-   curl -fsSL https://github.com/<owner>/velogate/releases/download/v0.1.7/install.sh \
-     | sudo -E bash -s -- --role origin --version latest --source github --repo <owner>/velogate
-
    # 方式 C：强制使用全静态 musl 包（或离线 --tarball 安装）
-   sudo -E bash install.sh --role origin --version latest --libc musl --source cnb --repo June-Ink/velogate
+   sudo -E bash install.sh --role origin --version latest --libc musl --source github --repo yreidev/velogate
    ```
 3. **编辑 `/etc/velogate/origin.toml`**：
    - 填入 `shared_secret`、`default_upstream`（本机 AI 网关地址，如 `http://127.0.0.1:3000`）；
@@ -111,11 +111,8 @@ flowchart LR
 
 1. **安装 Edge 二进制、systemd 模板与内核调优**（私有仓同样透传 `CNB_TOKEN` / `GITHUB_TOKEN`，`--libc auto` 自动匹配 `musl` 静态包）：
    ```bash
-   export CNB_TOKEN="<你的 CNB 访问令牌>"
-   curl -fsSL -H "Authorization: Bearer ${CNB_TOKEN}" \
-     "https://api.cnb.cool/June-Ink/velogate/-/releases/download/v0.1.7/install.sh" \
-     -o install.sh
-   sudo -E bash install.sh --role edge --version latest --source cnb --repo June-Ink/velogate
+   curl -fsSL https://github.com/yreidev/velogate/releases/latest/download/install.sh \
+     | sudo -E bash -s -- --role edge --version latest --source github --repo yreidev/velogate
    ```
 2. **确认外网网卡名并编辑 `/etc/velogate/edge-18080.toml`**：
    ```bash
@@ -160,10 +157,8 @@ flowchart LR
 ```bash
 # 1. 更新 /usr/local/bin/velogate（不会重启正在运行的当前槽位）
 export CNB_TOKEN="<你的 CNB 访问令牌>"
-curl -fsSL -H "Authorization: Bearer ${CNB_TOKEN}" \
-  "https://api.cnb.cool/June-Ink/velogate/-/releases/download/v0.1.7/install.sh" \
-  -o install.sh
-sudo -E bash install.sh --role edge --version latest --source cnb --repo June-Ink/velogate --no-sysctl
+curl -fsSL https://github.com/yreidev/velogate/releases/latest/download/install.sh \
+  | sudo -E bash -s -- --role edge --version latest --source github --repo yreidev/velogate --no-sysctl
 
 # 2. 自动拉起备用槽 -> 校验 /healthz -> 热切 Nginx upstream -> 同步 systemd enable/disable -> 排空旧槽 15s 后优雅停机
 sudo velogate-ab-switch /etc/nginx/conf.d/velogate-upstream.conf
