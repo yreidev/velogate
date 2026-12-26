@@ -4,11 +4,16 @@
 
 ## [Unreleased]
 
+## [0.1.7] - 2026-12-26
+
 ### Fixed
 - **修复 A/B 热切后宿主机重启导致的槽位错配 502 (`deploy/ab-switch.sh`)**：切槽重载 Nginx 后自动同步 `systemctl enable` 新活跃槽并 `systemctl disable` 旧槽位，同时将 upstream 替换正则拓宽为 `(18080|18081)`，杜绝宿主机重启拉起未指向槽位的问题。
 
+### Security
+- **开源前敏感信息体检与私密域名脱敏**：清理测试代码与文档中残留的生产面板示例域名为标准占位符 `panel.example.com`，确认全仓库零真实密码/Token/服务器 IP。
+
 ### Docs
-- **全面对齐仓库规范文档至 `v0.1.6` 实机生产态**：同步更新 `ROADMAP.md`、`docs/OBSERVABILITY.md`、`SECURITY.md`、`docs/DEPLOYMENT.md`、`docs/ARCHITECTURE.md`、`docs/PROTOCOL.md` 与 `CHANGELOG.md`。
+- **全面对齐仓库规范文档至 `v0.1.7` 实机生产态**：同步更新 `ROADMAP.md`、`docs/OBSERVABILITY.md`、`SECURITY.md`、`docs/DEPLOYMENT.md`、`docs/ARCHITECTURE.md`、`docs/PROTOCOL.md`、`README.md` 与 `CHANGELOG.md`。
 
 ## [0.1.6] - 2026-12-25
 

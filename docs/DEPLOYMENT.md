@@ -80,12 +80,12 @@ flowchart LR
    # 方式 A：从 CNB 私有仓库安装（支持 --token 或环境变量 CNB_TOKEN，--version latest 自动解析最新版）
    export CNB_TOKEN="<你的 CNB 访问令牌>"
    curl -fsSL -H "Authorization: Bearer ${CNB_TOKEN}" \
-     "https://api.cnb.cool/June-Ink/velogate/-/releases/download/v0.1.6/install.sh" \
+     "https://api.cnb.cool/June-Ink/velogate/-/releases/download/v0.1.7/install.sh" \
      -o install.sh
    sudo -E bash install.sh --role origin --version latest --source cnb --repo June-Ink/velogate
 
    # 方式 B：从 GitHub（公开或私有仓库，私有仓传入 --token 或 export GITHUB_TOKEN=...）
-   curl -fsSL https://github.com/<owner>/velogate/releases/download/v0.1.6/install.sh \
+   curl -fsSL https://github.com/<owner>/velogate/releases/download/v0.1.7/install.sh \
      | sudo -E bash -s -- --role origin --version latest --source github --repo <owner>/velogate
 
    # 方式 C：强制使用全静态 musl 包（或离线 --tarball 安装）
@@ -113,7 +113,7 @@ flowchart LR
    ```bash
    export CNB_TOKEN="<你的 CNB 访问令牌>"
    curl -fsSL -H "Authorization: Bearer ${CNB_TOKEN}" \
-     "https://api.cnb.cool/June-Ink/velogate/-/releases/download/v0.1.6/install.sh" \
+     "https://api.cnb.cool/June-Ink/velogate/-/releases/download/v0.1.7/install.sh" \
      -o install.sh
    sudo -E bash install.sh --role edge --version latest --source cnb --repo June-Ink/velogate
    ```
@@ -161,7 +161,7 @@ flowchart LR
 # 1. 更新 /usr/local/bin/velogate（不会重启正在运行的当前槽位）
 export CNB_TOKEN="<你的 CNB 访问令牌>"
 curl -fsSL -H "Authorization: Bearer ${CNB_TOKEN}" \
-  "https://api.cnb.cool/June-Ink/velogate/-/releases/download/v0.1.6/install.sh" \
+  "https://api.cnb.cool/June-Ink/velogate/-/releases/download/v0.1.7/install.sh" \
   -o install.sh
 sudo -E bash install.sh --role edge --version latest --source cnb --repo June-Ink/velogate --no-sysctl
 
@@ -190,7 +190,7 @@ sudo velogate-ab-switch /etc/nginx/conf.d/velogate-upstream.conf
 git status
 
 # 2. 打带注释的语义化标签
-git tag -a v0.1.6 -m "Release v0.1.6"
+git tag -a v0.1.7 -m "Release v0.1.7"
 
 # 3. 推送到 CNB（自动触发 CNB 双架构 Release）
 git push origin main --follow-tags
