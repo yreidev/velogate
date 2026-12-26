@@ -32,7 +32,7 @@ jobs:
 
       - name: Build WebUI for Rust rust-embed
         if: matrix.language == 'rust'
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@v6
         with:
           version: 10
 
