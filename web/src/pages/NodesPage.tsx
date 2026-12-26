@@ -1,12 +1,4 @@
-import {
-  Button,
-  Card,
-  Chip,
-  Input,
-  Label,
-  ProgressBar,
-  TextField,
-} from '@heroui/react';
+import { Button, Card, Chip, Input, Label, ProgressBar, TextField } from '@heroui/react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Check,
@@ -21,18 +13,20 @@ import {
   Table2,
 } from 'lucide-react';
 import { useState } from 'react';
+import { EmptyState, Segment } from '../components/ui';
 import {
+  type BillingMode,
+  type OnboardingBundle,
   api,
   formatBytes,
   formatTimeShort,
-  type BillingMode,
-  type OnboardingBundle,
 } from '../lib/api';
-import { EmptyState, Segment } from '../components/ui';
+import { useI18n } from '../lib/i18n';
 import { StatusChip } from './OverviewPage';
 
 export function NodesPage() {
   const qc = useQueryClient();
+  const { bi } = useI18n();
   const [showWizard, setShowWizard] = useState(false);
   const [nodeName, setNodeName] = useState('edge-hk-01');
   const [billingMode, setBillingMode] = useState<BillingMode>('out_only');
@@ -41,7 +35,9 @@ export function NodesPage() {
   const [bundle, setBundle] = useState<OnboardingBundle | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [viewLayout, setViewLayout] = useState<'cards' | 'table'>('cards');
-  const [statusFilter, setStatusFilter] = useState<'all' | 'online' | 'degraded' | 'offline'>('all');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'online' | 'degraded' | 'offline'>(
+    'all',
+  );
 
   const { data, isFetching, refetch } = useQuery({
     queryKey: ['nodes'],
@@ -84,14 +80,11 @@ export function NodesPage() {
   const totalBypasses = nodes.reduce((a, n) => a + n.runtime_stats.queue_bypasses, 0);
   const rttSamples = nodes.map((n) => n.runtime_stats.rtt_ms).filter((v) => v > 0);
   const avgRtt =
-    rttSamples.length > 0
-      ? rttSamples.reduce((a, b) => a + b, 0) / rttSamples.length
-      : 0;
+    rttSamples.length > 0 ? rttSamples.reduce((a, b) => a + b, 0) / rttSamples.length : 0;
 
   const visibleNodes = nodes.filter((n) => {
     if (statusFilter === 'online') return n.status === 'online';
-    if (statusFilter === 'degraded')
-      return n.status === 'bypass' || n.status === 'draining';
+    if (statusFilter === 'degraded') return n.status === 'bypass' || n.status === 'draining';
     if (statusFilter === 'offline') return n.status === 'offline';
     return true;
   });
@@ -100,27 +93,32 @@ export function NodesPage() {
     <div className="mx-auto flex max-w-7xl flex-col gap-5 px-5 py-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <p className="text-sm text-muted">
-          管理单向 OUT 与双向 IN+OUT 前置节点，监控 RSS / LZ4 缓存水位并执行一键旁路或排水。
+          {bi(
+            '管理单向 OUT 与双向 IN+OUT 前置节点，监控 RSS / LZ4 缓存水位并执行一键旁路或排水。',
+            'Manage unidirectional (OUT) and bidirectional (IN+OUT) Edge nodes, monitor RSS/LZ4 cache watermarks, and trigger instant bypass or drain.',
+          )}
         </p>
         <div className="flex flex-wrap items-center gap-2">
           <select
-            aria-label="按状态筛选节点"
+            aria-label={bi('按状态筛选节点', 'Filter nodes by status')}
             className="h-8 rounded-lg border border-border bg-surface px-2.5 text-xs text-foreground"
             value={statusFilter}
             onChange={(e) =>
-              setStatusFilter(
-                e.target.value as 'all' | 'online' | 'degraded' | 'offline',
-              )
+              setStatusFilter(e.target.value as 'all' | 'online' | 'degraded' | 'offline')
             }
           >
-            <option value="all">全部状态 ({nodes.length})</option>
-            <option value="online">仅在线 ({onlineCount})</option>
-            <option value="degraded">旁路 / 排水</option>
-            <option value="offline">仅离线</option>
+            <option value="all">
+              {bi('全部状态', 'All Statuses')} ({nodes.length})
+            </option>
+            <option value="online">
+              {bi('仅在线', 'Online')} ({onlineCount})
+            </option>
+            <option value="degraded">{bi('旁路 / 排水', 'Bypass / Draining')}</option>
+            <option value="offline">{bi('仅离线', 'Offline')}</option>
           </select>
 
           <Segment
-            aria-label="视图切换"
+            aria-label={bi('视图切换', 'Switch layout')}
             selectedKey={viewLayout}
             size="sm"
             onSelectionChange={(k) => setViewLayout(String(k) as 'cards' | 'table')}
@@ -128,25 +126,20 @@ export function NodesPage() {
             <Segment.Item id="cards">
               <span className="inline-flex items-center gap-1">
                 <LayoutGrid className="size-3.5" />
-                卡片
+                {bi('卡片', 'Cards')}
               </span>
             </Segment.Item>
             <Segment.Item id="table">
               <span className="inline-flex items-center gap-1">
                 <Table2 className="size-3.5" />
-                表格
+                {bi('表格', 'Table')}
               </span>
             </Segment.Item>
           </Segment>
 
-          <Button
-            isDisabled={isFetching}
-            size="sm"
-            variant="secondary"
-            onPress={() => refetch()}
-          >
+          <Button isDisabled={isFetching} size="sm" variant="secondary" onPress={() => refetch()}>
             <RefreshCw className={`size-3.5 ${isFetching ? 'animate-spin' : ''}`} />
-            刷新
+            {bi('刷新', 'Refresh')}
           </Button>
           <Button
             size="sm"
@@ -157,7 +150,7 @@ export function NodesPage() {
             }}
           >
             <Plus className="size-4" />
-            一键接入前置节点
+            {bi('一键接入前置节点', 'Onboard Edge Node')}
           </Button>
         </div>
       </div>
@@ -166,34 +159,34 @@ export function NodesPage() {
       {nodes.length > 0 ? (
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5 tabular-nums">
           <div className="rounded-2xl border border-border/80 bg-surface px-4 py-3">
-            <div className="text-[11px] text-muted">节点在线率</div>
+            <div className="text-[11px] text-muted">{bi('节点在线率', 'Online Nodes')}</div>
             <div className="mt-1 text-lg font-semibold text-foreground">
               {onlineCount} / {nodes.length}
             </div>
           </div>
           <div className="rounded-2xl border border-border/80 bg-surface px-4 py-3">
-            <div className="text-[11px] text-muted">平均回源 RTT</div>
+            <div className="text-[11px] text-muted">{bi('平均回源 RTT', 'Avg Origin RTT')}</div>
             <div className="mt-1 text-lg font-semibold text-foreground">
               {avgRtt > 0 ? `${avgRtt.toFixed(1)} ms` : '—'}
             </div>
           </div>
           <div className="rounded-2xl border border-border/80 bg-surface px-4 py-3">
-            <div className="text-[11px] text-muted">集群总 RSS 内存</div>
+            <div className="text-[11px] text-muted">{bi('集群总 RSS 内存', 'Fleet Total RSS')}</div>
             <div className="mt-1 text-lg font-semibold text-foreground">
               {formatBytes(totalRss)}
             </div>
           </div>
           <div className="rounded-2xl border border-border/80 bg-surface px-4 py-3">
-            <div className="text-[11px] text-muted">LZ4 BaseCache 占用</div>
+            <div className="text-[11px] text-muted">
+              {bi('LZ4 BaseCache 占用', 'LZ4 BaseCache Used')}
+            </div>
             <div className="mt-1 text-lg font-semibold text-foreground">
               {formatBytes(totalBaseCache)}
             </div>
           </div>
           <div className="rounded-2xl border border-border/80 bg-surface px-4 py-3">
-            <div className="text-[11px] text-muted">队列超时降级</div>
-            <div className="mt-1 text-lg font-semibold text-foreground">
-              {totalBypasses}
-            </div>
+            <div className="text-[11px] text-muted">{bi('队列超时降级', 'Queue Bypasses')}</div>
+            <div className="mt-1 text-lg font-semibold text-foreground">{totalBypasses}</div>
           </div>
         </div>
       ) : null}
@@ -206,7 +199,8 @@ export function NodesPage() {
               新增前置节点接入向导（一次性 Bootstrap Token）
             </Card.Title>
             <Card.Description>
-              Token 1 小时内有效且仅可兑换一次；节点注册成功后自动换发独立持久凭据并缓存本地策略快照。
+              Token 1
+              小时内有效且仅可兑换一次；节点注册成功后自动换发独立持久凭据并缓存本地策略快照。
             </Card.Description>
           </Card.Header>
           <Card.Content className="space-y-4">
@@ -246,11 +240,7 @@ export function NodesPage() {
               >
                 {createTokenMut.isPending ? '生成中…' : '生成 Token 与完整部署配置'}
               </Button>
-              <Button
-                size="sm"
-                variant="tertiary"
-                onPress={() => setShowWizard(false)}
-              >
+              <Button size="sm" variant="tertiary" onPress={() => setShowWizard(false)}>
                 收起
               </Button>
             </div>
@@ -351,9 +341,7 @@ export function NodesPage() {
                       <td className="py-3 pr-3 text-right font-medium text-foreground">
                         {s.rtt_ms > 0 ? `${s.rtt_ms.toFixed(1)} ms` : '—'}
                       </td>
-                      <td className="py-3 pr-3 text-right">
-                        {formatBytes(s.rss_bytes)}
-                      </td>
+                      <td className="py-3 pr-3 text-right">{formatBytes(s.rss_bytes)}</td>
                       <td className="min-w-40 py-3 pr-3">
                         <div className="mb-1 flex justify-between text-[11px]">
                           <span className="text-muted">{formatBytes(s.base_cache_bytes)}</span>
@@ -388,9 +376,7 @@ export function NodesPage() {
                               isDisabled={node.status === 'offline' || actionMut.isPending}
                               size="sm"
                               variant="primary"
-                              onPress={() =>
-                                actionMut.mutate({ id: node.id, action: 'resume' })
-                              }
+                              onPress={() => actionMut.mutate({ id: node.id, action: 'resume' })}
                             >
                               恢复
                             </Button>
@@ -399,9 +385,7 @@ export function NodesPage() {
                               isDisabled={actionMut.isPending}
                               size="sm"
                               variant="secondary"
-                              onPress={() =>
-                                actionMut.mutate({ id: node.id, action: 'bypass' })
-                              }
+                              onPress={() => actionMut.mutate({ id: node.id, action: 'bypass' })}
                             >
                               旁路
                             </Button>
@@ -410,9 +394,7 @@ export function NodesPage() {
                             isDisabled={node.status === 'offline' || actionMut.isPending}
                             size="sm"
                             variant="tertiary"
-                            onPress={() =>
-                              actionMut.mutate({ id: node.id, action: 'drain' })
-                            }
+                            onPress={() => actionMut.mutate({ id: node.id, action: 'drain' })}
                           >
                             排水
                           </Button>
@@ -500,8 +482,8 @@ export function NodesPage() {
                           BaseCache（LZ4 压缩态 · {s.base_cache_entries} 条）
                         </span>
                         <span className="font-medium text-foreground">
-                          {formatBytes(s.base_cache_bytes)} /{' '}
-                          {formatBytes(s.base_cache_max_bytes)} ({basePct}%)
+                          {formatBytes(s.base_cache_bytes)} / {formatBytes(s.base_cache_max_bytes)}{' '}
+                          ({basePct}%)
                         </span>
                       </div>
                       <ProgressBar
@@ -543,9 +525,7 @@ export function NodesPage() {
                         isDisabled={node.status === 'offline' || actionMut.isPending}
                         size="sm"
                         variant="primary"
-                        onPress={() =>
-                          actionMut.mutate({ id: node.id, action: 'resume' })
-                        }
+                        onPress={() => actionMut.mutate({ id: node.id, action: 'resume' })}
                       >
                         <PlayCircle className="size-3.5" />
                         恢复省流模式
@@ -555,9 +535,7 @@ export function NodesPage() {
                         isDisabled={actionMut.isPending}
                         size="sm"
                         variant="secondary"
-                        onPress={() =>
-                          actionMut.mutate({ id: node.id, action: 'bypass' })
-                        }
+                        onPress={() => actionMut.mutate({ id: node.id, action: 'bypass' })}
                       >
                         <ShieldAlert className="size-3.5" />
                         全量旁路保底
@@ -567,9 +545,7 @@ export function NodesPage() {
                       isDisabled={node.status === 'offline' || actionMut.isPending}
                       size="sm"
                       variant="tertiary"
-                      onPress={() =>
-                        actionMut.mutate({ id: node.id, action: 'drain' })
-                      }
+                      onPress={() => actionMut.mutate({ id: node.id, action: 'drain' })}
                     >
                       <PauseCircle className="size-3.5" />
                       标记排水

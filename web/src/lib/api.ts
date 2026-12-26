@@ -244,13 +244,10 @@ async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
 export const api = {
   me: () => apiFetch<{ username: string }>('/api/auth/me'),
   login: async (username: string, password: string) => {
-    const res = await apiFetch<{ username: string; token: string }>(
-      '/api/auth/login',
-      {
-        method: 'POST',
-        body: JSON.stringify({ username, password }),
-      }
-    );
+    const res = await apiFetch<{ username: string; token: string }>('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ username, password }),
+    });
     setSavedToken(res.token);
     return res;
   },
@@ -259,13 +256,10 @@ export const api = {
     setSavedToken(null);
   },
   changePassword: async (old_password: string, new_password: string) => {
-    const res = await apiFetch<{ ok: boolean; token: string }>(
-      '/api/auth/change-password',
-      {
-        method: 'POST',
-        body: JSON.stringify({ old_password, new_password }),
-      }
-    );
+    const res = await apiFetch<{ ok: boolean; token: string }>('/api/auth/change-password', {
+      method: 'POST',
+      body: JSON.stringify({ old_password, new_password }),
+    });
     if (res.token) {
       setSavedToken(res.token);
     }
@@ -291,7 +285,7 @@ export const api = {
     }),
   anomalies: (nodeId?: string) =>
     apiFetch<{ events: AnomalyEvent[] }>(
-      `/api/anomalies${nodeId ? `?node_id=${encodeURIComponent(nodeId)}` : ''}`
+      `/api/anomalies${nodeId ? `?node_id=${encodeURIComponent(nodeId)}` : ''}`,
     ),
   policies: () =>
     apiFetch<{
@@ -299,13 +293,10 @@ export const api = {
       history: PolicyVersionRecord[];
     }>('/api/policies'),
   savePolicy: (summary: string, snapshot: RuntimePolicySnapshot) =>
-    apiFetch<{ snapshot: RuntimePolicySnapshot; pushed_nodes: number }>(
-      '/api/policies',
-      {
-        method: 'PUT',
-        body: JSON.stringify({ summary, snapshot }),
-      }
-    ),
+    apiFetch<{ snapshot: RuntimePolicySnapshot; pushed_nodes: number }>('/api/policies', {
+      method: 'PUT',
+      body: JSON.stringify({ summary, snapshot }),
+    }),
   upsertKeyOverride: (payload: {
     key_input: string;
     label: string;
@@ -318,17 +309,17 @@ export const api = {
       {
         method: 'POST',
         body: JSON.stringify(payload),
-      }
+      },
     ),
   deleteKeyOverride: (keyHash: string) =>
     apiFetch<{ snapshot: RuntimePolicySnapshot; pushed_nodes: number }>(
       `/api/policies/key-override/${encodeURIComponent(keyHash)}`,
-      { method: 'DELETE' }
+      { method: 'DELETE' },
     ),
   rollbackPolicy: (version: number) =>
     apiFetch<{ snapshot: RuntimePolicySnapshot; pushed_nodes: number }>(
       `/api/policies/rollback/${version}`,
-      { method: 'POST' }
+      { method: 'POST' },
     ),
 };
 
@@ -343,7 +334,7 @@ export function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
   const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB'];
   const exp = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1);
-  const val = bytes / Math.pow(1024, exp);
+  const val = bytes / 1024 ** exp;
   return `${val >= 100 || exp === 0 ? val.toFixed(0) : val.toFixed(val >= 10 ? 1 : 2)} ${units[exp]}`;
 }
 

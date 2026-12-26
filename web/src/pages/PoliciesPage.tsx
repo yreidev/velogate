@@ -1,13 +1,4 @@
-import {
-  Button,
-  Card,
-  Chip,
-  Input,
-  Label,
-  Switch,
-  TextArea,
-  TextField,
-} from '@heroui/react';
+import { Button, Card, Chip, Input, Label, Switch, TextArea, TextField } from '@heroui/react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Flame,
@@ -22,18 +13,20 @@ import {
   Trash2,
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
+import { Segment, Timeline } from '../components/ui';
 import {
-  api,
-  formatTimeShort,
   type OriginEndpointConfig,
   type OriginTransportMode,
   type OverrideMode,
   type RuntimePolicySnapshot,
+  api,
+  formatTimeShort,
 } from '../lib/api';
-import { Segment, Timeline } from '../components/ui';
+import { useI18n } from '../lib/i18n';
 
 export function PoliciesPage() {
   const qc = useQueryClient();
+  const { bi } = useI18n();
   const { data } = useQuery({
     queryKey: ['policies'],
     queryFn: api.policies,
@@ -57,8 +50,7 @@ export function PoliciesPage() {
   const [newOrigId, setNewOrigId] = useState('');
   const [newOrigUrl, setNewOrigUrl] = useState('');
   const [newOrigWeight, setNewOrigWeight] = useState('100');
-  const [newOrigTransport, setNewOrigTransport] =
-    useState<OriginTransportMode>('origin_link_h2');
+  const [newOrigTransport, setNewOrigTransport] = useState<OriginTransportMode>('origin_link_h2');
   const [newOrigQuic, setNewOrigQuic] = useState('');
 
   // Admin password rotation form
@@ -76,8 +68,7 @@ export function PoliciesPage() {
         zstd_ua_whitelist: data.current.zstd_ua_whitelist ?? [],
         sse_batch_max_delay_ms: data.current.sse_batch_max_delay_ms ?? 0,
         sse_batch_max_bytes: data.current.sse_batch_max_bytes ?? 1536,
-        sse_keepalive_min_interval_secs:
-          data.current.sse_keepalive_min_interval_secs ?? 15,
+        sse_keepalive_min_interval_secs: data.current.sse_keepalive_min_interval_secs ?? 15,
         resp_dict_enabled: data.current.resp_dict_enabled ?? true,
         origins: data.current.origins ?? [],
       });
@@ -216,11 +207,15 @@ export function PoliciesPage() {
         <Card.Header>
           <Card.Title className="flex items-center gap-2 text-base">
             <Flame className="size-4 text-danger" />
-            API Key 秒级熔断中心（最高优先级）
+            {bi(
+              'API Key 秒级熔断中心（最高优先级）',
+              'Instant API Key Kill-Switch (Highest Priority)',
+            )}
           </Card.Title>
           <Card.Description>
-            输入明文 Key（后端仅落盘 SHA-256 哈希，不存明文）或 <code>sha256:&lt;hex&gt;</code>，秒级推送全网
-            Edge 强制回程明文 <code>identity</code> 或关闭去程 Delta，专治伪造官方 SDK UA 却不解压的二级中转。
+            输入明文 Key（后端仅落盘 SHA-256 哈希，不存明文）或 <code>sha256:&lt;hex&gt;</code>
+            ，秒级推送全网 Edge 强制回程明文 <code>identity</code> 或关闭去程 Delta，专治伪造官方
+            SDK UA 却不解压的二级中转。
           </Card.Description>
         </Card.Header>
         <Card.Content className="space-y-4">
@@ -265,7 +260,12 @@ export function PoliciesPage() {
           </div>
 
           <div className="flex flex-wrap items-center gap-3">
-            <TextField className="min-w-64 flex-1" name="key-note" value={keyNote} onChange={setKeyNote}>
+            <TextField
+              className="min-w-64 flex-1"
+              name="key-note"
+              value={keyNote}
+              onChange={setKeyNote}
+            >
               <Input fullWidth placeholder="备注原因（可选，如：下游中转 SSE 解压异常）" />
             </TextField>
             <Button
@@ -295,9 +295,7 @@ export function PoliciesPage() {
                 <tbody className="divide-y divide-border/60">
                   {(current?.key_overrides ?? []).map((rule) => (
                     <tr key={rule.key_hash}>
-                      <td className="py-2.5 pr-3 font-medium text-foreground">
-                        {rule.label}
-                      </td>
+                      <td className="py-2.5 pr-3 font-medium text-foreground">{rule.label}</td>
                       <td className="py-2.5 pr-3 font-mono text-muted">
                         {rule.key_hash.slice(0, 16)}…
                       </td>
@@ -350,7 +348,9 @@ export function PoliciesPage() {
           <Card.Header className="flex-row items-center justify-between">
             <div>
               <Card.Title className="text-base">
-                全局去程 / 回程热策略（当前 v{current?.version ?? 1}）
+                {bi('全局去程 / 回程热策略（当前', 'Global Hot-Reload Policy (current')} v
+                {current?.version ?? 1}
+                {bi('）', ')')}
               </Card.Title>
               <Card.Description>
                 保存后自动生成新版本号并经 WSS 推送全网在线 Edge，无需 reload Nginx。
@@ -375,9 +375,7 @@ export function PoliciesPage() {
                   <TextField
                     name="min-compress"
                     value={String(draft.min_compress_bytes)}
-                    onChange={(v) =>
-                      setDraft({ ...draft, min_compress_bytes: Number(v) || 0 })
-                    }
+                    onChange={(v) => setDraft({ ...draft, min_compress_bytes: Number(v) || 0 })}
                   >
                     <Label>去程压缩阈值 (B)</Label>
                     <Input fullWidth type="number" />
@@ -385,9 +383,7 @@ export function PoliciesPage() {
                   <TextField
                     name="max-wlog"
                     value={String(draft.max_window_log)}
-                    onChange={(v) =>
-                      setDraft({ ...draft, max_window_log: Number(v) || 22 })
-                    }
+                    onChange={(v) => setDraft({ ...draft, max_window_log: Number(v) || 22 })}
                   >
                     <Label>Zstd max_window_log</Label>
                     <Input fullWidth type="number" />
@@ -395,9 +391,7 @@ export function PoliciesPage() {
                   <TextField
                     name="concurrency"
                     value={String(draft.compress_concurrency)}
-                    onChange={(v) =>
-                      setDraft({ ...draft, compress_concurrency: Number(v) || 2 })
-                    }
+                    onChange={(v) => setDraft({ ...draft, compress_concurrency: Number(v) || 2 })}
                   >
                     <Label>压缩并发槽位</Label>
                     <Input fullWidth type="number" />
@@ -405,9 +399,7 @@ export function PoliciesPage() {
                   <TextField
                     name="gzip-level"
                     value={String(draft.gzip_level)}
-                    onChange={(v) =>
-                      setDraft({ ...draft, gzip_level: Number(v) || 1 })
-                    }
+                    onChange={(v) => setDraft({ ...draft, gzip_level: Number(v) || 1 })}
                   >
                     <Label>SSE Gzip 压缩级别</Label>
                     <Input fullWidth type="number" />
@@ -532,9 +524,7 @@ export function PoliciesPage() {
                       aria-label="传输后端"
                       className="h-9 rounded-xl border border-border bg-surface px-2.5 text-xs text-foreground"
                       value={newOrigTransport}
-                      onChange={(e) =>
-                        setNewOrigTransport(e.target.value as OriginTransportMode)
-                      }
+                      onChange={(e) => setNewOrigTransport(e.target.value as OriginTransportMode)}
                     >
                       <option value="http1">HTTP/1.1 Keep-Alive</option>
                       <option value="origin_link_h2">origin-link (H2)</option>
@@ -577,17 +567,11 @@ export function PoliciesPage() {
                               {o.transport}
                             </Chip>
                             {o.quic_addr ? (
-                              <span className="text-[11px] text-muted">
-                                UDP {o.quic_addr}
-                              </span>
+                              <span className="text-[11px] text-muted">UDP {o.quic_addr}</span>
                             ) : null}
                             <span className="text-muted">权重 {o.weight}</span>
                           </div>
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            onPress={() => removeOriginRow(o.id)}
-                          >
+                          <Button size="sm" variant="ghost" onPress={() => removeOriginRow(o.id)}>
                             <Trash2 className="size-3.5 text-danger" />
                           </Button>
                         </div>
@@ -603,7 +587,10 @@ export function PoliciesPage() {
                     value={summary}
                     onChange={setSummary}
                   >
-                    <Input fullWidth placeholder="本次变更摘要（可选，例如：开启 15ms SSE 微批与 FastCDC）" />
+                    <Input
+                      fullWidth
+                      placeholder="本次变更摘要（可选，例如：开启 15ms SSE 微批与 FastCDC）"
+                    />
                   </TextField>
                   <Button
                     isDisabled={saveMut.isPending}
@@ -632,10 +619,7 @@ export function PoliciesPage() {
             <div className="max-h-[680px] overflow-y-auto pr-1">
               <Timeline density="compact">
                 {history.map((rec, idx) => (
-                  <Timeline.Item
-                    key={rec.version}
-                    status={idx === 0 ? 'current' : 'default'}
-                  >
+                  <Timeline.Item key={rec.version} status={idx === 0 ? 'current' : 'default'}>
                     <Timeline.Content className="space-y-1 pb-3">
                       <div className="flex items-center justify-between gap-2">
                         <span className="font-mono text-xs font-semibold text-foreground">
@@ -680,10 +664,14 @@ export function PoliciesPage() {
         <Card.Header>
           <Card.Title className="flex items-center gap-2 text-base">
             <KeyRound className="size-4 text-accent" />
-            管理员密码安全（Argon2id + 防爆破限流）
+            {bi(
+              '管理员密码安全（Argon2id + 防爆破限流）',
+              'Admin Password Rotation (Argon2id + Rate-Limited)',
+            )}
           </Card.Title>
           <Card.Description>
-            支持在线轮换控制台密码（至少 10 位）；公网登录接口内置按 IP 防爆破限流与 HTTPS Secure Cookie。
+            支持在线轮换控制台密码（至少 10 位）；公网登录接口内置按 IP 防爆破限流与 HTTPS Secure
+            Cookie。
           </Card.Description>
         </Card.Header>
         <Card.Content className="space-y-3">
@@ -702,9 +690,7 @@ export function PoliciesPage() {
             </TextField>
           </div>
           {pwdErr ? (
-            <div className="rounded-xl bg-danger/10 px-3 py-2 text-xs text-danger">
-              {pwdErr}
-            </div>
+            <div className="rounded-xl bg-danger/10 px-3 py-2 text-xs text-danger">{pwdErr}</div>
           ) : null}
           <div>
             <Button

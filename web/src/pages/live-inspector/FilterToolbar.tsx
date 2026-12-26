@@ -15,12 +15,13 @@ import {
 } from 'lucide-react';
 import { Segment } from '../../components/ui';
 import type { NodeRecord } from '../../lib/api';
+import { useI18n } from '../../lib/i18n';
 import {
   ALL_COLUMNS,
-  FIELD_FILTER_LABELS,
-  QUICK_PILLS,
   type ColumnId,
+  FIELD_FILTER_LABELS,
   type FieldFilters,
+  QUICK_PILLS,
   type QuickPillId,
   type SortKey,
 } from './types';
@@ -90,6 +91,7 @@ export function FilterToolbar({
   onClearFieldFilter,
   onResetAllFilters,
 }: FilterToolbarProps) {
+  const { lang, bi } = useI18n();
   return (
     <>
       {/* Row 1: Primary Control Bar */}
@@ -101,8 +103,8 @@ export function FilterToolbar({
             size="sm"
             onSelectionChange={(k) => onViewModeChange(String(k) as 'live' | 'anomalies')}
           >
-            <Segment.Item id="live">按需实时请求流</Segment.Item>
-            <Segment.Item id="anomalies">历史异常事件</Segment.Item>
+            <Segment.Item id="live">{bi('按需实时请求流', 'Live Stream')}</Segment.Item>
+            <Segment.Item id="anomalies">{bi('历史异常事件', 'Anomalies')}</Segment.Item>
           </Segment>
 
           <select
@@ -139,7 +141,9 @@ export function FilterToolbar({
 
               <Chip color={wsConnected ? 'success' : 'default'} size="sm" variant="soft">
                 <Radio className="size-3" />
-                {wsConnected ? '按需拉流中 · 零偷流' : '未订阅'}
+                {wsConnected
+                  ? bi('按需拉流中 · 零偷流', 'Streaming · Zero-Leak')
+                  : bi('未订阅', 'Disconnected')}
               </Chip>
             </>
           ) : null}
@@ -169,8 +173,7 @@ export function FilterToolbar({
             </select>
 
             <Button size="sm" variant="secondary" onPress={onToggleColPicker}>
-              <Columns3 className="size-3.5" />
-              列
+              <Columns3 className="size-3.5" />列
             </Button>
 
             <Button
@@ -192,11 +195,7 @@ export function FilterToolbar({
               JSON
             </Button>
 
-            <Button
-              size="sm"
-              variant={paused ? 'primary' : 'secondary'}
-              onPress={onTogglePaused}
-            >
+            <Button size="sm" variant={paused ? 'primary' : 'secondary'} onPress={onTogglePaused}>
               {paused ? <Play className="size-3.5" /> : <Pause className="size-3.5" />}
               {paused ? '继续' : '暂停'}
             </Button>
@@ -208,11 +207,7 @@ export function FilterToolbar({
               variant="secondary"
               onPress={onToggleFullscreen}
             >
-              {fullscreen ? (
-                <Minimize2 className="size-3.5" />
-              ) : (
-                <Maximize2 className="size-3.5" />
-              )}
+              {fullscreen ? <Minimize2 className="size-3.5" /> : <Maximize2 className="size-3.5" />}
             </Button>
 
             <Button
@@ -234,7 +229,7 @@ export function FilterToolbar({
           <div className="flex flex-wrap items-center gap-1.5">
             <span className="inline-flex items-center gap-1 pr-1 text-xs text-muted">
               <SlidersHorizontal className="size-3.5" />
-              快捷筛选:
+              {bi('快捷筛选:', 'Quick Filters:')}
             </span>
             {QUICK_PILLS.map((pill) => {
               const active = activePills.has(pill.id);
@@ -250,12 +245,10 @@ export function FilterToolbar({
                   type="button"
                   onClick={() => onTogglePill(pill.id)}
                 >
-                  <span>{pill.label}</span>
+                  <span>{lang === 'en' ? pill.labelEn : pill.label}</span>
                   <span
                     className={`rounded-full px-1.5 py-0.2 font-mono text-[10px] tabular-nums ${
-                      active
-                        ? 'bg-accent/20 text-accent'
-                        : 'bg-surface-secondary text-muted'
+                      active ? 'bg-accent/20 text-accent' : 'bg-surface-secondary text-muted'
                     }`}
                   >
                     {count}
@@ -310,7 +303,7 @@ export function FilterToolbar({
                     type="checkbox"
                     onChange={(e) => onToggleColumn(col.id, e.target.checked)}
                   />
-                  {col.label}
+                  {lang === 'en' ? col.labelEn : col.label}
                 </label>
               ))}
             </div>

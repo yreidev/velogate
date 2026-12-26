@@ -1,13 +1,13 @@
 import { Button } from '@heroui/react';
 import { Menu, PanelLeft, X } from 'lucide-react';
 import {
+  type AnchorHTMLAttributes,
+  type HTMLAttributes,
+  type ReactNode,
   createContext,
   useContext,
   useEffect,
   useState,
-  type AnchorHTMLAttributes,
-  type HTMLAttributes,
-  type ReactNode,
 } from 'react';
 import { twMerge } from 'tailwind-merge';
 
@@ -34,12 +34,7 @@ interface AppLayoutProps {
   children: ReactNode;
 }
 
-function AppLayoutRoot({
-  navbar,
-  sidebar,
-  navigate,
-  children,
-}: AppLayoutProps) {
+function AppLayoutRoot({ navbar, sidebar, navigate, children }: AppLayoutProps) {
   const [desktopOpen, setDesktopOpen] = useState(true);
   const [mobileOpen, setMobileOpen] = useState(false);
 
@@ -98,12 +93,7 @@ interface NavbarProps extends HTMLAttributes<HTMLElement> {
   children: ReactNode;
 }
 
-function NavbarRoot({
-  maxWidth = 'full',
-  className,
-  children,
-  ...rest
-}: NavbarProps) {
+function NavbarRoot({ maxWidth = 'full', className, children, ...rest }: NavbarProps) {
   return (
     <header
       className={twMerge(
@@ -124,16 +114,9 @@ function NavbarRoot({
   );
 }
 
-function NavbarHeader({
-  className,
-  children,
-  ...rest
-}: HTMLAttributes<HTMLDivElement>) {
+function NavbarHeader({ className, children, ...rest }: HTMLAttributes<HTMLDivElement>) {
   return (
-    <div
-      className={twMerge('flex w-full items-center gap-2', className)}
-      {...rest}
-    >
+    <div className={twMerge('flex w-full items-center gap-2', className)} {...rest}>
       {children}
     </div>
   );
@@ -174,15 +157,21 @@ function SidebarMobile({ children }: { children: ReactNode }) {
   if (!mobileOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex lg:hidden" role="dialog" aria-modal="true">
-      <div
-        className="fixed inset-0 bg-black/50 backdrop-blur-[1px]"
+    <dialog
+      aria-modal="true"
+      className="fixed inset-0 z-50 m-0 flex h-full max-h-none w-full max-w-none border-0 bg-transparent p-0 lg:hidden"
+      open
+    >
+      <button
+        aria-label="Close navigation drawer"
+        className="fixed inset-0 cursor-default bg-black/50 backdrop-blur-[1px]"
+        type="button"
         onClick={() => setMobileOpen(false)}
       />
       <aside className="relative z-10 flex h-full w-64 max-w-[82vw] flex-col border-r border-border bg-surface shadow-2xl">
         {children}
       </aside>
-    </div>
+    </dialog>
   );
 }
 
@@ -210,9 +199,7 @@ function SidebarHeader({
   children: ReactNode;
 }) {
   return (
-    <div className={twMerge('border-b border-border/60 px-3 py-3', className)}>
-      {children}
-    </div>
+    <div className={twMerge('border-b border-border/60 px-3 py-3', className)}>{children}</div>
   );
 }
 
@@ -223,11 +210,7 @@ function SidebarContent({
   className?: string;
   children: ReactNode;
 }) {
-  return (
-    <div className={twMerge('flex-1 overflow-y-auto px-2.5 py-3', className)}>
-      {children}
-    </div>
-  );
+  return <div className={twMerge('flex-1 overflow-y-auto px-2.5 py-3', className)}>{children}</div>;
 }
 
 function SidebarGroup({
@@ -240,11 +223,7 @@ function SidebarGroup({
   return <div className={twMerge('space-y-1', className)}>{children}</div>;
 }
 
-function SidebarMenu({
-  className,
-  children,
-  ...rest
-}: HTMLAttributes<HTMLElement>) {
+function SidebarMenu({ className, children, ...rest }: HTMLAttributes<HTMLElement>) {
   return (
     <nav className={twMerge('flex flex-col gap-1', className)} {...rest}>
       {children}
@@ -252,8 +231,7 @@ function SidebarMenu({
   );
 }
 
-interface SidebarMenuItemProps
-  extends Omit<AnchorHTMLAttributes<HTMLAnchorElement>, 'onClick'> {
+interface SidebarMenuItemProps extends Omit<AnchorHTMLAttributes<HTMLAnchorElement>, 'onClick'> {
   href: string;
   isCurrent?: boolean;
   textValue?: string;
@@ -318,9 +296,7 @@ function SidebarFooter({
   children: ReactNode;
 }) {
   return (
-    <div className={twMerge('border-t border-border/60 px-3 py-2.5', className)}>
-      {children}
-    </div>
+    <div className={twMerge('border-t border-border/60 px-3 py-2.5', className)}>{children}</div>
   );
 }
 

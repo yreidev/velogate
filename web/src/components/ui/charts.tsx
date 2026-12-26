@@ -1,10 +1,10 @@
 import type { ReactNode } from 'react';
 import {
   Area,
-  AreaChart as RechartsAreaChart,
   Bar,
-  BarChart as RechartsBarChart,
   CartesianGrid,
+  AreaChart as RechartsAreaChart,
+  BarChart as RechartsBarChart,
   ResponsiveContainer,
   Tooltip,
   XAxis,
@@ -25,11 +25,7 @@ interface ChartTooltipContentProps {
   payload?: TooltipEntry[];
 }
 
-export function ChartTooltipContent({
-  active,
-  label,
-  payload,
-}: ChartTooltipContentProps) {
+export function ChartTooltipContent({ active, label, payload }: ChartTooltipContentProps) {
   if (!active || !payload || payload.length === 0) return null;
 
   return (
@@ -83,10 +79,7 @@ function AreaChartRoot<T extends object>({
   return (
     <div className={twMerge(CHART_WRAPPER_CLASS, className)} style={{ height }}>
       <ResponsiveContainer height="100%" width="100%">
-        <RechartsAreaChart
-          data={data}
-          margin={{ top: 8, right: 8, left: 0, bottom: 0 }}
-        >
+        <RechartsAreaChart data={data} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
           {children}
         </RechartsAreaChart>
       </ResponsiveContainer>
@@ -117,10 +110,7 @@ function BarChartRoot<T extends object>({
   return (
     <div className={twMerge(CHART_WRAPPER_CLASS, className)} style={{ height }}>
       <ResponsiveContainer height="100%" width="100%">
-        <RechartsBarChart
-          data={data}
-          margin={{ top: 8, right: 8, left: 0, bottom: 0 }}
-        >
+        <RechartsBarChart data={data} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
           {children}
         </RechartsBarChart>
       </ResponsiveContainer>

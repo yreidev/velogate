@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Activity,
   BarChart3,
+  Languages,
   LogOut,
   Moon,
   Server,
@@ -12,51 +13,53 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import { LoginView } from './components/LoginView';
+import { AppLayout, Navbar, Sidebar } from './components/ui';
 import { api, formatBytes, formatRatio } from './lib/api';
+import { useI18n } from './lib/i18n';
 import { LiveInspectorPage } from './pages/LiveInspectorPage';
 import { NodesPage } from './pages/NodesPage';
 import { OverviewPage } from './pages/OverviewPage';
 import { PoliciesPage } from './pages/PoliciesPage';
-import { AppLayout, Navbar, Sidebar } from './components/ui';
 
 type PageId = '/' | '/nodes' | '/live' | '/policies';
 
-const NAV_ITEMS: Array<{
-  href: PageId;
-  label: string;
-  subtitle: string;
-  icon: typeof BarChart3;
-}> = [
-  {
-    href: '/',
-    label: '省流账单总览',
-    subtitle: 'Overview & Real Billing',
-    icon: BarChart3,
-  },
-  {
-    href: '/nodes',
-    label: '节点管理',
-    subtitle: 'Nodes & Onboarding',
-    icon: Server,
-  },
-  {
-    href: '/live',
-    label: '实时诊断',
-    subtitle: 'Live TCP_INFO Inspector',
-    icon: Activity,
-  },
-  {
-    href: '/policies',
-    label: '策略与熔断',
-    subtitle: 'Policies & Kill-Switch',
-    icon: ShieldCheck,
-  },
-];
-
 export default function App() {
   const qc = useQueryClient();
+  const { lang, toggleLang, bi } = useI18n();
   const [route, setRoute] = useState<PageId>('/');
   const [dark, setDark] = useState(true);
+
+  const navItems: Array<{
+    href: PageId;
+    label: string;
+    subtitle: string;
+    icon: typeof BarChart3;
+  }> = [
+    {
+      href: '/',
+      label: bi('省流账单总览', 'Billing Overview'),
+      subtitle: bi('Overview & Real Billing', '4-Leg Traffic & Real NIC Telemetry'),
+      icon: BarChart3,
+    },
+    {
+      href: '/nodes',
+      label: bi('节点管理', 'Nodes'),
+      subtitle: bi('Nodes & Onboarding', 'Fleet Watermarks & Onboarding'),
+      icon: Server,
+    },
+    {
+      href: '/live',
+      label: bi('实时诊断', 'Live Inspector'),
+      subtitle: bi('Live TCP_INFO Inspector', 'On-Demand Request & QUIC/TCP Waterfall'),
+      icon: Activity,
+    },
+    {
+      href: '/policies',
+      label: bi('策略与熔断', 'Policies & Kill-Switch'),
+      subtitle: bi('Policies & Kill-Switch', 'Hot-Reload Config & Key Overrides'),
+      icon: ShieldCheck,
+    },
+  ];
 
   useEffect(() => {
     const html = document.documentElement;
@@ -98,7 +101,7 @@ export default function App() {
   if (authLoading) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-background text-sm text-muted">
-        正在连接 VeloGate Panel…
+        {bi('正在连接 VeloGate Panel…', 'Connecting to VeloGate Panel…')}
       </div>
     );
   }
@@ -114,7 +117,7 @@ export default function App() {
     );
   }
 
-  const activeNav = NAV_ITEMS.find((i) => i.href === route) ?? NAV_ITEMS[0];
+  const activeNav = navItems.find((i) => i.href === route) ?? navItems[0];
 
   const sidebarContent = (idPrefix = '') => (
     <>
@@ -128,7 +131,7 @@ export default function App() {
               VeloGate
             </span>
             <span className="truncate text-[11px] leading-tight text-muted">
-              AI 省流传输控制台
+              {bi('AI 省流传输控制台', 'AI Bandwidth Control Plane')}
             </span>
           </div>
         </div>
@@ -136,8 +139,8 @@ export default function App() {
 
       <Sidebar.Content>
         <Sidebar.Group>
-          <Sidebar.Menu aria-label="VeloGate 主导航">
-            {NAV_ITEMS.map((item) => {
+          <Sidebar.Menu aria-label={bi('VeloGate 主导航', 'VeloGate Navigation')}>
+            {navItems.map((item) => {
               const Icon = item.icon;
               return (
                 <Sidebar.MenuItem
@@ -155,7 +158,7 @@ export default function App() {
                   {item.href === '/live' ? (
                     <Sidebar.MenuChip>
                       <Chip color="success" size="sm" variant="soft">
-                        按需
+                        {bi('按需', 'Live')}
                       </Chip>
                     </Sidebar.MenuChip>
                   ) : null}
@@ -173,7 +176,7 @@ export default function App() {
           </span>
           <Button
             isIconOnly
-            aria-label="退出登录"
+            aria-label={bi('退出登录', 'Sign out')}
             size="sm"
             variant="ghost"
             onPress={async () => {
@@ -193,8 +196,7 @@ export default function App() {
   const hTotalRaw = (ht?.raw_up_bytes ?? 0) + (ht?.raw_down_bytes ?? 0);
   const hTotalWire = (ht?.wire_up_bytes ?? 0) + (ht?.wire_down_bytes ?? 0);
   const hSaved = Math.max(0, hTotalRaw - hTotalWire);
-  const hHasSteady =
-    (ht?.steady_raw_up_bytes ?? 0) > 0 && (ht?.steady_wire_up_bytes ?? 0) > 0;
+  const hHasSteady = (ht?.steady_raw_up_bytes ?? 0) > 0 && (ht?.steady_wire_up_bytes ?? 0) > 0;
   const hRetrans = ht?.origin_retrans_segs ?? 0;
   const h409 = ht?.retry_409_count ?? 0;
   const hOnline = healthOverview?.online_nodes ?? 0;
@@ -206,19 +208,15 @@ export default function App() {
         <AppLayout.MenuToggle />
         <Sidebar.Trigger />
         <div className="flex items-baseline gap-2.5">
-          <h1 className="truncate text-lg font-semibold text-foreground">
-            {activeNav.label}
-          </h1>
-          <span className="hidden text-xs text-muted lg:inline">
-            {activeNav.subtitle}
-          </span>
+          <h1 className="truncate text-lg font-semibold text-foreground">{activeNav.label}</h1>
+          <span className="hidden text-xs text-muted lg:inline">{activeNav.subtitle}</span>
         </div>
         <Navbar.Spacer />
         <div className="flex items-center gap-2">
           {healthOverview ? (
             <button
               className="hidden items-center gap-2.5 rounded-full border border-border/80 bg-surface-secondary/60 px-3 py-1 text-xs tabular-nums transition-colors hover:bg-surface-secondary md:flex"
-              title="点击前往实时诊断"
+              title={bi('点击前往实时诊断', 'Open Live Inspector')}
               type="button"
               onClick={() => setRoute(route === '/live' ? '/' : '/live')}
             >
@@ -232,24 +230,19 @@ export default function App() {
                         : 'bg-danger'
                   }`}
                 />
-                在线 {hOnline}/{hTotalNodes}
+                {bi('在线', 'Online')} {hOnline}/{hTotalNodes}
               </span>
               <span className="text-border">|</span>
               <span className="text-muted">
-                已省{' '}
-                <span className="font-semibold text-success">
-                  {formatBytes(hSaved)}
-                </span>
+                {bi('已省', 'Saved')}{' '}
+                <span className="font-semibold text-success">{formatBytes(hSaved)}</span>
               </span>
               <span className="text-border">|</span>
               <span className="text-muted">
-                {hHasSteady ? '稳态 ' : '去程 '}
+                {hHasSteady ? bi('稳态 ', 'Steady ') : bi('去程 ', 'Up ')}
                 <span className="font-semibold text-foreground">
                   {hHasSteady
-                    ? formatRatio(
-                        ht?.steady_raw_up_bytes ?? 0,
-                        ht?.steady_wire_up_bytes ?? 0,
-                      )
+                    ? formatRatio(ht?.steady_raw_up_bytes ?? 0, ht?.steady_wire_up_bytes ?? 0)
                     : formatRatio(ht?.raw_up_bytes ?? 0, ht?.wire_up_bytes ?? 0)}
                 </span>
               </span>
@@ -259,13 +252,22 @@ export default function App() {
                   h409 > 0 || hRetrans > 5 ? 'font-medium text-warning' : 'text-muted'
                 }`}
               >
-                409 {h409} · 重传 {hRetrans}
+                409 {h409} · {bi('重传', 'Retrans')} {hRetrans}
               </span>
             </button>
           ) : null}
           <Button
+            aria-label={bi('切换语言 (中文 / English)', 'Switch language (EN / 中文)')}
+            size="sm"
+            variant="tertiary"
+            onPress={toggleLang}
+          >
+            <Languages className="size-3.5" />
+            <span className="font-mono text-xs">{lang === 'zh' ? 'EN' : '中文'}</span>
+          </Button>
+          <Button
             isIconOnly
-            aria-label="切换明暗主题"
+            aria-label={bi('切换明暗主题', 'Toggle dark/light theme')}
             size="sm"
             variant="tertiary"
             onPress={() => setDark((d) => !d)}

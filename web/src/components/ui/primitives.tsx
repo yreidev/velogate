@@ -1,11 +1,6 @@
 import { Card, Chip } from '@heroui/react';
 import { Inbox, Minus, TrendingDown, TrendingUp } from 'lucide-react';
-import {
-  createContext,
-  useContext,
-  type HTMLAttributes,
-  type ReactNode,
-} from 'react';
+import { type HTMLAttributes, type ReactNode, createContext, useContext } from 'react';
 import { twMerge } from 'tailwind-merge';
 
 /* -------------------------------------------------------------------------- */
@@ -20,9 +15,7 @@ function KpiRoot({
   children: ReactNode;
 }) {
   return (
-    <Card className={twMerge('flex flex-col justify-between gap-2', className)}>
-      {children}
-    </Card>
+    <Card className={twMerge('flex flex-col justify-between gap-2', className)}>{children}</Card>
   );
 }
 
@@ -33,9 +26,7 @@ function KpiHeader({
   className?: string;
   children: ReactNode;
 }) {
-  return (
-    <Card.Header className={twMerge('pb-0', className)}>{children}</Card.Header>
-  );
+  return <Card.Header className={twMerge('pb-0', className)}>{children}</Card.Header>;
 }
 
 function KpiTitle({
@@ -59,11 +50,7 @@ function KpiContent({
   className?: string;
   children: ReactNode;
 }) {
-  return (
-    <Card.Content className={twMerge('flex py-1', className)}>
-      {children}
-    </Card.Content>
-  );
+  return <Card.Content className={twMerge('flex py-1', className)}>{children}</Card.Content>;
 }
 
 function KpiFooter({
@@ -73,9 +60,7 @@ function KpiFooter({
   className?: string;
   children: ReactNode;
 }) {
-  return (
-    <Card.Footer className={twMerge('pt-0', className)}>{children}</Card.Footer>
-  );
+  return <Card.Footer className={twMerge('pt-0', className)}>{children}</Card.Footer>;
 }
 
 export const KPI = Object.assign(KpiRoot, {
@@ -98,10 +83,8 @@ export function TrendChip({
   className?: string;
   children: ReactNode;
 }) {
-  const color =
-    trend === 'up' ? 'success' : trend === 'down' ? 'danger' : 'default';
-  const Icon =
-    trend === 'up' ? TrendingUp : trend === 'down' ? TrendingDown : Minus;
+  const color = trend === 'up' ? 'success' : trend === 'down' ? 'danger' : 'default';
+  const Icon = trend === 'up' ? TrendingUp : trend === 'down' ? TrendingDown : Minus;
 
   return (
     <Chip className={className} color={color} size="sm" variant="soft">
@@ -184,9 +167,7 @@ function SegmentItem({
       className={twMerge(
         'rounded-lg font-medium whitespace-nowrap transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50',
         size === 'sm' ? 'px-2.5 py-1 text-xs' : 'px-3 py-1.5 text-sm',
-        selected
-          ? 'bg-surface text-foreground shadow-xs'
-          : 'text-muted hover:text-foreground',
+        selected ? 'bg-surface text-foreground shadow-xs' : 'text-muted hover:text-foreground',
         className,
       )}
       role="tab"
@@ -215,10 +196,7 @@ function EmptyStateRoot({
 }) {
   return (
     <div
-      className={twMerge(
-        'flex flex-col items-center justify-center px-4 text-center',
-        className,
-      )}
+      className={twMerge('flex flex-col items-center justify-center px-4 text-center', className)}
     >
       <div className="mb-3 flex size-10 items-center justify-center rounded-2xl border border-border/80 bg-surface-secondary/60 text-muted">
         <Inbox className="size-5" />
@@ -236,9 +214,7 @@ function EmptyStateTitle({
   children: ReactNode;
 }) {
   return (
-    <div className={twMerge('text-sm font-semibold text-foreground', className)}>
-      {children}
-    </div>
+    <div className={twMerge('text-sm font-semibold text-foreground', className)}>{children}</div>
   );
 }
 
@@ -249,11 +225,7 @@ function EmptyStateDescription({
   className?: string;
   children: ReactNode;
 }) {
-  return (
-    <p className={twMerge('mt-1 max-w-md text-xs text-muted', className)}>
-      {children}
-    </p>
-  );
+  return <p className={twMerge('mt-1 max-w-md text-xs text-muted', className)}>{children}</p>;
 }
 
 export const EmptyState = Object.assign(EmptyStateRoot, {
@@ -313,10 +285,7 @@ function TimelineItem({
       />
       <span
         aria-hidden="true"
-        className={twMerge(
-          'absolute top-1.5 left-0.5 size-2 rounded-full',
-          dotColor,
-        )}
+        className={twMerge('absolute top-1.5 left-0.5 size-2 rounded-full', dotColor)}
       />
       <div className="min-w-0 flex-1">{children}</div>
     </li>

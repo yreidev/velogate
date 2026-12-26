@@ -1,24 +1,13 @@
 import { Button, Card, Chip } from '@heroui/react';
 import { useQuery } from '@tanstack/react-query';
-import {
-  Activity,
-  ArrowDownUp,
-  Gauge,
-  Network,
-  RefreshCw,
-  Server,
-} from 'lucide-react';
+import { Activity, ArrowDownUp, Gauge, Network, RefreshCw, Server } from 'lucide-react';
 import { useState } from 'react';
-import {
-  api,
-  formatBytes,
-  formatRatio,
-  formatSavedPct,
-  formatTimeShort,
-} from '../lib/api';
 import { AreaChart, BarChart, EmptyState, KPI, Segment, TrendChip } from '../components/ui';
+import { api, formatBytes, formatRatio, formatSavedPct, formatTimeShort } from '../lib/api';
+import { useI18n } from '../lib/i18n';
 
 export function OverviewPage() {
+  const { bi } = useI18n();
   const [range, setRange] = useState<'1h' | '24h' | '7d' | '30d'>('24h');
   const [showHostNic, setShowHostNic] = useState(false);
   const { data, isLoading, isFetching, refetch } = useQuery({
@@ -31,11 +20,9 @@ export function OverviewPage() {
   const totalRaw = (totals?.raw_up_bytes ?? 0) + (totals?.raw_down_bytes ?? 0);
   const totalWire = (totals?.wire_up_bytes ?? 0) + (totals?.wire_down_bytes ?? 0);
   const savedBytes = Math.max(0, totalRaw - totalWire);
-  const vgL3OutTotal =
-    (totals?.origin_l3_out_est_bytes ?? 0) + (totals?.client_out_bytes ?? 0);
+  const vgL3OutTotal = (totals?.origin_l3_out_est_bytes ?? 0) + (totals?.client_out_bytes ?? 0);
   const nicTxTotal = totals?.nic_tx_bytes ?? 0;
-  const vgNicSharePct =
-    nicTxTotal > 0 ? Math.min(100, (vgL3OutTotal / nicTxTotal) * 100) : 0;
+  const vgNicSharePct = nicTxTotal > 0 ? Math.min(100, (vgL3OutTotal / nicTxTotal) * 100) : 0;
   const hasSteadyStats =
     (totals?.steady_raw_up_bytes ?? 0) > 0 && (totals?.steady_wire_up_bytes ?? 0) > 0;
 
@@ -54,9 +41,7 @@ export function OverviewPage() {
   const sparkRatio = sparkSlice.map((p) =>
     p.wire_up_bytes > 0 ? p.raw_up_bytes / p.wire_up_bytes : 1,
   );
-  const sparkVgOut = sparkSlice.map(
-    (p) => p.origin_l3_out_est_bytes + (p.client_out_bytes ?? 0),
-  );
+  const sparkVgOut = sparkSlice.map((p) => p.origin_l3_out_est_bytes + (p.client_out_bytes ?? 0));
 
   // Proportional savings breakdown segments (CCHP-style contribution bar)
   const blobSaved = totals?.blob_saved_bytes ?? 0;
@@ -66,25 +51,25 @@ export function OverviewPage() {
   const breakdownSegments = [
     {
       id: 'delta',
-      label: '去程 Delta / FastCDC 省流',
+      label: bi('去程 Delta / FastCDC 省流', 'Outbound Delta / FastCDC Saved'),
       bytes: deltaSaved,
       color: 'var(--chart-1)',
     },
     {
       id: 'blob',
-      label: 'L1 附件抠图省流',
+      label: bi('L1 附件抠图省流', 'L1 Blob Dedup Saved'),
       bytes: blobSaved,
       color: 'var(--chart-4)',
     },
     {
       id: 'down',
-      label: '回程字典压缩省流',
+      label: bi('回程字典压缩省流', 'Return Dict Saved'),
       bytes: downSaved,
       color: 'var(--chart-2)',
     },
     {
       id: 'wire',
-      label: '实际线上传输',
+      label: bi('实际线上传输', 'Actual Wire Traffic'),
       bytes: totalWire,
       color: 'var(--chart-3)',
     },
@@ -102,32 +87,27 @@ export function OverviewPage() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <p className="text-sm text-muted">
-            结合应用层 4 段双向计费、回源 <code>TCP_INFO</code> / <code>quinn</code>{' '}
-            实测与外网网卡 <code>/proc/net/dev</code>，区分 VeloGate 流量与同机其它服务。
+            {bi(
+              '结合应用层 4 段双向计费、回源 TCP_INFO / quinn 实测与外网网卡 /proc/net/dev，区分 VeloGate 流量与同机其它服务。',
+              'Combines 4-leg application accounting, origin TCP_INFO / quinn stats, and host /proc/net/dev NIC counters to isolate VeloGate from co-hosted traffic.',
+            )}
           </p>
         </div>
         <div className="flex items-center gap-2">
           <Segment
-            aria-label="时间范围"
+            aria-label={bi('时间范围', 'Time range')}
             selectedKey={range}
             size="sm"
-            onSelectionChange={(k) =>
-              setRange(String(k) as '1h' | '24h' | '7d' | '30d')
-            }
+            onSelectionChange={(k) => setRange(String(k) as '1h' | '24h' | '7d' | '30d')}
           >
-            <Segment.Item id="1h">近 1 小时</Segment.Item>
-            <Segment.Item id="24h">近 24 小时</Segment.Item>
-            <Segment.Item id="7d">近 7 天</Segment.Item>
-            <Segment.Item id="30d">近 30 天</Segment.Item>
+            <Segment.Item id="1h">{bi('近 1 小时', '1H')}</Segment.Item>
+            <Segment.Item id="24h">{bi('近 24 小时', '24H')}</Segment.Item>
+            <Segment.Item id="7d">{bi('近 7 天', '7D')}</Segment.Item>
+            <Segment.Item id="30d">{bi('近 30 天', '30D')}</Segment.Item>
           </Segment>
-          <Button
-            isDisabled={isFetching}
-            size="sm"
-            variant="secondary"
-            onPress={() => refetch()}
-          >
+          <Button isDisabled={isFetching} size="sm" variant="secondary" onPress={() => refetch()}>
             <RefreshCw className={`size-3.5 ${isFetching ? 'animate-spin' : ''}`} />
-            刷新
+            {bi('刷新', 'Refresh')}
           </Button>
         </div>
       </div>
@@ -138,7 +118,7 @@ export function OverviewPage() {
           <KPI.Header>
             <KPI.Title className="flex items-center gap-1.5">
               <ArrowDownUp className="size-3.5 text-muted" />
-              原始业务总流量
+              {bi('原始业务总流量', 'Total Raw Traffic')}
             </KPI.Title>
           </KPI.Header>
           <KPI.Content className="flex-col items-stretch gap-2">
@@ -147,13 +127,13 @@ export function OverviewPage() {
                 {formatBytes(totalRaw)}
               </div>
               <Chip color="default" size="sm" variant="soft">
-                {(totals?.req_count ?? 0).toLocaleString()} 请求
+                {(totals?.req_count ?? 0).toLocaleString()} {bi('请求', 'reqs')}
               </Chip>
             </div>
             <MiniSparkline color="var(--chart-1)" values={sparkRaw} />
           </KPI.Content>
           <KPI.Footer className="text-xs text-muted tabular-nums">
-            去程 {formatBytes(totals?.raw_up_bytes ?? 0)} · 回程{' '}
+            {bi('去程', 'Up')} {formatBytes(totals?.raw_up_bytes ?? 0)} · {bi('回程', 'Down')}{' '}
             {formatBytes(totals?.raw_down_bytes ?? 0)}
           </KPI.Footer>
         </KPI>
@@ -162,7 +142,7 @@ export function OverviewPage() {
           <KPI.Header>
             <KPI.Title className="flex items-center gap-1.5">
               <Gauge className="size-3.5 text-muted" />
-              实际回源线上传输
+              {bi('实际回源线上传输', 'Actual Origin Wire Traffic')}
             </KPI.Title>
           </KPI.Header>
           <KPI.Content className="flex-col items-stretch gap-2">
@@ -171,16 +151,16 @@ export function OverviewPage() {
                 {formatBytes(totalWire)}
               </div>
               <TrendChip trend="up">
-                省 {formatSavedPct(totalRaw, totalWire)}
+                {bi('省', 'Saved')} {formatSavedPct(totalRaw, totalWire)}
               </TrendChip>
             </div>
             <MiniSparkline color="var(--chart-2)" values={sparkWire} />
           </KPI.Content>
           <KPI.Footer className="text-xs text-muted tabular-nums">
-            Delta 命中 {totals?.delta_hits ?? 0} · 抠图省{' '}
+            {bi('Delta 命中', 'Delta hits')} {totals?.delta_hits ?? 0} · {bi('抠图省', 'Blobs')}{' '}
             {formatBytes(totals?.blob_saved_bytes ?? 0)}
             {(totals?.client_out_bytes ?? 0) > 0
-              ? ` · 回程客端 ${formatBytes(totals?.client_out_bytes ?? 0)}`
+              ? ` · ${bi('回程客端', 'Client OUT')} ${formatBytes(totals?.client_out_bytes ?? 0)}`
               : ''}
           </KPI.Footer>
         </KPI>
@@ -189,7 +169,7 @@ export function OverviewPage() {
           <KPI.Header>
             <KPI.Title className="flex items-center gap-1.5">
               <Activity className="size-3.5 text-muted" />
-              去程压缩比（综合 / 稳态）
+              {bi('去程压缩比（综合 / 稳态）', 'Outbound Ratio (Overall / Steady)')}
             </KPI.Title>
           </KPI.Header>
           <KPI.Content className="flex-col items-stretch gap-2">
@@ -199,17 +179,17 @@ export function OverviewPage() {
               </div>
               <Chip color="success" size="sm" variant="soft">
                 {hasSteadyStats
-                  ? `稳态 ${formatRatio(
+                  ? `${bi('稳态', 'Steady')} ${formatRatio(
                       totals?.steady_raw_up_bytes ?? 0,
                       totals?.steady_wire_up_bytes ?? 0,
                     )}`
-                  : `已省 ${formatBytes(savedBytes)}`}
+                  : `${bi('已省', 'Saved')} ${formatBytes(savedBytes)}`}
               </Chip>
             </div>
             <MiniSparkline color="var(--chart-4)" values={sparkRatio} />
           </KPI.Content>
           <KPI.Footer className="text-xs text-muted tabular-nums">
-            已省 {formatBytes(savedBytes)} · 回源 L3 出站{' '}
+            {bi('已省', 'Saved')} {formatBytes(savedBytes)} · {bi('回源 L3 出站', 'Origin L3 OUT')}{' '}
             {formatBytes(totals?.origin_l3_out_est_bytes ?? 0)}
           </KPI.Footer>
         </KPI>
@@ -218,7 +198,7 @@ export function OverviewPage() {
           <KPI.Header>
             <KPI.Title className="flex items-center gap-1.5">
               <Network className="size-3.5 text-muted" />
-              VeloGate 出站 vs 整机网卡
+              {bi('VeloGate 出站 vs 整机网卡', 'VeloGate OUT vs Host NIC')}
             </KPI.Title>
           </KPI.Header>
           <KPI.Content className="flex-col items-stretch gap-2">
@@ -231,15 +211,16 @@ export function OverviewPage() {
                 size="sm"
                 variant="soft"
               >
-                在线 {data?.online_nodes ?? 0}/{data?.total_nodes ?? 0}
+                {bi('在线', 'Online')} {data?.online_nodes ?? 0}/{data?.total_nodes ?? 0}
               </Chip>
             </div>
             <MiniSparkline color="var(--chart-3)" values={sparkVgOut} />
           </KPI.Content>
           <KPI.Footer className="text-xs text-muted tabular-nums">
-            整机 TX {formatBytes(nicTxTotal)}
-            {nicTxTotal > 0 ? ` (VG 占 ${vgNicSharePct.toFixed(1)}%)` : ''} · 409{' '}
-            {totals?.retry_409_count ?? 0} · 重传 {totals?.origin_retrans_segs ?? 0}
+            {bi('整机 TX', 'Host TX')} {formatBytes(nicTxTotal)}
+            {nicTxTotal > 0 ? ` (VG ${vgNicSharePct.toFixed(1)}%)` : ''} · 409{' '}
+            {totals?.retry_409_count ?? 0} · {bi('重传', 'Retrans')}{' '}
+            {totals?.origin_retrans_segs ?? 0}
           </KPI.Footer>
         </KPI>
       </div>
@@ -250,8 +231,10 @@ export function OverviewPage() {
           <Card.Content className="space-y-2.5 py-3.5">
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
               <span className="font-medium text-foreground">
-                省流贡献构成（总原始流量 {formatBytes(breakdownSum)} · 累计节省{' '}
-                <span className="text-success">{formatBytes(savedBytes)}</span>）
+                {bi('省流贡献构成（总原始流量', 'Savings Breakdown (Raw')}{' '}
+                {formatBytes(breakdownSum)} · {bi('累计节省', 'Saved')}{' '}
+                <span className="text-success">{formatBytes(savedBytes)}</span>
+                {bi('）', ')')}
               </span>
               <div className="flex flex-wrap items-center gap-3 text-muted tabular-nums">
                 {breakdownSegments.map((seg) => {
@@ -307,9 +290,7 @@ export function OverviewPage() {
               <LegendDot color="var(--chart-1)" label="原始去程" />
               <LegendDot color="var(--chart-2)" label="压缩后应用层" />
               <LegendDot color="var(--chart-3)" label="VeloGate L3 出站" />
-              {showHostNic ? (
-                <LegendDot color="var(--chart-4)" label="整机网卡 TX" />
-              ) : null}
+              {showHostNic ? <LegendDot color="var(--chart-4)" label="整机网卡 TX" /> : null}
               <Button
                 size="sm"
                 variant={showHostNic ? 'primary' : 'secondary'}
@@ -423,8 +404,7 @@ export function OverviewPage() {
       <Card className="rounded-2xl">
         <Card.Header>
           <Card.Title className="flex items-center gap-2 text-base">
-            <Server className="size-4 text-muted" />
-            单 / 双向计费节点省流效率榜
+            <Server className="size-4 text-muted" />单 / 双向计费节点省流效率榜
           </Card.Title>
         </Card.Header>
         <Card.Content>
@@ -451,26 +431,20 @@ export function OverviewPage() {
                 <tbody className="divide-y divide-border/60 tabular-nums">
                   {(data?.leaderboard ?? []).map((row) => (
                     <tr key={row.node_id} className="hover:bg-surface-secondary/40">
-                      <td className="py-3 pr-4 font-medium text-foreground">
-                        {row.name}
-                      </td>
+                      <td className="py-3 pr-4 font-medium text-foreground">{row.name}</td>
                       <td className="py-3 pr-4">
                         <Chip
                           color={row.billing_mode === 'bidirectional' ? 'accent' : 'default'}
                           size="sm"
                           variant="soft"
                         >
-                          {row.billing_mode === 'bidirectional'
-                            ? '双向 IN+OUT'
-                            : '单向 OUT'}
+                          {row.billing_mode === 'bidirectional' ? '双向 IN+OUT' : '单向 OUT'}
                         </Chip>
                       </td>
                       <td className="py-3 pr-4">
                         <StatusChip status={row.status} />
                       </td>
-                      <td className="py-3 pr-4 text-right">
-                        {row.req_count.toLocaleString()}
-                      </td>
+                      <td className="py-3 pr-4 text-right">{row.req_count.toLocaleString()}</td>
                       <td className="py-3 pr-4 text-right text-muted">
                         {formatBytes(row.raw_up_bytes)} →{' '}
                         <span className="font-medium text-foreground">
@@ -567,13 +541,16 @@ function LegendDot({ color, label }: { color: string; label: string }) {
 }
 
 export function StatusChip({ status }: { status: string }) {
-  const map: Record<string, { label: string; color: 'success' | 'warning' | 'danger' | 'default' }> =
-    {
-      online: { label: '在线', color: 'success' },
-      bypass: { label: '全量旁路', color: 'warning' },
-      draining: { label: '排水中', color: 'warning' },
-      offline: { label: '离线', color: 'danger' },
-    };
+  const { bi } = useI18n();
+  const map: Record<
+    string,
+    { label: string; color: 'success' | 'warning' | 'danger' | 'default' }
+  > = {
+    online: { label: bi('在线', 'Online'), color: 'success' },
+    bypass: { label: bi('全量旁路', 'Bypass'), color: 'warning' },
+    draining: { label: bi('排水中', 'Draining'), color: 'warning' },
+    offline: { label: bi('离线', 'Offline'), color: 'danger' },
+  };
   const cfg = map[status] ?? { label: status, color: 'default' };
   return (
     <Chip color={cfg.color} size="sm" variant="soft">

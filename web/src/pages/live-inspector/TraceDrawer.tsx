@@ -1,18 +1,14 @@
 import { Button, Chip } from '@heroui/react';
 import { Check, Copy, Filter, GitBranch, Timer, Wifi, X } from 'lucide-react';
 import { Segment } from '../../components/ui';
+import { type LiveTraceSample, formatBytes, formatRatio, formatSavedPct } from '../../lib/api';
+import { useI18n } from '../../lib/i18n';
 import {
-  formatBytes,
-  formatRatio,
-  formatSavedPct,
-  type LiveTraceSample,
-} from '../../lib/api';
-import {
+  type DrawerTab,
+  type FieldFilters,
   describeReturnMode,
   describeUpMode,
   formatDuration,
-  type DrawerTab,
-  type FieldFilters,
 } from './types';
 
 interface TraceDrawerProps {
@@ -34,6 +30,7 @@ export function TraceDrawer({
   onCopy,
   onFilterField,
 }: TraceDrawerProps) {
+  const { bi } = useI18n();
   const rawTotal = s.raw_up_bytes + s.raw_down_bytes;
   const wireTotal = s.wire_up_bytes + s.wire_down_bytes;
   const savedTotal = Math.max(0, rawTotal - wireTotal);
@@ -43,11 +40,7 @@ export function TraceDrawer({
   const overheadMs = Math.max(
     0,
     t.total_ms -
-      (t.read_body_ms +
-        t.blob_scan_ms +
-        t.compress_ms +
-        t.origin_ttfb_ms +
-        t.return_stream_ms),
+      (t.read_body_ms + t.blob_scan_ms + t.compress_ms + t.origin_ttfb_ms + t.return_stream_ms),
   );
   const compressPipelineMs = t.read_body_ms + t.blob_scan_ms + t.compress_ms;
   const stages = [
@@ -76,13 +69,7 @@ export function TraceDrawer({
           <div className="min-w-0 space-y-1">
             <div className="flex flex-wrap items-center gap-2">
               <Chip
-                color={
-                  s.status >= 500
-                    ? 'danger'
-                    : s.status >= 400
-                      ? 'warning'
-                      : 'success'
-                }
+                color={s.status >= 500 ? 'danger' : s.status >= 400 ? 'warning' : 'success'}
                 size="sm"
                 variant="soft"
               >
@@ -115,13 +102,7 @@ export function TraceDrawer({
               </button>
             </div>
           </div>
-          <Button
-            isIconOnly
-            aria-label="关闭详情抽屉"
-            size="sm"
-            variant="ghost"
-            onPress={onClose}
-          >
+          <Button isIconOnly aria-label="关闭详情抽屉" size="sm" variant="ghost" onPress={onClose}>
             <X className="size-4" />
           </Button>
         </div>
@@ -160,22 +141,24 @@ export function TraceDrawer({
             </div>
 
             <Segment
-              aria-label="请求详情标签"
+              aria-label={bi('请求详情标签', 'Request detail tabs')}
               selectedKey={tab}
               size="sm"
               onSelectionChange={(k) => onTabChange(String(k) as DrawerTab)}
             >
-              <Segment.Item id="overview">概览与 4 段计费</Segment.Item>
+              <Segment.Item id="overview">
+                {bi('概览与 4 段计费', 'Overview & 4-Leg Billing')}
+              </Segment.Item>
               <Segment.Item id="chain">
                 <span className="inline-flex items-center gap-1">
                   <GitBranch className="size-3" />
-                  压缩与传输链
+                  {bi('压缩与传输链', 'Pipeline & Link')}
                 </span>
               </Segment.Item>
               <Segment.Item id="perf">
                 <span className="inline-flex items-center gap-1">
                   <Timer className="size-3" />
-                  性能瀑布
+                  {bi('性能瀑布', 'Waterfall')}
                 </span>
               </Segment.Item>
             </Segment>
@@ -209,9 +192,7 @@ export function TraceDrawer({
                       label="回程编码策略"
                       value={s.return_encoding}
                       onCopy={() => onCopy('ret', s.return_encoding)}
-                      onFilter={() =>
-                        onFilterField('return_encoding', s.return_encoding)
-                      }
+                      onFilter={() => onFilterField('return_encoding', s.return_encoding)}
                     />
                     <FilterableMetaRow
                       copied={copiedKey === 'key'}
@@ -232,9 +213,7 @@ export function TraceDrawer({
                       label="回源传输后端"
                       value={isQuic ? 'QUIC origin-link (quinn)' : 'TCP / HTTP (TCP_INFO)'}
                       onCopy={() => onCopy('trans', s.conn_card.transport || 'tcp')}
-                      onFilter={() =>
-                        onFilterField('transport', s.conn_card.transport || 'tcp')
-                      }
+                      onFilter={() => onFilterField('transport', s.conn_card.transport || 'tcp')}
                     />
                   </div>
                 </div>
@@ -299,9 +278,7 @@ export function TraceDrawer({
                     <ChainStep
                       badge={s.mode}
                       color={
-                        s.mode.includes('delta') || s.mode.includes('cdc')
-                          ? 'accent'
-                          : 'default'
+                        s.mode.includes('delta') || s.mode.includes('cdc') ? 'accent' : 'default'
                       }
                       detail={describeUpMode(s)}
                       title="L2 去程差分 / 分块决策"
@@ -320,9 +297,7 @@ export function TraceDrawer({
                     />
                     <ChainStep
                       badge={s.return_encoding}
-                      color={
-                        s.return_encoding.includes('->') ? 'accent' : 'success'
-                      }
+                      color={s.return_encoding.includes('->') ? 'accent' : 'success'}
                       detail={describeReturnMode(s.return_encoding)}
                       title="回程单/双向自适应策略"
                     />
@@ -333,18 +308,14 @@ export function TraceDrawer({
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
                       <Wifi className="size-4 text-accent" />
-                      {isQuic
-                        ? '回源 QUIC (quinn) 真实连接流量卡'
-                        : '回源 TCP_INFO 真实连接流量卡'}
+                      {isQuic ? '回源 QUIC (quinn) 真实连接流量卡' : '回源 TCP_INFO 真实连接流量卡'}
                     </div>
                     <div className="flex items-center gap-1.5">
                       <Chip color={isQuic ? 'accent' : 'default'} size="sm" variant="soft">
                         {isQuic ? 'QUIC' : 'TCP'}
                       </Chip>
                       <Chip
-                        color={
-                          s.conn_card.scope === 'per_request' ? 'success' : 'warning'
-                        }
+                        color={s.conn_card.scope === 'per_request' ? 'success' : 'warning'}
                         size="sm"
                         variant="soft"
                       >
@@ -374,11 +345,7 @@ export function TraceDrawer({
                       }
                     />
                     <MetricTile
-                      label={
-                        isQuic
-                          ? 'L3 出站估算 (含 IP+UDP 头)'
-                          : 'L3 出站估算 (含 IP+TCP 头)'
-                      }
+                      label={isQuic ? 'L3 出站估算 (含 IP+UDP 头)' : 'L3 出站估算 (含 IP+TCP 头)'}
                       value={formatBytes(s.conn_card.l3_out_est)}
                     />
                     <MetricTile
@@ -402,9 +369,7 @@ export function TraceDrawer({
                     <MetricTile
                       danger={s.conn_card.retrans_segs > 0}
                       label={
-                        isQuic
-                          ? 'QUIC 丢包重传 (双倍计费预警)'
-                          : 'TCP 重传段数 (双倍计费预警)'
+                        isQuic ? 'QUIC 丢包重传 (双倍计费预警)' : 'TCP 重传段数 (双倍计费预警)'
                       }
                       value={`${s.conn_card.retrans_segs}`}
                     />
@@ -424,10 +389,7 @@ export function TraceDrawer({
                     label="回源 TTFB (含验真与首字)"
                     value={formatDuration(t.origin_ttfb_ms)}
                   />
-                  <MetricTile
-                    label="回程流式吐字"
-                    value={formatDuration(t.return_stream_ms)}
-                  />
+                  <MetricTile label="回程流式吐字" value={formatDuration(t.return_stream_ms)} />
                 </div>
 
                 <div className="space-y-3 rounded-2xl border border-border/80 bg-surface p-4 text-xs tabular-nums">
@@ -444,8 +406,7 @@ export function TraceDrawer({
                   </div>
                   <div className="flex h-3 w-full overflow-hidden rounded-full bg-surface-secondary">
                     {stages.map((st) => {
-                      const pct =
-                        t.total_ms > 0 ? (st.ms / t.total_ms) * 100 : 0;
+                      const pct = t.total_ms > 0 ? (st.ms / t.total_ms) * 100 : 0;
                       if (pct <= 0.05) return null;
                       return (
                         <div
@@ -463,10 +424,7 @@ export function TraceDrawer({
 
                   <div className="divide-y divide-border/50 pt-1">
                     {stages.map((st) => {
-                      const pct =
-                        t.total_ms > 0
-                          ? Math.min(100, (st.ms / t.total_ms) * 100)
-                          : 0;
+                      const pct = t.total_ms > 0 ? Math.min(100, (st.ms / t.total_ms) * 100) : 0;
                       return (
                         <div
                           key={st.label}
@@ -537,11 +495,7 @@ function FilterableMetaRow({
           type="button"
           onClick={onCopy}
         >
-          {copied ? (
-            <Check className="size-3 text-success" />
-          ) : (
-            <Copy className="size-3" />
-          )}
+          {copied ? <Check className="size-3 text-success" /> : <Copy className="size-3" />}
         </button>
       </div>
     </div>

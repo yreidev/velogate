@@ -1,17 +1,17 @@
 import { useQuery } from '@tanstack/react-query';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { api, liveWsUrl, type LiveTraceSample } from '../lib/api';
+import { type LiveTraceSample, api, liveWsUrl } from '../lib/api';
 import { FilterToolbar } from './live-inspector/FilterToolbar';
 import { TraceDrawer } from './live-inspector/TraceDrawer';
 import { AnomaliesTable, LiveTraceTable } from './live-inspector/TraceTable';
 import {
-  QUICK_PILLS,
-  exportTracesFile,
   type ColumnId,
   type DrawerTab,
   type FieldFilters,
+  QUICK_PILLS,
   type QuickPillId,
   type SortKey,
+  exportTracesFile,
 } from './live-inspector/types';
 
 export function LiveInspectorPage() {
@@ -164,18 +164,12 @@ export function LiveInspectorPage() {
       }
       if (fieldFilters.path && s.path !== fieldFilters.path) return false;
       if (fieldFilters.mode && s.mode !== fieldFilters.mode) return false;
-      if (
-        fieldFilters.return_encoding &&
-        s.return_encoding !== fieldFilters.return_encoding
-      ) {
+      if (fieldFilters.return_encoding && s.return_encoding !== fieldFilters.return_encoding) {
         return false;
       }
       if (fieldFilters.key_fp && s.key_fp !== fieldFilters.key_fp) return false;
       if (fieldFilters.ua && s.ua !== fieldFilters.ua) return false;
-      if (
-        fieldFilters.transport &&
-        (s.conn_card.transport || 'tcp') !== fieldFilters.transport
-      ) {
+      if (fieldFilters.transport && (s.conn_card.transport || 'tcp') !== fieldFilters.transport) {
         return false;
       }
       if (
@@ -217,13 +211,11 @@ export function LiveInspectorPage() {
     setTimeout(() => setCopiedKey(null), 1500);
   };
 
-  const activeFieldEntries = Object.entries(fieldFilters).filter(
-    ([, v]) => Boolean(v),
-  ) as Array<[keyof FieldFilters, string]>;
+  const activeFieldEntries = Object.entries(fieldFilters).filter(([, v]) => Boolean(v)) as Array<
+    [keyof FieldFilters, string]
+  >;
   const hasAnyFilter =
-    searchQuery.trim().length > 0 ||
-    activePills.size > 0 ||
-    activeFieldEntries.length > 0;
+    searchQuery.trim().length > 0 || activePills.size > 0 || activeFieldEntries.length > 0;
 
   return (
     <div
@@ -269,9 +261,7 @@ export function LiveInspectorPage() {
         }}
         onSortChange={setSortBy}
         onToggleColPicker={() => setShowColPicker((v) => !v)}
-        onToggleColumn={(col, checked) =>
-          setVisibleCols((prev) => ({ ...prev, [col]: checked }))
-        }
+        onToggleColumn={(col, checked) => setVisibleCols((prev) => ({ ...prev, [col]: checked }))}
         onToggleFullscreen={() => setFullscreen((v) => !v)}
         onTogglePaused={() => setPaused((v) => !v)}
         onTogglePill={togglePill}

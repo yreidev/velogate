@@ -2,13 +2,13 @@ import { Card, Chip } from '@heroui/react';
 import { AlertTriangle } from 'lucide-react';
 import { EmptyState } from '../../components/ui';
 import {
+  type AnomalyEvent,
+  type LiveTraceSample,
   formatBytes,
   formatRatio,
   formatTimeShort,
-  type AnomalyEvent,
-  type LiveTraceSample,
 } from '../../lib/api';
-import { formatDuration, type ColumnId } from './types';
+import { type ColumnId, formatDuration } from './types';
 
 export function AnomaliesTable({ events }: { events: AnomalyEvent[] }) {
   return (
@@ -25,9 +25,7 @@ export function AnomaliesTable({ events }: { events: AnomalyEvent[] }) {
         {events.length === 0 ? (
           <EmptyState className="py-10">
             <EmptyState.Title>暂无异常事件</EmptyState.Title>
-            <EmptyState.Description>
-              当前链路运行平稳，零异常上报。
-            </EmptyState.Description>
+            <EmptyState.Description>当前链路运行平稳，零异常上报。</EmptyState.Description>
           </EmptyState>
         ) : (
           <div className="overflow-x-auto">
@@ -44,9 +42,7 @@ export function AnomaliesTable({ events }: { events: AnomalyEvent[] }) {
               <tbody className="divide-y divide-border/60 font-mono">
                 {events.map((ev) => (
                   <tr key={ev.req_id}>
-                    <td className="py-2.5 pr-3 text-muted">
-                      {formatTimeShort(ev.ts_ms, true)}
-                    </td>
+                    <td className="py-2.5 pr-3 text-muted">{formatTimeShort(ev.ts_ms, true)}</td>
                     <td className="py-2.5 pr-3">
                       <Chip color="warning" size="sm" variant="soft">
                         {ev.event_type}
@@ -54,9 +50,7 @@ export function AnomaliesTable({ events }: { events: AnomalyEvent[] }) {
                     </td>
                     <td className="py-2.5 pr-3">{ev.path}</td>
                     <td className="py-2.5 pr-3 text-muted">{ev.key_fp}</td>
-                    <td className="py-2.5 text-muted">
-                      {JSON.stringify(ev.detail)}
-                    </td>
+                    <td className="py-2.5 text-muted">{JSON.stringify(ev.detail)}</td>
                   </tr>
                 ))}
               </tbody>
@@ -114,8 +108,12 @@ export function LiveTraceTable({
                 <tr className="border-b border-border text-[11px] text-muted">
                   {visibleCols.time ? <th className="py-2.5 pr-3 font-medium">时间</th> : null}
                   {visibleCols.status ? <th className="py-2.5 pr-3 font-medium">状态</th> : null}
-                  {visibleCols.path ? <th className="py-2.5 pr-3 font-medium">路径与编码</th> : null}
-                  {visibleCols.client ? <th className="py-2.5 pr-3 font-medium">客户端 / Key</th> : null}
+                  {visibleCols.path ? (
+                    <th className="py-2.5 pr-3 font-medium">路径与编码</th>
+                  ) : null}
+                  {visibleCols.client ? (
+                    <th className="py-2.5 pr-3 font-medium">客户端 / Key</th>
+                  ) : null}
                   {visibleCols.up ? (
                     <th className="py-2.5 pr-3 text-right font-medium">去程 (原 → 线)</th>
                   ) : null}
@@ -140,9 +138,7 @@ export function LiveTraceTable({
                     <tr
                       key={item.req_id}
                       className={`cursor-pointer transition-colors ${
-                        isActive
-                          ? 'bg-accent/12'
-                          : 'hover:bg-surface-secondary/50'
+                        isActive ? 'bg-accent/12' : 'hover:bg-surface-secondary/50'
                       }`}
                       onClick={() => onSelectSample(item)}
                     >
@@ -214,10 +210,7 @@ export function LiveTraceTable({
                       {visibleCols.up ? (
                         <td className="whitespace-nowrap py-2.5 pr-3 text-right">
                           <div>
-                            <span className="text-muted">
-                              {formatBytes(item.raw_up_bytes)}
-                            </span>{' '}
-                            →{' '}
+                            <span className="text-muted">{formatBytes(item.raw_up_bytes)}</span> →{' '}
                             <span className="font-semibold text-success">
                               {formatBytes(item.wire_up_bytes)}
                             </span>
@@ -230,10 +223,7 @@ export function LiveTraceTable({
                       {visibleCols.down ? (
                         <td className="whitespace-nowrap py-2.5 pr-3 text-right">
                           <div>
-                            <span className="text-muted">
-                              {formatBytes(item.raw_down_bytes)}
-                            </span>{' '}
-                            →{' '}
+                            <span className="text-muted">{formatBytes(item.raw_down_bytes)}</span> →{' '}
                             <span className="font-medium text-foreground">
                               {formatBytes(clientOut)}
                             </span>
@@ -247,9 +237,7 @@ export function LiveTraceTable({
                         <td className="whitespace-nowrap py-2.5 pr-3 text-right">
                           <div
                             className={`font-medium ${
-                              item.timings.total_ms >= 3000
-                                ? 'text-warning'
-                                : 'text-foreground'
+                              item.timings.total_ms >= 3000 ? 'text-warning' : 'text-foreground'
                             }`}
                           >
                             {formatDuration(item.timings.total_ms)}

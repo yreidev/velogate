@@ -1,4 +1,4 @@
-import { formatBytes, formatRatio, type LiveTraceSample } from '../../lib/api';
+import { type LiveTraceSample, formatBytes, formatRatio } from '../../lib/api';
 
 export type QuickPillId =
   | 'failed'
@@ -25,35 +25,48 @@ export interface FieldFilters {
 export const QUICK_PILLS: Array<{
   id: QuickPillId;
   label: string;
+  labelEn: string;
   match: (s: LiveTraceSample) => boolean;
 }> = [
-  { id: 'failed', label: '非 200 失败', match: (s) => s.status >= 400 },
-  { id: 'retry409', label: '409 自愈', match: (s) => s.retry_409 },
-  { id: 'slow', label: '慢请求 (>3s)', match: (s) => s.timings.total_ms >= 3000 },
-  { id: 'delta', label: 'Delta 命中', match: (s) => s.mode.includes('delta') },
-  { id: 'cdc', label: 'FastCDC', match: (s) => s.mode.includes('cdc') },
-  { id: 'blob', label: '抠图命中', match: (s) => s.blob_saved_bytes > 0 },
+  { id: 'failed', label: '非 200 失败', labelEn: 'HTTP >= 400', match: (s) => s.status >= 400 },
+  { id: 'retry409', label: '409 自愈', labelEn: '409 Recovered', match: (s) => s.retry_409 },
+  {
+    id: 'slow',
+    label: '慢请求 (>3s)',
+    labelEn: 'Slow (>3s)',
+    match: (s) => s.timings.total_ms >= 3000,
+  },
+  {
+    id: 'delta',
+    label: 'Delta 命中',
+    labelEn: 'Delta Hit',
+    match: (s) => s.mode.includes('delta'),
+  },
+  { id: 'cdc', label: 'FastCDC', labelEn: 'FastCDC', match: (s) => s.mode.includes('cdc') },
+  { id: 'blob', label: '抠图命中', labelEn: 'Blob Dedup', match: (s) => s.blob_saved_bytes > 0 },
   {
     id: 'transcode',
     label: '回程转码',
+    labelEn: 'Return Transcode',
     match: (s) => s.return_encoding.includes('->'),
   },
   {
     id: 'retrans',
     label: '有丢包重传',
+    labelEn: 'Retransmits',
     match: (s) => s.conn_card.retrans_segs > 0,
   },
 ];
 
 export const ALL_COLUMNS = [
-  { id: 'time', label: '时间' },
-  { id: 'status', label: '状态' },
-  { id: 'path', label: '路径与模式' },
-  { id: 'client', label: '客户端 / Key' },
-  { id: 'up', label: '去程流量' },
-  { id: 'down', label: '回程流量' },
-  { id: 'perf', label: '性能' },
-  { id: 'transport', label: '传输链路' },
+  { id: 'time', label: '时间', labelEn: 'Time' },
+  { id: 'status', label: '状态', labelEn: 'Status' },
+  { id: 'path', label: '路径与模式', labelEn: 'Path & Mode' },
+  { id: 'client', label: '客户端 / Key', labelEn: 'Client / Key' },
+  { id: 'up', label: '去程流量', labelEn: 'Outbound' },
+  { id: 'down', label: '回程流量', labelEn: 'Return' },
+  { id: 'perf', label: '性能', labelEn: 'Latency' },
+  { id: 'transport', label: '传输链路', labelEn: 'Transport' },
 ] as const;
 
 export type ColumnId = (typeof ALL_COLUMNS)[number]['id'];
@@ -77,10 +90,7 @@ export function describeUpMode(s: LiveTraceSample): string {
   if (s.mode.includes('delta')) {
     return `命中多基准 Zstd Prefix Delta，去程 ${formatBytes(
       s.raw_up_bytes,
-    )} 压缩至 ${formatBytes(s.wire_up_bytes)}（${formatRatio(
-      s.raw_up_bytes,
-      s.wire_up_bytes,
-    )}）`;
+    )} 压缩至 ${formatBytes(s.wire_up_bytes)}（${formatRatio(s.raw_up_bytes, s.wire_up_bytes)}）`;
   }
   if (s.mode.includes('cdc')) {
     return `触发 FastCDC 内容寻址分块混合引擎（冷启动共享提示词 / 超 4M 窗口 / 中段编辑），压缩至 ${formatBytes(
@@ -88,9 +98,7 @@ export function describeUpMode(s: LiveTraceSample): string {
     )}`;
   }
   if (s.mode.includes('zstd')) {
-    return `首轮或整包 Zstd 压缩并写入双端缓存基准，压缩至 ${formatBytes(
-      s.wire_up_bytes,
-    )}`;
+    return `首轮或整包 Zstd 压缩并写入双端缓存基准，压缩至 ${formatBytes(s.wire_up_bytes)}`;
   }
   if (s.mode === 'passthrough') {
     return '请求体小于压缩阈值或非写方法，走零开销直通路径';
@@ -111,10 +119,7 @@ export function describeReturnMode(enc: string): string {
   return `回程原样透传（${enc}）`;
 }
 
-export function exportTracesFile(
-  filtered: LiveTraceSample[],
-  format: 'json' | 'csv',
-): void {
+export function exportTracesFile(filtered: LiveTraceSample[], format: 'json' | 'csv'): void {
   if (filtered.length === 0) return;
   let content = '';
   let mime = 'application/json;charset=utf-8';
@@ -146,8 +151,7 @@ export function exportTracesFile(
       'key_fp',
       'ua',
     ].join(',');
-    const esc = (v: string | number | boolean) =>
-      `"${String(v).replace(/"/g, '""')}"`;
+    const esc = (v: string | number | boolean) => `"${String(v).replace(/"/g, '""')}"`;
     const rows = filtered.map((s) =>
       [
         new Date(s.ts_ms).toISOString(),
