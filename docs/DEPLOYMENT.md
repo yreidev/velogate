@@ -59,7 +59,7 @@ flowchart LR
 | `deploy/velogate-edge@.service` | Edge VPS | A/B 双槽位 `systemd` 模板（`MemoryMax=512M`、`CPUQuota=60%`、`LimitNOFILE=65535`） |
 | `deploy/velogate-panel.service` | 独立主控机 | 可选：将 Panel 拆机独立部署时的 `systemd` 单元 |
 | `deploy/99-velogate.conf` | 双端 VPS | 内核网络栈调优（`bbr` + `fq` + `tcp_timestamps=1` + `16 MiB` 收发缓冲） |
-| `deploy/ab-switch.sh` | Edge VPS | `18080 <-> 18081` 零中断热切换升级脚本（安装为 `/usr/local/bin/velogate-ab-switch`） |
+| `deploy/ab-switch.sh` | Edge VPS | `18080 <-> 18081` 零中断热切换升级脚本（安装为 `/usr/local/bin/velogate-ab-switch`，自动同步 `systemd enable/disable` 防宿主机重启错槽） |
 
 ---
 
@@ -80,12 +80,12 @@ flowchart LR
    # 方式 A：从 CNB 私有仓库安装（支持 --token 或环境变量 CNB_TOKEN，--version latest 自动解析最新版）
    export CNB_TOKEN="<你的 CNB 访问令牌>"
    curl -fsSL -H "Authorization: Bearer ${CNB_TOKEN}" \
-     "https://api.cnb.cool/June-Ink/velogate/-/releases/download/v0.1.1/install.sh" \
+     "https://api.cnb.cool/June-Ink/velogate/-/releases/download/v0.1.6/install.sh" \
      -o install.sh
    sudo -E bash install.sh --role origin --version latest --source cnb --repo June-Ink/velogate
 
    # 方式 B：从 GitHub（公开或私有仓库，私有仓传入 --token 或 export GITHUB_TOKEN=...）
-   curl -fsSL https://github.com/<owner>/velogate/releases/download/v0.1.1/install.sh \
+   curl -fsSL https://github.com/<owner>/velogate/releases/download/v0.1.6/install.sh \
      | sudo -E bash -s -- --role origin --version latest --source github --repo <owner>/velogate
 
    # 方式 C：强制使用全静态 musl 包（或离线 --tarball 安装）
@@ -113,7 +113,7 @@ flowchart LR
    ```bash
    export CNB_TOKEN="<你的 CNB 访问令牌>"
    curl -fsSL -H "Authorization: Bearer ${CNB_TOKEN}" \
-     "https://api.cnb.cool/June-Ink/velogate/-/releases/download/v0.1.1/install.sh" \
+     "https://api.cnb.cool/June-Ink/velogate/-/releases/download/v0.1.6/install.sh" \
      -o install.sh
    sudo -E bash install.sh --role edge --version latest --source cnb --repo June-Ink/velogate
    ```
@@ -145,11 +145,11 @@ flowchart LR
 | 前置机器规格 | `compress_concurrency` | `base_cache_mb` | `max_window_log` | `systemd` 建议硬边界 |
 |---|---:|---:|---:|---|
 | `1 vCPU / 512M`（极小内存） | `1` | `96` | `22`（4 MB） | `MemoryMax=384M`、`CPUQuota=50%` |
-| `1~2 vCPU / 1~2 GiB`（混跑） | `1~2` | `128~192` | `22`（4 MB） | `MemoryMax=512M`、`CPUQuota=60%` |
+| `1~2 vCPU / 1~2 GiB`（混跑） | `1~2` | `192`（2 GiB 充裕可升 `384`） | `22`（4 MB） | `MemoryMax=512M`（配 `384M` 缓存须同步升至 `MemoryMax=1024M`）、`CPUQuota=60%` |
 | `2 vCPU / 2~4 GiB` | `2~3` | `256~512` | `23`（8 MB） | `MemoryMax=1G` |
 | `4+ vCPU / 4+ GiB`（专机） | `4` | `512~1024` | `24`（16 MB） | `MemoryMax=2G` |
 
-> 可随时在任意机器执行 `velogate doctor` 自动检测内核参数（BBR/fq/buffer/nofile）并获取推荐档位。
+> **双端缓存配比经验**：Edge `BaseCache` 以 LZ4 压缩态存储（膨胀比约 `3×~5×`），Origin 默认存未压缩明文骨架；建议 Origin `base_cache_mb` 不低于 Edge `base_cache_mb` 的 **`6×~10×`**（例如 Edge `384 MiB` 时 Origin 配 `2048~4096 MiB`），避免高峰期 Origin 提前淘汰触发 `409 missing-base`。可随时在任意机器执行 `velogate doctor` 自动检测内核参数（BBR/fq/buffer/nofile）并获取推荐档位。
 
 ---
 
@@ -158,12 +158,15 @@ flowchart LR
 升级前置机二进制时无需中断任何正在输出的长 SSE 对话：
 
 ```bash
-# 1. 更新 /usr/local/bin/velogate（不会重启正在运行的 18080 槽位）
-curl -fsSL https://cnb.cool/June-Ink/velogate/-/releases/download/v0.2.0/install.sh \
-  | sudo bash -s -- --role edge --version v0.2.0 --source cnb --repo June-Ink/velogate --no-sysctl
+# 1. 更新 /usr/local/bin/velogate（不会重启正在运行的当前槽位）
+export CNB_TOKEN="<你的 CNB 访问令牌>"
+curl -fsSL -H "Authorization: Bearer ${CNB_TOKEN}" \
+  "https://api.cnb.cool/June-Ink/velogate/-/releases/download/v0.1.6/install.sh" \
+  -o install.sh
+sudo -E bash install.sh --role edge --version latest --source cnb --repo June-Ink/velogate --no-sysctl
 
-# 2. 自动拉起备用槽 18081 -> 校验 /healthz -> 热切 Nginx upstream -> 排空旧槽 15s 后优雅停机
-sudo velogate-ab-switch /etc/nginx/conf.d/velogate.conf
+# 2. 自动拉起备用槽 -> 校验 /healthz -> 热切 Nginx upstream -> 同步 systemd enable/disable -> 排空旧槽 15s 后优雅停机
+sudo velogate-ab-switch /etc/nginx/conf.d/velogate-upstream.conf
 ```
 
 ---
@@ -187,7 +190,7 @@ sudo velogate-ab-switch /etc/nginx/conf.d/velogate.conf
 git status
 
 # 2. 打带注释的语义化标签
-git tag -a v0.1.0 -m "Release v0.1.0 (M1+M2+M3 complete)"
+git tag -a v0.1.6 -m "Release v0.1.6"
 
 # 3. 推送到 CNB（自动触发 CNB 双架构 Release）
 git push origin main --follow-tags

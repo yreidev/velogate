@@ -131,13 +131,13 @@ erDiagram
 
 ---
 
-## 4. WebUI 信息架构（聚焦 4 大页面）
+## 4. WebUI 信息架构（聚焦 4 大页面，`v0.1.6` 现网实现）
 
-前端构建后经 `rust-embed` 内嵌进 `velogate` 二进制（Panel 监听 `127.0.0.1:9090`，建议挂在源站现有 Nginx 域名后，自带登录鉴权）。
+前端构建后经 `rust-embed` 内嵌进 `velogate` 二进制（Panel 监听 `127.0.0.1:9090`，建议挂在源站现有 Nginx 域名后，自带 Argon2id + 防爆破限流登录鉴权与顶栏常驻系统健康胶囊——跨页展示在线节点数、累计省流、稳态压缩比与 409/重传预警，点击直达实时诊断）。
 
 | 页面 | 核心内容与关键交互 |
 |---|---|
-| **1. 省流账单总览（Overview）** | 原始总流量 vs 应用层压缩后 vs VeloGate L3 出站（含一键叠加整机网卡 TX）对比曲线；去程综合/稳态压缩比与回程客端 OUT（4 段双向计费）；VeloGate 占整机网卡 TX 比例；按 `out_only`/`bidirectional` 节点分组效率榜；409 自愈率与回源重传/丢包数。 |
-| **2. 节点管理（Nodes）** | Edge / Origin 在线状态、RTT、计费模式、RSS 内存与缓存水位条（Base LRU / Blob 索引 / Origin Blob 池）、压缩队列状态；**一键新增前置节点**（生成带 Bootstrap Token 的启动命令、`systemd` 模板及可直接粘贴的 `nginx.conf` 黄金片段）；一键排水/全量旁路保底开关。 |
-| **3. 实时诊断（Live Inspector）** | 按需向选中 Edge 订阅实时请求流（支持按路径、压缩模式、409、重传、Key 脱敏前缀、UA 筛选）；点击展开双栏抽屉——左侧为**动态双协议连接流量卡**（TCP `TCP_INFO` 或 QUIC `quinn` 真实 UDP 出/入站、数据报、STREAM/ACK 帧、L3 估算、丢包重传与 `origin-link` 上行），右侧为**4 段双向计费拆解与 6 段 ms 耗时瀑布**。 |
-| **4. 策略与熔断中心（Policies & Kill-Switch）** | ① 全局与单节点策略热编辑（`billing_mode`、去程阈值、`max_window_log`、并发槽位、超时降级）；② 回程 UA 白名单（默认安全 `gzip level 1` 预设 + 独立 `br`/`zstd` 实测白名单 + SSE 微批/心跳开关）；③ **API Key 秒级熔断表**（输入 Key 或前缀，秒级推送全网 Edge 强制禁压或直通）；④ 多源站池与一致性哈希权重；⑤ 配置版本号历史与一键回滚。 |
+| **1. 省流账单总览（Overview）** | 支持 `1h / 24h / 7d / 30d` 时间范围；4 张核心 KPI 卡片均内嵌轻量 SVG Sparkline 微型趋势线；新增按「去程 Delta/FastCDC 省流 / L1 抠图省流 / 回程字典省流 / 实际线上传输」拆分的省流贡献占比分布条；原始总流量 vs 应用层压缩后 vs VeloGate L3 出站（含一键叠加整机网卡 TX）对比曲线；4 段双向计费、稳态压缩比与按节点效率榜。 |
+| **2. 节点管理（Nodes）** | 顶部 5 项集群汇总条（在线率、平均回源 RTT、集群总 RSS、LZ4 BaseCache 占用、队列超时降级）、按节点状态筛选及**卡片 / 高密度表格**双视图一键切换；单节点展示 RTT、计费模式、RSS 内存与缓存水位条（Base LRU / EdgeBlobIndex）；**一键新增前置节点**向导（生成带 Bootstrap Token 的配置、命令与 Nginx 黄金片段）；一键排水/全量旁路保底开关。 |
+| **3. 实时诊断（Live Inspector）** | 按需向选中 Edge 订阅实时请求流（`/api/live/ws?backfill=50\|200\|500\|2000` 可选回放条数，离页自动停推保持零偷流）；顶部 8 个带实时计数的一键快捷筛选胶囊（`非 200 失败`、`409 自愈`、`慢请求 >3s`、`Delta 命中`、`FastCDC`、`抠图命中`、`回程转码`、`有丢包重传`）、多维排序、列显隐定制、全屏视图与一键导出 **CSV / JSON**；点击任意行展开**三标签侧滑抽屉**：①「概览与 4 段计费」（全部元信息字段带一键「按此筛选」与「复制」）；②「压缩与传输链」（L1→L2→L3→回程决策链 + 动态 QUIC `quinn` / TCP `TCP_INFO` 连接流量卡）；③「性能瀑布」（统一 6 段色块堆叠时间轴）。 |
+| **4. 策略与熔断中心（Policies & Kill-Switch）** | ① **秒级 WSS 热推策略**（去程 FastCDC 开关、回程 `gzip`/`br` 档位、SSE 微批延迟/字节/心跳节流、静态字典 `sse-v1`、独立 `br`/`zstd` 实测 UA 白名单）；② **API Key 秒级熔断表**（输入 Key 或脱敏前缀，全网 Edge 强制禁压/透传）；③ 多源站池与配置版本历史一键回滚；④ **管理员密码在线修改**（`POST /api/auth/change-password`）。*(注：`billing_mode`、`max_window_log`、`compress_concurrency`、`base_cache_mb` 等底层进程资源参数由前置 `edge-*.toml` 配置并通过 A/B 双槽热切生效。)* |

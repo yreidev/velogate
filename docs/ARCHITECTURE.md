@@ -23,7 +23,7 @@
 | `velogate origin` | 扩展不限流源站 | 纯数据面源站节点，注册入主控并加入一致性哈希源站池。 |
 | `velogate panel` | 独立低配主控机（可选） | 仅跑控制面 + SQLite + WebUI，方便源站换机或横向扩容。 |
 | `velogate edge` | 贵线路前置机（或可选开发者本机/内网出口） | 轻量数据面引擎（默认作为服务端透明旁路监听 `127.0.0.1:18080`，基础 RSS `< 25 MB` + 严格内存硬边界；亦支持本地发包模式直连远端 Origin 并对普通上游自动降级透传）。 |
-| `velogate doctor` / `nginx-snippet` | 运维辅助 | 宿主机内核调优体检（M3）与标准 Nginx 配置片段生成。 |
+| `velogate doctor` / `nginx-snippet` | 运维辅助 | 宿主机内核调优体检与标准 Nginx 配置片段生成。 |
 
 ---
 
@@ -38,10 +38,10 @@ flowchart LR
     subgraph EdgeHost["贵线路前置机"]
         EdgeNginx["前置原有 Nginx (TLS / 证书 / WAF / 其它网站)"]
         subgraph EdgeVG["VeloGate Edge (127.0.0.1:18080)"]
-            OutPipe["去程管线: 脱敏 -> Blob抠图 -> 多基准Delta"]
-            Transport["回源传输: HTTP Keep-Alive (M1) / origin-link (M3)"]
+            OutPipe["去程管线: 脱敏 -> Blob抠图 -> 多基准Delta / FastCDC"]
+            Transport["回源传输: QUIC / H2 origin-link (或 HTTP Keep-Alive)"]
             RetPipe["回程管线: 单/双向适配 -> SSE微批 -> 白名单/Key熔断压缩"]
-            LocalObs["零偷流观测: 回源 TCP_INFO + /proc/net/dev + 本地环形诊断缓冲"]
+            LocalObs["零偷流观测: QUIC quinn / TCP_INFO + /proc/net/dev + 本地环形诊断缓冲"]
             OutPipe --> Transport
         end
     end
@@ -111,14 +111,14 @@ velogate/
 | **内存预算缓存** | `moka 0.12` + `lz4_flex 0.14` + `arc-swap 1.9` + `dashmap 6.2` + `parking_lot 0.13` | `moka` 采用 W-TinyLFU（天生抗一次性垃圾扫描污染），原生内置按字节 `weigher` 上限与 `time_to_idle`；`lz4_flex` 压缩 Edge `BaseCache` 骨架使小内存会话容量翻 4×~6×；`arc-swap` 实现热配置与 Key 熔断无锁原子切换。 |
 | **全局内存分配器** | `mimalloc 3.7`（备选 `tikv-jemallocator 0.8`） | **小内存前置保命项**：替代默认 `glibc malloc`，积极向 OS 归还大 Body/Zstd 释放页，大幅压低 RSS 碎片并防止 512 MiB 限制下 OOM。 |
 | **控制面与持久化** | `axum 0.8` + `tokio-tungstenite 0.30` + `rusqlite 0.44`（`bundled`）+ `rust-embed 8.14` | `rusqlite bundled` 零外部数据库依赖且编译轻快（淘汰重型 `sqlx`）；`rust-embed` 将前端产物直接编译进单二进制。 |
-| **序列化、安全与系统** | `serde 1.0` + `serde_json 1.0` + `toml 1.2` + `postcard 1.2` + `ulid 3.0` + `argon2 0.6` + `globset 0.4` + `libc 0.2` + `tempfile 3.27` + `tracing 0.1` + `clap 4.6` | `postcard` 用于 WSS 控制通道与 `origin-link` 极简二进制帧；`argon2` 保护面板密码；`globset` 高效匹配 UA 白名单；`libc` 调 Linux `getsockopt(TCP_INFO)` 与 `O_TMPFILE`。 |
+| **序列化、安全与系统** | `serde 1.0` + `serde_json 1.0` + `toml 0.9` + `postcard 1.1` + `ulid 3.0` + `argon2 0.6` + `globset 0.4` + `libc 0.2` + `tempfile 3.27` + `tracing 0.1` + `clap 4.6` | `postcard` 用于 WSS 控制通道与 `origin-link` 极简二进制帧；`argon2` 保护面板密码；`globset` 高效匹配 UA 白名单；`libc` 调 Linux `getsockopt(TCP_INFO)` 与 `O_TMPFILE`。 |
 | **复用隧道（M3）** | `h2 0.4` / `quinn 0.11`（QUIC） | M3 `origin-link` 专用复用长隧道，弱网跨洋可选 QUIC 规避队头阻塞。 |
 
-### 5.2 WebUI 前端栈（实测内嵌体积 ~487 KB gzip，`< 500 KB` 目标）
+### 5.2 WebUI 前端栈（实测内嵌体积 ~490 KB gzip，`< 500 KB` 目标）
 
 | 领域 | 选型 | 选型理由 |
 |---|---|---|
 | **框架与构建** | React 19 + TypeScript + Vite 6 + `pnpm 10` | 生态稳定、Tree-shaking 彻底、构建快（CNB 容器 3.8s 全量打包）。 |
 | **UI 与样式** | Tailwind CSS v4 + `@heroui/react`（HeroUI v3）+ HeroUI v3 Pro 精简内联子集 + `lucide-react` | 原生暗/亮双主题 oklch 设计变量、高密度运维布局（`AppLayout`/`Sidebar`/`Navbar`/`Kpi`/`TrendChip`/`Segment`/`Timeline`/`EmptyState`），剔除编辑器/地图等重型组件保持极致轻量。 |
-| **可视化** | Recharts + HeroUI v3 Pro 图表封装（`AreaChart`/`BarChart`/`ChartTooltip`） | 支撑“原始去程 vs 应用层压缩后 vs 真实网卡 TX”趋势对比与节点省流对比柱状图，全量前端 gzip 仅 `487 KB`（CSS 53 KB + JS 434 KB）。 |
+| **可视化** | Recharts + HeroUI v3 Pro 图表封装（`AreaChart`/`BarChart`/`ChartTooltip`） | 支撑“原始去程 vs 应用层压缩后 vs VeloGate L3 出站 / 整机网卡 TX”趋势对比与节点省流对比柱状图，全量前端 gzip 约 `490 KB`。 |
 | **数据流** | `@tanstack/react-query` + 轻量 WebSocket Hook | 聚合看板定时轮询缓存；Live Inspector 进页建连、离页即断，配合零偷流策略。 |

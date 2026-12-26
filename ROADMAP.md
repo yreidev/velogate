@@ -61,11 +61,13 @@ VeloGate 采用务实的 **3 阶段里程碑** 推进，优先以最短路径跑
 
 ---
 
-## M3.5：真机生产打磨、安全加固与双计费可观测补全（`v0.1.1` – `v0.1.5`）
+## M3.5：真机生产打磨、安全加固与 WebUI 升级（`v0.1.1` – `v0.1.6`）
 
-在 M1–M3 全部验收项完成并上线真实双 VPS（`DMIT ↔ OVH`）后，针对真实生产链路暴露的细节补齐 5 项工程与安全加固：
+在 M1–M3 全部验收项完成并上线真实双 VPS（`DMIT ↔ OVH`）后，针对真实生产链路暴露的细节与运维体验补齐 5 项工程、安全与交互升级：
 
 - [x] **跨发行版全静态发布与公网 WSS 修复（`v0.1.1` – `v0.1.2`）**：补齐 `amd64-musl` / `arm64-musl` 零依赖静态包构建、私有仓 Token 安装校验，并修复多加密后端并存时公网 `wss://` 的 Rustls `CryptoProvider` 初始化问题。
 - [x] **双向回程 `zstd(sse-v1) → gzip` 流式转码与精确压缩前记账（`v0.1.3`）**：双计费前置对 `gzip` 白名单客户端自动启用回程 `zstd(sse-v1)` 省 IN + 边缘转流式 `gzip` 省 OUT，并通过 `X-VG-Raw-Down-Bytes` / HTTP Trailer / QUIC `RespStats` 精确采集压缩前明文字节。
 - [x] **QUIC 真实传输层观测、零 502 平滑重启自愈与 4 段账单拆分（`v0.1.4`）**：接入 `quinn::Connection::stats()` 真实 UDP/数据报/STREAM & ACK 帧/丢包重传采集（动态切换 QUIC/TCP 连接流量卡）；Origin `SIGTERM` 优雅发送 `CONNECTION_CLOSE` 配合 Edge 自动重连重试消除源站重启首包 502；新增 `client_out_bytes` 4 段双向计费、稳态压缩比与多服务宿主机整机网卡 TX 隔离（含 SQLite 零停机列迁移）。
 - [x] **生产安全与长期运维加固（`v0.1.5`）**：修复 A/B 热切旧槽退出误踢新槽 WSS 句柄的 `conn_id` 竞态；公网 Panel 新增防 Argon2 DoS 登录限流、HTTPS `Secure` Cookie、同源收紧与在线改密；QUIC 隧道升级 `AuthHelloV2`/`AuthOkV2` 双向挑战互认防 UDP 中间人；SQLite 新增每小时自动降采样（>7 天 60s→3600s）与过期清理机制（支持 30 天总览视图）。
+- [x] **CCHP 级 WebUI 体验与按需回放升级（`v0.1.6`）**：Panel `/api/live/ws` 新增 `?backfill=50|200|500|2000` 按需回放（`ControlHub` 广播通道扩容至 `4096` 保持零空转偷流）；前端上线顶栏常驻健康胶囊、总览 KPI Sparkline 与省流贡献分布条、Live Inspector 8 快捷筛选胶囊/排序/列定制/全屏/CSV&JSON 导出与三标签侧滑抽屉（字段一键筛选与复制）、以及 Nodes 集群 5 项汇总条与卡片/表格双视图。
+- [x] **现网全域名接入与 A/B 启动同步加固**：真实生产验证 10.7 小时 **6,515 次 AI 请求**去程 `6.44 GiB → 295.85 MiB`（`22.3×`，L1 抠图省 `2.92 GiB`）、回程 `664.61 MiB → 53.86 MiB`（`12.3×`），双向回源总流量直降 **`95.18%`**；`deploy/ab-switch.sh` 补齐 `systemd enable/disable` 同步根治宿主机重启后错槽 502。

@@ -4,6 +4,12 @@
 
 ## [Unreleased]
 
+### Fixed
+- **修复 A/B 热切后宿主机重启导致的槽位错配 502 (`deploy/ab-switch.sh`)**：切槽重载 Nginx 后自动同步 `systemctl enable` 新活跃槽并 `systemctl disable` 旧槽位，同时将 upstream 替换正则拓宽为 `(18080|18081)`，杜绝宿主机重启拉起未指向槽位的问题。
+
+### Docs
+- **全面对齐仓库规范文档至 `v0.1.6` 实机生产态**：同步更新 `ROADMAP.md`、`docs/OBSERVABILITY.md`、`SECURITY.md`、`docs/DEPLOYMENT.md`、`docs/ARCHITECTURE.md`、`docs/PROTOCOL.md` 与 `CHANGELOG.md`。
+
 ## [0.1.6] - 2026-12-25
 
 ### Added
