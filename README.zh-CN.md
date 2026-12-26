@@ -59,6 +59,12 @@ curl -N http://localhost:18080/v1/chat/completions \
 
 体验完毕执行 `docker compose down -v` 一键清理。
 
+每次发布版本标签时，GitHub Actions 也会自动构建并推送原生双架构（`linux/amd64` + `linux/arm64`）容器镜像至 GHCR：
+
+```bash
+docker pull ghcr.io/june-ink/velogate:latest
+```
+
 ## 架构速览
 
 ```mermaid

@@ -59,6 +59,12 @@ curl -N http://localhost:18080/v1/chat/completions \
 
 Shut down cleanly with `docker compose down -v`.
 
+Pre-built multi-arch OCI images (`linux/amd64` + `linux/arm64`) are also published to GitHub Container Registry on each release tag:
+
+```bash
+docker pull ghcr.io/june-ink/velogate:latest
+```
+
 ## Architecture
 
 ```mermaid

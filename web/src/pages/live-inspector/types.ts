@@ -1,0 +1,188 @@
+import { formatBytes, formatRatio, type LiveTraceSample } from '../../lib/api';
+
+export type QuickPillId =
+  | 'failed'
+  | 'retry409'
+  | 'slow'
+  | 'delta'
+  | 'cdc'
+  | 'blob'
+  | 'transcode'
+  | 'retrans';
+
+export type SortKey = 'newest' | 'slowest' | 'largest' | 'ratio';
+export type DrawerTab = 'overview' | 'chain' | 'perf';
+
+export interface FieldFilters {
+  path?: string;
+  mode?: string;
+  return_encoding?: string;
+  key_fp?: string;
+  ua?: string;
+  transport?: string;
+}
+
+export const QUICK_PILLS: Array<{
+  id: QuickPillId;
+  label: string;
+  match: (s: LiveTraceSample) => boolean;
+}> = [
+  { id: 'failed', label: '非 200 失败', match: (s) => s.status >= 400 },
+  { id: 'retry409', label: '409 自愈', match: (s) => s.retry_409 },
+  { id: 'slow', label: '慢请求 (>3s)', match: (s) => s.timings.total_ms >= 3000 },
+  { id: 'delta', label: 'Delta 命中', match: (s) => s.mode.includes('delta') },
+  { id: 'cdc', label: 'FastCDC', match: (s) => s.mode.includes('cdc') },
+  { id: 'blob', label: '抠图命中', match: (s) => s.blob_saved_bytes > 0 },
+  {
+    id: 'transcode',
+    label: '回程转码',
+    match: (s) => s.return_encoding.includes('->'),
+  },
+  {
+    id: 'retrans',
+    label: '有丢包重传',
+    match: (s) => s.conn_card.retrans_segs > 0,
+  },
+];
+
+export const ALL_COLUMNS = [
+  { id: 'time', label: '时间' },
+  { id: 'status', label: '状态' },
+  { id: 'path', label: '路径与模式' },
+  { id: 'client', label: '客户端 / Key' },
+  { id: 'up', label: '去程流量' },
+  { id: 'down', label: '回程流量' },
+  { id: 'perf', label: '性能' },
+  { id: 'transport', label: '传输链路' },
+] as const;
+
+export type ColumnId = (typeof ALL_COLUMNS)[number]['id'];
+
+export const FIELD_FILTER_LABELS: Record<keyof FieldFilters, string> = {
+  path: '路径',
+  mode: '去程模式',
+  return_encoding: '回程编码',
+  key_fp: 'Key',
+  ua: 'UA',
+  transport: '传输',
+};
+
+export function formatDuration(ms: number): string {
+  if (!Number.isFinite(ms) || ms <= 0) return '0 ms';
+  if (ms >= 1000) return `${(ms / 1000).toFixed(2)} s`;
+  return `${ms < 10 ? ms.toFixed(2) : ms.toFixed(0)} ms`;
+}
+
+export function describeUpMode(s: LiveTraceSample): string {
+  if (s.mode.includes('delta')) {
+    return `命中多基准 Zstd Prefix Delta，去程 ${formatBytes(
+      s.raw_up_bytes,
+    )} 压缩至 ${formatBytes(s.wire_up_bytes)}（${formatRatio(
+      s.raw_up_bytes,
+      s.wire_up_bytes,
+    )}）`;
+  }
+  if (s.mode.includes('cdc')) {
+    return `触发 FastCDC 内容寻址分块混合引擎（冷启动共享提示词 / 超 4M 窗口 / 中段编辑），压缩至 ${formatBytes(
+      s.wire_up_bytes,
+    )}`;
+  }
+  if (s.mode.includes('zstd')) {
+    return `首轮或整包 Zstd 压缩并写入双端缓存基准，压缩至 ${formatBytes(
+      s.wire_up_bytes,
+    )}`;
+  }
+  if (s.mode === 'passthrough') {
+    return '请求体小于压缩阈值或非写方法，走零开销直通路径';
+  }
+  return `编码模式：${s.mode}`;
+}
+
+export function describeReturnMode(enc: string): string {
+  if (enc.includes('zstd') && enc.includes('->gzip')) {
+    return '双向计费模式：Origin 用静态字典 zstd(sse-v1) 省回程 IN，Edge 实时流式转码 gzip (Z_SYNC_FLUSH) 省回程 OUT';
+  }
+  if (enc.includes('zstd') && enc.includes('->raw')) {
+    return '双向计费模式：Origin 用 zstd(sse-v1) 压缩回程省 IN，Edge 实时解压为明文兼容未加白名单客户端';
+  }
+  if (enc === 'gzip' || enc === 'br' || enc === 'zstd') {
+    return `回程直通 ${enc} 流式压缩，客户端原生支持并已通过 Trailer/RespStats 精确核算压缩前明文字节`;
+  }
+  return `回程原样透传（${enc}）`;
+}
+
+export function exportTracesFile(
+  filtered: LiveTraceSample[],
+  format: 'json' | 'csv',
+): void {
+  if (filtered.length === 0) return;
+  let content = '';
+  let mime = 'application/json;charset=utf-8';
+  if (format === 'json') {
+    content = JSON.stringify(filtered, null, 2);
+  } else {
+    mime = 'text/csv;charset=utf-8';
+    const header = [
+      'ts_iso',
+      'req_id',
+      'status',
+      'method',
+      'path',
+      'mode',
+      'return_encoding',
+      'raw_up_bytes',
+      'wire_up_bytes',
+      'blob_saved_bytes',
+      'raw_down_bytes',
+      'wire_down_bytes',
+      'client_out_bytes',
+      'transport',
+      'l3_out_est',
+      'retrans_segs',
+      'rtt_ms',
+      'ttfb_ms',
+      'total_ms',
+      'retry_409',
+      'key_fp',
+      'ua',
+    ].join(',');
+    const esc = (v: string | number | boolean) =>
+      `"${String(v).replace(/"/g, '""')}"`;
+    const rows = filtered.map((s) =>
+      [
+        new Date(s.ts_ms).toISOString(),
+        s.req_id,
+        s.status,
+        s.method,
+        s.path,
+        s.mode,
+        s.return_encoding,
+        s.raw_up_bytes,
+        s.wire_up_bytes,
+        s.blob_saved_bytes,
+        s.raw_down_bytes,
+        s.wire_down_bytes,
+        s.client_out_bytes || s.wire_down_bytes,
+        s.conn_card.transport || 'tcp',
+        s.conn_card.l3_out_est,
+        s.conn_card.retrans_segs,
+        (s.conn_card.rtt_us / 1000).toFixed(2),
+        s.timings.origin_ttfb_ms.toFixed(2),
+        s.timings.total_ms.toFixed(2),
+        s.retry_409,
+        s.key_fp,
+        s.ua,
+      ]
+        .map(esc)
+        .join(','),
+    );
+    content = [header, ...rows].join('\n');
+  }
+  const blob = new Blob([content], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `velogate-traces-${Date.now()}.${format}`;
+  a.click();
+  URL.revokeObjectURL(url);
+}

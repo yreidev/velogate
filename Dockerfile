@@ -1,9 +1,9 @@
 # syntax=docker/dockerfile:1.7
 
 # ---------------------------------------------------------------------------
-# Stage 1: Build embedded React 19 + HeroUI v3 WebUI
+# Stage 1: Build embedded React 19 + HeroUI v3 WebUI (always native build arch)
 # ---------------------------------------------------------------------------
-FROM node:22-bookworm-slim AS web-builder
+FROM --platform=$BUILDPLATFORM node:22-bookworm-slim AS web-builder
 WORKDIR /src/web
 
 RUN corepack enable && corepack prepare pnpm@10 --activate
@@ -37,6 +37,10 @@ RUN cargo build --release --locked -p vg-cli \
 # Stage 3: Minimal non-root runtime image
 # ---------------------------------------------------------------------------
 FROM debian:bookworm-slim AS runtime
+
+LABEL org.opencontainers.image.title="VeloGate" \
+      org.opencontainers.image.description="Bit-exact lossless dual-end bandwidth and transport acceleration engine for AI API gateways" \
+      org.opencontainers.image.licenses="Apache-2.0"
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \

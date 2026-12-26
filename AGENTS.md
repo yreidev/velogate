@@ -39,9 +39,11 @@ pnpm --dir web install --frozen-lockfile
 pnpm --dir web typecheck
 pnpm --dir web build
 
-# 2. Rust formatting, linting & full workspace tests
+# 2. Rust formatting, linting, supply-chain audit & full workspace tests
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
+cargo deny check
+cargo audit
 cargo test --workspace --locked
 
 # 3. Release binary & reproducible benchmarks

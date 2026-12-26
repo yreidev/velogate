@@ -41,7 +41,6 @@ rcgen = "0.14"
 
 # TLS
 tokio-rustls = { version = "0.26", default-features = false, features = ["aws-lc-rs", "tls12"] }
-rustls-pemfile = "2.2"
 webpki-roots = "1.0"
 
 # Compression & Hashing
@@ -67,7 +66,7 @@ mimalloc = "3.7"
 # Serialization, CLI & System
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
-postcard = { version = "1.1", features = ["alloc"] }
+postcard = { version = "1.1", default-features = false, features = ["alloc"] }
 toml = "0.9"
 ulid = "3.0"
 globset = "0.4"
@@ -89,7 +88,6 @@ rust-embed = "8.14"
 argon2 = "0.6"
 mime_guess = "2.0"
 rand = "0.10"
-tower-http = { version = "0.7", features = ["cors"] }
 
 [profile.release]
 lto = "thin"

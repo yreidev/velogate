@@ -15,6 +15,7 @@ $:
           # 仅缓存 registry/git，避免遮挡 /usr/local/cargo/bin 中的 rustc/cargo/nextest
           - /usr/local/cargo/registry:copy-on-write
           - /usr/local/cargo/git:copy-on-write
+          - /cache/vg-tools:copy-on-write
           - ./target:copy-on-write
           - ./web/node_modules:copy-on-write
       services:
@@ -31,7 +32,7 @@ $:
             pnpm -v
             nginx -v
 
-  # 推送任意 v* 标签（如 git tag v0.1.0 && git push origin v0.1.0）自动构建并发布双架构 CNB Release
+  # 推送任意 v* 标签（如 git tag v0.2.0 && git push origin v0.2.0）自动构建并发布双架构 CNB Release
   tag_push:
     # 1. Linux amd64：先建 Release，再跑全量校验、编译并上传 amd64 产物与 SHA256
     - runner:
@@ -43,6 +44,7 @@ $:
         volumes:
           - /usr/local/cargo/registry:copy-on-write
           - /usr/local/cargo/git:copy-on-write
+          - /cache/vg-tools:copy-on-write
           - ./target:copy-on-write
           - ./web/node_modules:copy-on-write
       stages:
@@ -52,7 +54,7 @@ $:
             title: "VeloGate ${CNB_BRANCH}"
             description: |
               VeloGate ${CNB_BRANCH} production release (M1 + M2 + M3, dual-arch glibc + pure-static musl).
-              Single Rust binary with embedded HeroUI v3 WebUI, Linux TCP_INFO & QUIC quinn billing observability, FastCDC hybrid chunking, SSE micro-batching + static Zstd dict (`sse-v1`), `origin-link` H2/QUIC multiplexed tunnel with mutual HMAC auth, multi-origin HRW pool, `velogate doctor`, and dual-VPS deployment kit.
+              Single Rust binary with embedded open-source HeroUI v3 WebUI, Linux TCP_INFO & QUIC quinn billing observability, FastCDC hybrid chunking, SSE micro-batching + static Zstd dict (`sse-v1`), `origin-link` H2/QUIC multiplexed tunnel with mutual HMAC auth, multi-origin HRW pool, `velogate doctor`, and dual-VPS deployment kit.
             latest: true
         - name: build webui (amd64)
           script: |
@@ -61,8 +63,12 @@ $:
             pnpm --dir web build
         - name: verify & build release binaries (amd64 gnu + musl static)
           script: |
+            bash scripts/install-audit-tools.sh /cache/vg-tools
+            export PATH="/cache/vg-tools:${PATH}"
             cargo fmt --all -- --check
             cargo clippy --workspace --all-targets -- -D warnings
+            cargo deny check
+            cargo audit
             cargo test --workspace --locked
             cargo build --release --locked -p vg-cli
             bash scripts/package-release.sh "${CNB_BRANCH}" amd64
@@ -120,6 +126,7 @@ main:
         volumes:
           - /usr/local/cargo/registry:copy-on-write
           - /usr/local/cargo/git:copy-on-write
+          - /cache/vg-tools:copy-on-write
           - ./target:copy-on-write
           - ./web/node_modules:copy-on-write
       stages:
@@ -130,12 +137,16 @@ main:
               pnpm --dir web typecheck
               pnpm --dir web build
             fi
-        - name: rust check & test
+        - name: rust check, security gate & test
           script: |
             if [ ! -f Cargo.toml ]; then
               echo "Cargo.toml not initialized yet (docs-only stage), skipping Rust CI."
               exit 0
             fi
+            bash scripts/install-audit-tools.sh /cache/vg-tools
+            export PATH="/cache/vg-tools:${PATH}"
             cargo fmt --all -- --check
             cargo clippy --workspace --all-targets -- -D warnings
+            cargo deny check
+            cargo audit
             cargo test --workspace --locked

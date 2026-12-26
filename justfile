@@ -18,6 +18,11 @@ check: web-build
     cargo clippy --workspace --all-targets -- -D warnings
     cargo test --workspace --locked
 
+# Run supply-chain license & vulnerability gates (cargo-deny + cargo-audit)
+audit:
+    cargo deny check
+    cargo audit
+
 # Format Rust code
 fmt:
     cargo fmt --all

@@ -1,0 +1,293 @@
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use axum::Json;
+use axum::extract::{Path, Query, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use serde::{Deserialize, Serialize};
+use vg_proto::{BillingMode, NodeStatus, RegisterNodeRequest};
+
+use super::PanelState;
+use super::auth::{client_ip_key, rate_limited_response};
+
+pub(super) async fn api_node_register(
+    State(state): State<Arc<PanelState>>,
+    headers: HeaderMap,
+    Json(req): Json<RegisterNodeRequest>,
+) -> Response {
+    let ip_key = format!("reg:{}", client_ip_key(&headers));
+    if let Err(retry_after) = state.auth_limiter.check_allowed(&ip_key) {
+        return rate_limited_response(retry_after);
+    }
+    match state.db.register_node_with_bootstrap(&req) {
+        Ok(res) => {
+            state.auth_limiter.reset(&ip_key);
+            Json(res).into_response()
+        }
+        Err(e) => {
+            state.auth_limiter.record_failure(&ip_key);
+            (
+                StatusCode::UNAUTHORIZED,
+                Json(serde_json::json!({ "error": e.to_string() })),
+            )
+                .into_response()
+        }
+    }
+}
+
+pub(super) async fn api_overview(
+    State(state): State<Arc<PanelState>>,
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    if let Err(r) = state.require_admin(&headers) {
+        return r;
+    }
+    let range = q.get("range").map(String::as_str).unwrap_or("24h");
+    match state.db.query_overview(range) {
+        Ok(res) => Json(res).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+pub(super) async fn api_nodes_list(
+    State(state): State<Arc<PanelState>>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(r) = state.require_admin(&headers) {
+        return r;
+    }
+    match state.db.list_nodes() {
+        Ok(mut list) => {
+            for n in &mut list {
+                if !state.hub.is_connected(&n.id) {
+                    n.status = NodeStatus::Offline;
+                }
+            }
+            Json(serde_json::json!({ "nodes": list })).into_response()
+        }
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+pub(super) struct CreateBootstrapReq {
+    name: String,
+    #[serde(default)]
+    billing_mode: BillingMode,
+    #[serde(default = "default_wan_iface")]
+    wan_iface: String,
+    #[serde(default = "default_port")]
+    port: u16,
+}
+
+fn default_wan_iface() -> String {
+    "eth0".into()
+}
+fn default_port() -> u16 {
+    18080
+}
+
+#[derive(Serialize)]
+struct OnboardingBundle {
+    bootstrap_token: String,
+    edge_toml: String,
+    systemd_unit: String,
+    nginx_snippet: String,
+    start_cmd: String,
+}
+
+pub(super) async fn api_create_bootstrap(
+    State(state): State<Arc<PanelState>>,
+    headers: HeaderMap,
+    Json(req): Json<CreateBootstrapReq>,
+) -> Response {
+    if let Err(r) = state.require_admin(&headers) {
+        return r;
+    }
+    let token = match state
+        .db
+        .create_bootstrap_token(&req.name, req.billing_mode, 3600)
+    {
+        Ok(t) => t,
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error": e.to_string() })),
+            )
+                .into_response();
+        }
+    };
+
+    let hub_url = state
+        .config
+        .public_hub_url
+        .clone()
+        .unwrap_or_else(|| format!("http://{}", state.config.listen_addr));
+    let origin_url = state
+        .config
+        .public_origin_url
+        .clone()
+        .unwrap_or_else(|| "https://origin.example.com:9443".into());
+    let shared_secret = state
+        .config
+        .origin_shared_secret
+        .clone()
+        .unwrap_or_else(|| "REPLACE_WITH_ORIGIN_SHARED_SECRET".into());
+    let bm_str = match req.billing_mode {
+        BillingMode::OutOnly => "out_only",
+        BillingMode::Bidirectional => "bidirectional",
+    };
+
+    let edge_toml = format!(
+        r#"[node]
+name = "{name}"
+billing_mode = "{bm_str}"
+wan_iface = "{iface}"
+state_dir = "/var/lib/velogate"
+
+[listen]
+addr = "127.0.0.1:{port}"
+
+[origin]
+url = "{origin_url}"
+shared_secret = "{shared_secret}"
+
+[hub]
+url = "{hub_url}"
+bootstrap_token = "{token}"
+rollup_interval_secs = 60
+
+[limits]
+base_cache_mb = 192
+blob_index_entries = 500000
+max_inflight_body_mb = 128
+max_window_log = 22
+compress_concurrency = 2
+"#,
+        name = req.name,
+        iface = req.wan_iface,
+        port = req.port,
+    );
+
+    let systemd_unit = format!(
+        r#"[Unit]
+Description=VeloGate Edge ({name})
+After=network-online.target
+
+[Service]
+ExecStart=/usr/local/bin/velogate edge --config /etc/velogate/edge-{port}.toml
+Restart=on-failure
+LimitNOFILE=65535
+MemoryMax=512M
+CPUQuota=60%
+
+[Install]
+WantedBy=multi-user.target
+"#,
+        name = req.name,
+        port = req.port,
+    );
+
+    let nginx_snippet = format!(
+        r#"upstream velogate_edge {{
+    server 127.0.0.1:{port};
+    keepalive 128;
+}}
+
+location ~ ^/(v1|v1beta)(/|$) {{
+    proxy_pass http://velogate_edge;
+    proxy_http_version 1.1;
+    proxy_set_header Connection "";
+    proxy_set_header Host $host;
+    proxy_buffering off;
+    proxy_cache off;
+    proxy_next_upstream off;
+    gzip off;
+    proxy_request_buffering on;
+    client_body_buffer_size 8m;
+    client_max_body_size 100m;
+    proxy_read_timeout 900s;
+    proxy_send_timeout 900s;
+}}
+"#,
+        port = req.port,
+    );
+
+    let start_cmd = format!(
+        "velogate edge --config /etc/velogate/edge-{}.toml",
+        req.port
+    );
+    Json(OnboardingBundle {
+        bootstrap_token: token,
+        edge_toml,
+        systemd_unit,
+        nginx_snippet,
+        start_cmd,
+    })
+    .into_response()
+}
+
+#[derive(Deserialize)]
+pub(super) struct NodeActionReq {
+    action: String,
+}
+
+pub(super) async fn api_node_action(
+    State(state): State<Arc<PanelState>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(req): Json<NodeActionReq>,
+) -> Response {
+    if let Err(r) = state.require_admin(&headers) {
+        return r;
+    }
+    let delivered = state.hub.send_node_action(&id, &req.action);
+    let new_status = match req.action.as_str() {
+        "bypass" => Some(NodeStatus::Bypass),
+        "drain" => Some(NodeStatus::Draining),
+        "resume" => Some(NodeStatus::Online),
+        _ => None,
+    };
+    if let Some(st) = new_status
+        && delivered
+    {
+        let _ = state.db.set_node_status(&id, st);
+    }
+    Json(serde_json::json!({ "ok": delivered, "action": req.action })).into_response()
+}
+
+pub(super) async fn api_anomalies(
+    State(state): State<Arc<PanelState>>,
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    if let Err(r) = state.require_admin(&headers) {
+        return r;
+    }
+    let node_id = q
+        .get("node_id")
+        .map(String::as_str)
+        .filter(|s| !s.is_empty());
+    let limit = q
+        .get("limit")
+        .and_then(|s| s.parse::<usize>().ok())
+        .unwrap_or(100);
+    match state.db.list_anomalies(node_id, limit) {
+        Ok(events) => Json(serde_json::json!({ "events": events })).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}

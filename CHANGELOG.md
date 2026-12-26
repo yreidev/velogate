@@ -8,6 +8,11 @@
 - **纯开源 Apache-2.0 前端组件替换**：移除 `web/src/ui-pro/` 商业组件源码，以基于开源 `@heroui/react` v3 + Tailwind CSS v4 + Recharts 的自研轻量组件 `web/src/components/ui/` 替代，并精简 `web/package.json` 6 个冗余依赖包。
 - **一线开源大仓工程标准化**：新增 `AGENTS.md`、`CONTRIBUTING.md`、`CODE_OF_CONDUCT.md`、`rust-toolchain.toml`、`rustfmt.toml`、`clippy.toml`、`.editorconfig`、`justfile`、`.github/ISSUE_TEMPLATE/`、`PULL_REQUEST_TEMPLATE.md`、`dependabot.yml`；提交 `Cargo.lock` 与 `web/pnpm-lock.yaml` 实现 CI 可复现构建（`--frozen-lockfile` / `--locked` + `pnpm typecheck`）。
 - **Docker 一键体验与双语门面**：新增多阶段 `Dockerfile`、`docker-compose.yml`（含内置模拟 OpenAI/SSE 网关，30 秒本地起全栈）、英文旗舰 [README.md](README.md) 与中文 [README.zh-CN.md](README.zh-CN.md)（含徽章与脱敏实机面板截图）。
+- **模块化重构、供应链安全门禁与 GHCR 双架构镜像发布**：
+  - 彻底清理 Git 全量历史中的旧 `web/src/ui-pro/` 对象，全仓库历史 100% 纯净 Apache-2.0；
+  - 将 5 个千行单体文件拆分为高内聚子模块：`crates/vg-edge/src/server/{mod,state,pipeline,compress,forward,response}.rs`、`crates/vg-origin/src/server/{mod,handler,decode,return_resp}.rs`、`crates/vg-panel/src/db/{mod,types,nodes,metrics,policies,tests}.rs`、`crates/vg-panel/src/server/{mod,auth,ws,nodes,policies}.rs` 与 `web/src/pages/live-inspector/{types,FilterToolbar,TraceTable,TraceDrawer}.tsx`，并移除 `vg-panel` 冗余依赖 `tower-http`；
+  - 新增 `deny.toml` 并接入 `cargo-deny`（协议/依赖源/禁令/漏洞门禁）与 `cargo-audit`（RustSec 漏洞库）至 `.github/workflows/ci.yml`、`.cnb.yml` 与 `justfile`；迁移 TLS PEM 加载至 `rustls-pki-types::pem::PemObject` 移除已归档的 `rustls-pemfile`，关闭 `postcard` 未使用的 `heapless` 默认特性，实现 `cargo deny check` 与 `cargo audit --deny warnings` 零漏洞、零告警全绿；
+  - 升级 `.github/workflows/release.yml` 与多架构 `Dockerfile`，在 `v*` 标签发布时原生编译 `linux/amd64` + `linux/arm64` 镜像并推送 OCI 多架构 Manifest（含 SBOM 与 Provenance）至 `ghcr.io`。
 
 ## [0.1.7] - 2026-12-26
 

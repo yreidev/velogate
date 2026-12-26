@@ -1,11 +1,10 @@
-use std::fs::File;
-use std::io::BufReader;
 use std::path::Path;
 use std::sync::Arc;
 
 use anyhow::Context;
 use tokio_rustls::TlsAcceptor;
 use tokio_rustls::rustls::ServerConfig;
+use tokio_rustls::rustls::pki_types::pem::PemObject;
 use tokio_rustls::rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use vg_proto::ORIGIN_LINK_ALPN;
 
@@ -13,19 +12,13 @@ pub fn load_cert_key(
     cert_path: &Path,
     key_path: &Path,
 ) -> anyhow::Result<(Vec<CertificateDer<'static>>, PrivateKeyDer<'static>)> {
-    let cert_file = File::open(cert_path)
-        .with_context(|| format!("failed to open TLS cert {}", cert_path.display()))?;
-    let mut cert_reader = BufReader::new(cert_file);
-    let certs: Vec<_> = rustls_pemfile::certs(&mut cert_reader)
+    let certs: Vec<_> = CertificateDer::pem_file_iter(cert_path)
+        .with_context(|| format!("failed to open TLS cert {}", cert_path.display()))?
         .collect::<Result<Vec<_>, _>>()
         .context("failed to parse PEM certificates")?;
 
-    let key_file = File::open(key_path)
-        .with_context(|| format!("failed to open TLS key {}", key_path.display()))?;
-    let mut key_reader = BufReader::new(key_file);
-    let key = rustls_pemfile::private_key(&mut key_reader)
-        .context("failed to parse PEM private key")?
-        .ok_or_else(|| anyhow::anyhow!("no private key found in {}", key_path.display()))?;
+    let key = PrivateKeyDer::from_pem_file(key_path)
+        .with_context(|| format!("failed to load PEM private key {}", key_path.display()))?;
 
     Ok((certs, key))
 }

@@ -1,0 +1,138 @@
+mod auth;
+mod nodes;
+mod policies;
+mod ws;
+
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::Context;
+use axum::http::Uri;
+use axum::response::{IntoResponse, Response};
+use axum::routing::{delete, get, post};
+use axum::{Json, Router};
+use tokio::net::TcpListener;
+use tracing::{info, warn};
+use vg_proto::PanelConfig;
+
+use crate::assets::serve_static;
+use crate::db::now_ms;
+
+use self::auth::{api_change_password, api_login, api_logout, api_me};
+use self::nodes::{
+    api_anomalies, api_create_bootstrap, api_node_action, api_node_register, api_nodes_list,
+    api_overview,
+};
+use self::policies::{
+    api_delete_key_override, api_get_policies, api_put_policies, api_rollback_policy,
+    api_upsert_key_override,
+};
+use self::ws::{control_ws_handler, live_ws_handler};
+
+pub use self::auth::PanelState;
+
+pub struct PanelServer {
+    pub local_addr: SocketAddr,
+    pub state: Arc<PanelState>,
+    listener: TcpListener,
+}
+
+impl PanelServer {
+    pub async fn bind(data_dir: PathBuf, config: PanelConfig) -> anyhow::Result<Self> {
+        let listen_addr = config.listen_addr.clone();
+        let state = PanelState::new(data_dir, config)?;
+        let listener = TcpListener::bind(&listen_addr)
+            .await
+            .with_context(|| format!("failed to bind panel on {listen_addr}"))?;
+        let local_addr = listener.local_addr()?;
+        Ok(Self {
+            local_addr,
+            state,
+            listener,
+        })
+    }
+
+    pub async fn serve(self) -> anyhow::Result<()> {
+        // Spawn periodic SQLite WAL maintenance (hourly downsampling >7d + retention pruning).
+        let maint_db = Arc::clone(&self.state.db);
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(30)).await;
+            let mut ticker = tokio::time::interval(Duration::from_secs(3600));
+            loop {
+                ticker.tick().await;
+                let db_ref = Arc::clone(&maint_db);
+                let now_secs = now_ms() / 1000;
+                match tokio::task::spawn_blocking(move || {
+                    db_ref.run_maintenance(now_secs, 7 * 86400, 365 * 86400, 30 * 86400)
+                })
+                .await
+                {
+                    Ok(Ok(rep))
+                        if rep.deleted_fine_rows > 0
+                            || rep.deleted_hourly_rows > 0
+                            || rep.deleted_anomalies > 0 =>
+                    {
+                        info!(
+                            compacted_hours = rep.compacted_hourly_rows,
+                            deleted_fine = rep.deleted_fine_rows,
+                            deleted_hourly = rep.deleted_hourly_rows,
+                            deleted_anomalies = rep.deleted_anomalies,
+                            "SQLite maintenance compacted & pruned historical rollups"
+                        );
+                    }
+                    Ok(Err(e)) => warn!(error = %e, "SQLite periodic maintenance failed"),
+                    _ => {}
+                }
+            }
+        });
+
+        let app = build_router(Arc::clone(&self.state));
+        info!(addr = %self.local_addr, "VeloGate Panel listening");
+        axum::serve(self.listener, app).await?;
+        Ok(())
+    }
+}
+
+pub async fn run_panel(data_dir: PathBuf, config: PanelConfig) -> anyhow::Result<()> {
+    let server = PanelServer::bind(data_dir, config).await?;
+    server.serve().await
+}
+
+pub fn build_router(state: Arc<PanelState>) -> Router {
+    Router::new()
+        .route("/healthz", get(healthz))
+        .route("/api/auth/login", post(api_login))
+        .route("/api/auth/logout", post(api_logout))
+        .route("/api/auth/me", get(api_me))
+        .route("/api/auth/change-password", post(api_change_password))
+        .route("/api/nodes/register", post(api_node_register))
+        .route("/control/ws", get(control_ws_handler))
+        .route("/api/overview", get(api_overview))
+        .route("/api/nodes", get(api_nodes_list))
+        .route("/api/nodes/bootstrap-token", post(api_create_bootstrap))
+        .route("/api/nodes/{id}/action", post(api_node_action))
+        .route("/api/anomalies", get(api_anomalies))
+        .route("/api/live/ws", get(live_ws_handler))
+        .route("/api/policies", get(api_get_policies).put(api_put_policies))
+        .route("/api/policies/key-override", post(api_upsert_key_override))
+        .route(
+            "/api/policies/key-override/{key_hash}",
+            delete(api_delete_key_override),
+        )
+        .route(
+            "/api/policies/rollback/{version}",
+            post(api_rollback_policy),
+        )
+        .fallback(static_fallback)
+        .with_state(state)
+}
+
+async fn healthz() -> impl IntoResponse {
+    Json(serde_json::json!({ "status": "ok", "role": "panel" }))
+}
+
+async fn static_fallback(uri: Uri) -> Response {
+    serve_static(uri.path())
+}
