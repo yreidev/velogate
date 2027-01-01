@@ -108,11 +108,11 @@ impl PanelDb {
     }
 
     pub fn query_overview(&self, range: &str) -> anyhow::Result<OverviewResponse> {
-        let window_secs: i64 = match range {
-            "1h" => 3600,
-            "7d" => 7 * 86400,
-            "30d" => 30 * 86400,
-            _ => 86400,
+        let (window_secs, series_bucket_sec): (i64, i64) = match range {
+            "1h" => (3600, 60),
+            "7d" => (7 * 86400, 3600),
+            "30d" => (30 * 86400, 3600),
+            _ => (86400, 300),
         };
         let now_secs = now_ms() / 1000;
         let since_ts = now_secs - window_secs;
@@ -167,9 +167,12 @@ impl PanelDb {
             },
         )?;
 
+        // Uniformly resample series buckets to match the selected window (`1h` -> 60s,
+        // `24h` -> 300s, `7d`/`30d` -> 3600s) so fine 60s rows and compacted 3600s rows
+        // never create a 60x cliff jump at the 7-day downsampling boundary.
         let mut stmt_series = conn.prepare(
             "SELECT
-                bucket_ts,
+                (bucket_ts / ?2) * ?2 AS resampled_ts,
                 SUM(req_count),
                 SUM(raw_up_bytes),
                 SUM(wire_up_bytes),
@@ -182,10 +185,10 @@ impl PanelDb {
                 SUM(retry_409_count)
              FROM metric_rollups
              WHERE bucket_ts >= ?1
-             GROUP BY bucket_ts
-             ORDER BY bucket_ts ASC",
+             GROUP BY resampled_ts
+             ORDER BY resampled_ts ASC",
         )?;
-        let series_rows = stmt_series.query_map(params![since_ts], |r| {
+        let series_rows = stmt_series.query_map(params![since_ts, series_bucket_sec], |r| {
             Ok(OverviewPoint {
                 bucket_ts: r.get(0)?,
                 req_count: r.get::<_, i64>(1)? as u64,
@@ -276,8 +279,11 @@ impl PanelDb {
         hourly_retention_secs: i64,
         anomaly_retention_secs: i64,
     ) -> anyhow::Result<MaintenanceReport> {
-        let fine_cutoff = now_secs.saturating_sub(fine_retention_secs.max(3600));
-        let hourly_cutoff = now_secs.saturating_sub(hourly_retention_secs.max(86400));
+        // Align fine_cutoff strictly to a whole-hour boundary so downsampling never splits
+        // a partial hour across fine (60s) and compacted (3600s) buckets.
+        let fine_cutoff = (now_secs.saturating_sub(fine_retention_secs.max(3600)) / 3600) * 3600;
+        let hourly_cutoff =
+            (now_secs.saturating_sub(hourly_retention_secs.max(86400)) / 3600) * 3600;
         let anomaly_cutoff_ms = now_secs
             .saturating_sub(anomaly_retention_secs.max(86400))
             .saturating_mul(1000);

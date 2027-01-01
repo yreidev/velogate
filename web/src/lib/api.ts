@@ -325,9 +325,9 @@ export const api = {
 
 export function liveWsUrl(nodeId: string, backfill = 50): string {
   const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-  const token = getSavedToken() ?? '';
   const clamped = Math.max(1, Math.min(2000, Math.round(backfill)));
-  return `${proto}//${window.location.host}/api/live/ws?node_id=${encodeURIComponent(nodeId)}&backfill=${clamped}&token=${encodeURIComponent(token)}`;
+  // Authenticate via same-origin HttpOnly `vg_session` cookie (never leak session tokens in URLs/access logs).
+  return `${proto}//${window.location.host}/api/live/ws?node_id=${encodeURIComponent(nodeId)}&backfill=${clamped}`;
 }
 
 export function formatBytes(bytes: number): string {

@@ -14,7 +14,7 @@ use serde::Deserialize;
 use sha2::Sha256;
 use subtle::ConstantTimeEq;
 use tracing::{info, warn};
-use vg_proto::PanelConfig;
+use vg_proto::{PanelConfig, compute_sha256};
 
 use crate::db::{PanelDb, now_ms, random_hex};
 use crate::hub::ControlHub;
@@ -119,6 +119,8 @@ pub struct PanelState {
     pub config: PanelConfig,
     secret_path: PathBuf,
     session_secret: RwLock<String>,
+    /// Explicitly logged-out session tokens (`SHA-256(token) -> exp_ms`) blocked prior to TTL expiry.
+    revoked_sessions: Mutex<HashMap<[u8; 32], i64>>,
     pub(super) auth_limiter: LoginRateLimiter,
 }
 
@@ -168,6 +170,7 @@ impl PanelState {
             config,
             secret_path,
             session_secret: RwLock::new(session_secret),
+            revoked_sessions: Mutex::new(HashMap::new()),
             auth_limiter: LoginRateLimiter::new(),
         }))
     }
@@ -178,6 +181,37 @@ impl PanelState {
         let fresh = random_hex(32);
         write_secret_file(&self.secret_path, &fresh);
         *self.session_secret.write() = fresh;
+        self.revoked_sessions.lock().clear();
+    }
+
+    /// Revoke a single session token immediately on logout so stolen cookies cannot be replayed.
+    pub(super) fn revoke_session_token(&self, token: &str) {
+        let trimmed = token.trim();
+        let Some((rest, _sig)) = trimmed.rsplit_once(':') else {
+            return;
+        };
+        let user_exp = rest.rsplit_once(":jti_").map_or(rest, |(ue, _)| ue);
+        let Some((_user, exp_s)) = user_exp.rsplit_once(':') else {
+            return;
+        };
+        let Ok(exp_ms) = exp_s.parse::<i64>() else {
+            return;
+        };
+        let now = now_ms();
+        if exp_ms <= now {
+            return;
+        }
+        let hash = compute_sha256(trimmed.as_bytes());
+        let mut map = self.revoked_sessions.lock();
+        if map.len() >= 4096 {
+            map.retain(|_, &mut e| e > now);
+            if map.len() >= 16_384
+                && let Some(oldest) = map.iter().min_by_key(|(_, e)| **e).map(|(k, _)| *k)
+            {
+                map.remove(&oldest);
+            }
+        }
+        map.insert(hash, exp_ms);
     }
 
     fn is_https_request(&self, headers: &HeaderMap) -> bool {
@@ -209,20 +243,21 @@ impl PanelState {
 
     fn sign_session_token(&self, username: &str) -> String {
         let exp = now_ms() + SESSION_TTL_MS;
-        let payload = format!("{username}:{exp}");
+        let jti = random_hex(8);
+        let payload = format!("{username}:{exp}:jti_{jti}");
         let secret = self.session_secret.read();
         let mut mac = HmacSha256::new_from_slice(secret.as_bytes()).expect("hmac key");
         mac.update(payload.as_bytes());
         let sig = hex::encode(mac.finalize().into_bytes());
-        format!("{username}:{exp}:{sig}")
+        format!("{payload}:{sig}")
     }
 
     pub(super) fn verify_session_token(&self, token: &str) -> Option<String> {
-        // Parse from the right (`sig`, `exp`, `username`) so usernames containing `:` work cleanly.
-        let mut parts = token.trim().rsplitn(3, ':');
-        let sig_hex = parts.next()?;
-        let exp_s = parts.next()?;
-        let user = parts.next()?;
+        // Supports both v0.2.4 `{username}:{exp}:jti_{nonce}:{sig}` and legacy `{username}:{exp}:{sig}`.
+        let trimmed = token.trim();
+        let (payload, sig_hex) = trimmed.rsplit_once(':')?;
+        let user_exp = payload.rsplit_once(":jti_").map_or(payload, |(ue, _)| ue);
+        let (user, exp_s) = user_exp.rsplit_once(':')?;
         if user.is_empty() {
             return None;
         }
@@ -234,16 +269,43 @@ impl PanelState {
         if sig_hex.len() != 64 || hex::decode_to_slice(sig_hex, &mut provided).is_err() {
             return None;
         }
-        let payload = format!("{user}:{exp}");
         let secret = self.session_secret.read();
         let mut mac = HmacSha256::new_from_slice(secret.as_bytes()).expect("hmac key");
         mac.update(payload.as_bytes());
         let expected = mac.finalize().into_bytes();
         if bool::from(provided.ct_eq(expected.as_slice())) {
+            let hash = compute_sha256(trimmed.as_bytes());
+            if self.revoked_sessions.lock().contains_key(&hash) {
+                return None;
+            }
             Some(user.to_string())
         } else {
             None
         }
+    }
+
+    /// Authenticate Prometheus `GET /metrics` via dedicated read-only `metrics_token`
+    /// (constant-time Bearer match) OR fall back to standard admin session auth.
+    pub(super) fn require_metrics_auth(&self, headers: &HeaderMap) -> Result<(), Response> {
+        if let Some(ref configured) = self.config.metrics_token {
+            let expected = configured.trim();
+            if !expected.is_empty()
+                && let Some(auth) = headers
+                    .get(header::AUTHORIZATION)
+                    .and_then(|v| v.to_str().ok())
+                && let Some(bearer) = auth
+                    .strip_prefix("Bearer ")
+                    .or_else(|| auth.strip_prefix("bearer "))
+            {
+                let got = bearer.trim();
+                if got.len() == expected.len()
+                    && bool::from(got.as_bytes().ct_eq(expected.as_bytes()))
+                {
+                    return Ok(());
+                }
+            }
+        }
+        self.require_admin(headers).map(|_| ())
     }
 
     pub(super) fn require_admin(&self, headers: &HeaderMap) -> Result<String, Response> {
@@ -369,6 +431,22 @@ pub(super) async fn api_logout(
     State(state): State<Arc<PanelState>>,
     headers: HeaderMap,
 ) -> Response {
+    if let Some(auth) = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        && let Some(bearer) = auth.strip_prefix("Bearer ")
+    {
+        state.revoke_session_token(bearer);
+    }
+    if let Some(cookie_hdr) = headers.get(header::COOKIE).and_then(|v| v.to_str().ok()) {
+        for part in cookie_hdr.split(';') {
+            if let Some((k, v)) = part.trim().split_once('=')
+                && k == SESSION_COOKIE
+            {
+                state.revoke_session_token(v);
+            }
+        }
+    }
     let mut resp = Json(serde_json::json!({ "ok": true })).into_response();
     let cookie = state.format_session_cookie("", 0, state.is_https_request(&headers));
     if let Ok(hv) = HeaderValue::from_str(&cookie) {
@@ -498,6 +576,53 @@ mod tests {
             state.verify_session_token(&new_tok).as_deref(),
             Some("admin:ops")
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn logout_revokes_single_token_and_metrics_token_allows_readonly_scrape() {
+        let dir = std::env::temp_dir().join(format!("vg-auth-logout-{}", random_hex(8)));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg = PanelConfig {
+            metrics_token: Some("prom-readonly-secret-01".into()),
+            ..Default::default()
+        };
+        let state = PanelState::new(dir.clone(), cfg).unwrap();
+
+        let tok_a = state.sign_session_token("admin");
+        let tok_b = state.sign_session_token("admin");
+        state.revoke_session_token(&tok_a);
+        assert!(
+            state.verify_session_token(&tok_a).is_none(),
+            "revoked token must be rejected immediately"
+        );
+        assert_eq!(
+            state.verify_session_token(&tok_b).as_deref(),
+            Some("admin"),
+            "other active sessions must stay valid"
+        );
+
+        let mut metrics_hdrs = HeaderMap::new();
+        metrics_hdrs.insert(
+            header::AUTHORIZATION,
+            HeaderValue::from_static("Bearer prom-readonly-secret-01"),
+        );
+        assert!(
+            state.require_metrics_auth(&metrics_hdrs).is_ok(),
+            "dedicated read-only metrics_token must authorize /metrics"
+        );
+        assert!(
+            state.require_admin(&metrics_hdrs).is_err(),
+            "read-only metrics_token must NEVER grant admin API access"
+        );
+
+        let mut bad_hdrs = HeaderMap::new();
+        bad_hdrs.insert(
+            header::AUTHORIZATION,
+            HeaderValue::from_static("Bearer wrong-metrics-token"),
+        );
+        assert!(state.require_metrics_auth(&bad_hdrs).is_err());
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -382,7 +382,8 @@ pub(super) async fn handle_request(
     trace.blob_scan_ms = scanned.blob_scan_ms;
 
     // Phase 2: Acquire bounded CPU concurrency permit ONLY for skeleton/FastCDC/Zstd encoding.
-    let permit = match state.zstd_pool.acquire_compress_slot().await {
+    let zstd_pool = state.zstd_pool.load_full();
+    let permit = match zstd_pool.acquire_compress_slot().await {
         Ok(p) => p,
         Err(CodecError::QueueTimeout { timeout_ms }) => {
             warn!(
@@ -424,6 +425,7 @@ pub(super) async fn handle_request(
     let prepared = match compress_scanned_request(
         &state,
         &target,
+        zstd_pool,
         scanned,
         tenant_scope,
         session_key.clone(),
@@ -785,7 +787,7 @@ async fn failover_to_alt_origins(
     let fallback_raw = body_store
         .to_bytes()
         .map_err(|e| simple_response(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()))?;
-    let pool_ref = Arc::clone(&state.zstd_pool);
+    let pool_ref = state.zstd_pool.load_full();
     let raw_for_zstd = fallback_raw.clone();
     let failover_zstd =
         tokio::task::spawn_blocking(move || pool_ref.compress_sync(&raw_for_zstd, None, false))
@@ -1003,7 +1005,7 @@ async fn handle_conflict_retry(
         trace.is_blob = false;
         trace.blob_saved_bytes = 0;
         trace.pending_inline_chunks.clear();
-        let pool_ref = Arc::clone(&state.zstd_pool);
+        let pool_ref = state.zstd_pool.load_full();
         let raw_clone = fallback_raw.clone();
         let compressed = match tokio::task::spawn_blocking(move || {
             pool_ref.compress_sync(&raw_clone, None, false)
@@ -1080,7 +1082,7 @@ async fn handle_conflict_retry(
         trace.is_blob = false;
         trace.blob_saved_bytes = 0;
         trace.pending_inline_chunks.clear();
-        let pool_ref = Arc::clone(&state.zstd_pool);
+        let pool_ref = state.zstd_pool.load_full();
         let raw_clone = fallback_raw.clone();
         let compressed = match tokio::task::spawn_blocking(move || {
             pool_ref.compress_sync(&raw_clone, None, false)
@@ -1217,7 +1219,7 @@ async fn build_skel_base_retry_attempt(
     state: &EdgeState,
     attempt: &EncodedAttempt,
 ) -> Result<EncodedAttempt, Response<BoxedBody>> {
-    let pool_ref = Arc::clone(&state.zstd_pool);
+    let pool_ref = state.zstd_pool.load_full();
     let skel_for_zstd = attempt.plan.wire_body.clone();
     let compressed = match tokio::task::spawn_blocking(move || {
         pool_ref.compress_sync(&skel_for_zstd, None, false)
@@ -1250,7 +1252,7 @@ async fn build_partial_cdc_retry_attempt(
     tenant_scope: [u8; 8],
 ) -> Result<Option<EncodedAttempt>, Response<BoxedBody>> {
     let chunk_index = Arc::clone(&state.chunk_index);
-    let pool_ref = Arc::clone(&state.zstd_pool);
+    let pool_ref = state.zstd_pool.load_full();
     let origin_id = Arc::clone(&target.id);
     let wire_body = attempt.plan.wire_body.clone();
     let encoding = attempt.encoding;
@@ -1313,7 +1315,7 @@ async fn build_partial_blob_retry_attempt(
     let partial_skel = strip_blobs(fallback_raw, &still_stripped)
         .map_err(|e| simple_response(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()))?;
     let partial_skel_sha = compute_sha256(&partial_skel);
-    let pool_ref = Arc::clone(&state.zstd_pool);
+    let pool_ref = state.zstd_pool.load_full();
     let skel_for_zstd = partial_skel.clone();
     let compressed = match tokio::task::spawn_blocking(move || {
         pool_ref.compress_sync(&skel_for_zstd, None, false)

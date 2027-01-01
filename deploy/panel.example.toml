@@ -1,0 +1,25 @@
+#:schema ../schemas/panel.schema.json
+# =============================================================================
+# VeloGate 独立 Panel 控制面与 WebUI 配置模板
+# 安装路径: /etc/velogate/panel.toml (权限 0600, 属主 velogate:velogate)
+# 启动命令: sudo systemctl enable --now velogate-panel.service
+# =============================================================================
+
+# SQLite WAL 与 0600 会话密钥目录（需与 velogate-panel.service 的 ReadWritePaths 一致）
+data_dir = "/var/lib/velogate-hub"
+
+[panel]
+enabled = true
+# 仅监听本机回环，由源站 Nginx 统一做 HTTPS/WSS 反向代理（见 deploy/nginx-origin-panel.conf）
+listen_addr = "127.0.0.1:9090"
+admin_username = "admin"
+# 首次启动时若留空将自动生成高熵随机密码并打印在 journald 日志中，随后以 Argon2id 存入 SQLite
+# admin_password = "CHANGE_ME_ON_FIRST_BOOT"
+
+# 节点接入向导中展示的公网控制面与源站地址
+public_hub_url = "https://panel.example.com"
+public_origin_url = "https://origin-us.example.com:9443"
+origin_shared_secret = "REPLACE_WITH_ORIGIN_SHARED_SECRET"
+
+# 可选：Prometheus `GET /metrics` 专用只读 Bearer Token（配置后无需复用管理员会话 Cookie）
+# metrics_token = "REPLACE_WITH_OPENSSL_RAND_HEX_24"

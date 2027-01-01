@@ -4,8 +4,8 @@ use std::time::Instant;
 use bytes::Bytes;
 use vg_cache::SessionKey;
 use vg_codec::{
-    BlobScanConfig, CdcConfig, CodecError, CompressOutcome, SkeletonPlan, encode_cdc_packet,
-    partition_and_build_skeletons, scan_blobs,
+    BlobScanConfig, CdcConfig, CodecError, CompressOutcome, SkeletonPlan, ZstdPool,
+    encode_cdc_packet, partition_and_build_skeletons, scan_blobs,
 };
 use vg_proto::{BlobSpan, NegotiatedCaps, VgEncoding, compute_sha256};
 
@@ -119,6 +119,7 @@ pub(super) async fn scan_and_probe_blobs(
 pub(super) async fn compress_scanned_request(
     state: &Arc<EdgeState>,
     target: &Arc<OriginTarget>,
+    pool: Arc<ZstdPool>,
     scanned: ScannedRequest,
     tenant_scope: [u8; 8],
     session_key: SessionKey,
@@ -131,7 +132,6 @@ pub(super) async fn compress_scanned_request(
     let blob_index = Arc::clone(&state.blob_index);
     let chunk_index = Arc::clone(&state.chunk_index);
     let origin_id = Arc::clone(&target.id);
-    let pool = Arc::clone(&state.zstd_pool);
     let allow_delta_plain =
         allow_delta_for_key && caps.encodings.contains(&VgEncoding::XvgDeltaZstd);
     let allow_delta_skel =

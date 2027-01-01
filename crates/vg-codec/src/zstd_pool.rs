@@ -71,6 +71,14 @@ impl ZstdPool {
         self.max_window_log
     }
 
+    pub fn compress_concurrency(&self) -> usize {
+        self.max_c_slots
+    }
+
+    pub fn queue_timeout_ms(&self) -> u64 {
+        self.queue_timeout.as_millis() as u64
+    }
+
     /// Acquire a compression slot with backpressure timeout.
     pub async fn acquire_compress_slot(&self) -> Result<OwnedSemaphorePermit, CodecError> {
         tokio::time::timeout(

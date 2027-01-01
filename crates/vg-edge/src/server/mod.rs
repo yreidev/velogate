@@ -66,6 +66,14 @@ impl EdgeServer {
     }
 
     pub async fn serve(self) -> anyhow::Result<()> {
+        let (_tx, rx) = tokio::sync::oneshot::channel::<()>();
+        self.serve_until(rx).await
+    }
+
+    pub async fn serve_until(
+        self,
+        mut shutdown: tokio::sync::oneshot::Receiver<()>,
+    ) -> anyhow::Result<()> {
         let pool = self.state.pool.load();
         info!(
             addr = %self.local_addr,
@@ -76,12 +84,40 @@ impl EdgeServer {
             "VeloGate Edge listening"
         );
 
+        let mut conn_tasks = tokio::task::JoinSet::new();
+
         loop {
-            let (stream, peer) = self.listener.accept().await?;
+            let accept_res = tokio::select! {
+                _ = &mut shutdown => {
+                    // Mark Draining immediately so `/healthz` returns 503, stop accepting new
+                    // sockets, drain in-flight requests/SSE streams, and flush final Rollup!
+                    self.state
+                        .local_draining_override
+                        .store(true, std::sync::atomic::Ordering::Release);
+                    info!("VeloGate Edge received shutdown signal; draining active requests");
+                    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+                    while self.state.metrics.active_inflight.load(std::sync::atomic::Ordering::Acquire) > 0
+                        && tokio::time::Instant::now() < deadline
+                    {
+                        tokio::time::sleep(Duration::from_millis(50)).await;
+                    }
+                    if self.state.config.hub.is_some() {
+                        let done = self.state.flush_done.notified();
+                        self.state.shutdown_flush.notify_waiters();
+                        let _ = tokio::time::timeout(Duration::from_secs(2), done).await;
+                    }
+                    conn_tasks.abort_all();
+                    info!("VeloGate Edge graceful drain complete");
+                    return Ok(());
+                }
+                res = self.listener.accept() => res,
+            };
+            let (stream, peer) = accept_res?;
             let _ = stream.set_nodelay(true);
             let state = Arc::clone(&self.state);
 
-            tokio::spawn(async move {
+            while conn_tasks.try_join_next().is_some() {}
+            conn_tasks.spawn(async move {
                 let svc = service_fn(move |req: Request<Incoming>| {
                     let st = Arc::clone(&state);
                     async move { Ok::<_, std::convert::Infallible>(handle_request(st, req).await) }
@@ -102,5 +138,22 @@ impl EdgeServer {
 
 pub async fn run_edge(config: EdgeConfig) -> anyhow::Result<()> {
     let server = EdgeServer::bind(config).await?;
-    server.serve().await
+    let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+    tokio::spawn(async move {
+        #[cfg(unix)]
+        {
+            use tokio::signal::unix::{SignalKind, signal};
+            if let Ok(mut sigterm) = signal(SignalKind::terminate()) {
+                tokio::select! {
+                    _ = sigterm.recv() => {},
+                    _ = tokio::signal::ctrl_c() => {},
+                }
+                let _ = tx.send(());
+                return;
+            }
+        }
+        let _ = tokio::signal::ctrl_c().await;
+        let _ = tx.send(());
+    });
+    server.serve_until(rx).await
 }

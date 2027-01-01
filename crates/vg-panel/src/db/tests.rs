@@ -170,3 +170,83 @@ fn changes_admin_password_with_old_password_verification() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn overview_resamples_30d_uniformly_across_hourly_and_minute_boundary_and_aligns_cutoff() {
+    let dir = std::env::temp_dir().join(format!("vg-db-resample-{}", Ulid::generate()));
+    let (db, _) = PanelDb::open(&dir, "admin", Some("secret-pass-01")).unwrap();
+
+    // Pick a mid-hour timestamp so whole-hour fine_cutoff alignment is exercised explicitly.
+    let hour_base = (now_ms() / 1000 / 3600) * 3600;
+    let mid_hour_now = hour_base + 1800;
+
+    // 1. Old day-10 hour (3 x 60s buckets -> compacted to 1 hourly row)
+    let old_hour = hour_base - 10 * 86400;
+    for m in [0, 60, 120] {
+        db.upsert_rollup(&MetricRollupPayload {
+            node_id: "node_r".into(),
+            bucket_ts: old_hour + m,
+            bucket_sec: 60,
+            req_count: 10,
+            raw_up_bytes: 100_000,
+            ..Default::default()
+        })
+        .unwrap();
+    }
+
+    // 2. Boundary hour exactly 7 days ago: minute +1200 is inside `[hour_base - 7d, mid_hour_now - 7d)`.
+    //    Whole-hour alignment MUST leave this partial hour untouched in fine 60s rows!
+    let boundary_hour = hour_base - 7 * 86400;
+    db.upsert_rollup(&MetricRollupPayload {
+        node_id: "node_r".into(),
+        bucket_ts: boundary_hour + 1200,
+        bucket_sec: 60,
+        req_count: 7,
+        raw_up_bytes: 70_000,
+        ..Default::default()
+    })
+    .unwrap();
+
+    // 3. Recent fine 60s rows 2 hours ago (3 minutes in same 5-minute window + 1 in next 5-minute window)
+    let recent_hour = hour_base - 2 * 3600;
+    for m in [0, 60, 120, 300] {
+        db.upsert_rollup(&MetricRollupPayload {
+            node_id: "node_r".into(),
+            bucket_ts: recent_hour + m,
+            bucket_sec: 60,
+            req_count: 10,
+            raw_up_bytes: 100_000,
+            ..Default::default()
+        })
+        .unwrap();
+    }
+
+    let rep = db
+        .run_maintenance(mid_hour_now, 7 * 86400, 365 * 86400, 30 * 86400)
+        .unwrap();
+    assert_eq!(rep.compacted_hourly_rows, 1);
+    assert_eq!(
+        rep.deleted_fine_rows, 3,
+        "partial boundary hour at 7d mark must NOT be split/compacted"
+    );
+
+    // 30d overview resamples BOTH compacted 3600s and recent 60s rows into exact 3600s hourly points
+    let ov30 = db.query_overview("30d").unwrap();
+    assert_eq!(ov30.series.len(), 3);
+    assert_eq!(ov30.series[0].bucket_ts, old_hour);
+    assert_eq!(ov30.series[0].req_count, 30);
+    assert_eq!(ov30.series[1].bucket_ts, boundary_hour);
+    assert_eq!(ov30.series[1].req_count, 7);
+    assert_eq!(ov30.series[2].bucket_ts, recent_hour);
+    assert_eq!(ov30.series[2].req_count, 40);
+
+    // 24h overview resamples recent 60s rows into uniform 300s (5-minute) points
+    let ov24 = db.query_overview("24h").unwrap();
+    assert_eq!(ov24.series.len(), 2);
+    assert_eq!(ov24.series[0].bucket_ts, recent_hour);
+    assert_eq!(ov24.series[0].req_count, 30);
+    assert_eq!(ov24.series[1].bucket_ts, recent_hour + 300);
+    assert_eq!(ov24.series[1].req_count, 10);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

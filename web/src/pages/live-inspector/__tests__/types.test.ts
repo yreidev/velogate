@@ -1,6 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import type { LiveTraceSample } from '../../../lib/api';
-import { describeReturnMode, describeUpMode, formatDuration, QUICK_PILLS } from '../types';
+import {
+  buildTracesCsv,
+  describeReturnMode,
+  describeUpMode,
+  formatDuration,
+  mergeTraceBatch,
+  QUICK_PILLS,
+  sanitizeCsvCell,
+} from '../types';
 
 function makeSample(overrides: Partial<LiveTraceSample> = {}): LiveTraceSample {
   return {
@@ -91,5 +99,40 @@ describe('LiveInspector helpers', () => {
     expect(describeReturnMode('zstd(sse-v1)->gzip', 'en')).toContain('Bidirectional mode');
     expect(describeReturnMode('zstd(sse-v1)->raw')).toContain('明文');
     expect(describeReturnMode('zstd(sse-v1)->raw', 'en')).toContain('plaintext');
+  });
+
+  it('neutralizes CSV formula injection while keeping numeric fields intact', () => {
+    expect(sanitizeCsvCell('=CMD|" /C calc"!A0')).toBe('"\'=CMD|"" /C calc""!A0"');
+    expect(sanitizeCsvCell('+SUM(A1:A2)')).toBe('"\'+SUM(A1:A2)"');
+    expect(sanitizeCsvCell('-2+3')).toBe('"\'-2+3"');
+    expect(sanitizeCsvCell('@HYPERLINK("http://evil")')).toBe('"\'@HYPERLINK(""http://evil"")"');
+    expect(sanitizeCsvCell(-42)).toBe('"-42"');
+    expect(sanitizeCsvCell('/v1/messages')).toBe('"/v1/messages"');
+
+    const csv = buildTracesCsv([
+      makeSample({ ua: '=HYPERLINK("https://evil.example")', path: '/v1/messages' }),
+    ]);
+    expect(csv).toContain('"\'=HYPERLINK(""https://evil.example"")"');
+  });
+
+  it('merges batches in O(N+M) deduplicating req_id and preserving newest timestamps', () => {
+    const oldestFirst = Array.from({ length: 10 }, (_, idx) =>
+      makeSample({ req_id: `req-${idx}`, ts_ms: 1000 + idx * 100 }),
+    );
+    const merged = mergeTraceBatch([], oldestFirst, 5);
+    expect(merged).toHaveLength(5);
+    expect(merged.map((s) => s.req_id)).toEqual(['req-9', 'req-8', 'req-7', 'req-6', 'req-5']);
+
+    // Deduplicates existing req_id and keeps newest on subsequent update
+    const next = mergeTraceBatch(
+      merged,
+      [
+        makeSample({ req_id: 'req-9', ts_ms: 1900, status: 502 }),
+        makeSample({ req_id: 'req-10', ts_ms: 2000 }),
+      ],
+      5,
+    );
+    expect(next.map((s) => s.req_id)).toEqual(['req-10', 'req-9', 'req-8', 'req-7', 'req-6']);
+    expect(next[1].status).toBe(502);
   });
 });

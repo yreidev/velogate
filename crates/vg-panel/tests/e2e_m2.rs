@@ -102,6 +102,7 @@ async fn e2e_m2_panel_onboarding_live_inspector_hot_kill_switch_and_rollup() {
         public_hub_url: None,
         public_origin_url: Some(format!("http://{origin_addr}")),
         origin_shared_secret: Some("m2-secret".into()),
+        metrics_token: None,
     };
     let panel = PanelServer::bind(panel_dir, panel_cfg).await.unwrap();
     let panel_addr = panel.local_addr;

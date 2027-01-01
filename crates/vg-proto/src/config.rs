@@ -265,6 +265,9 @@ pub struct PanelConfig {
     /// Shared secret embedded in generated Edge onboarding templates.
     #[serde(default)]
     pub origin_shared_secret: Option<String>,
+    /// Optional dedicated read-only Bearer token for Prometheus `GET /metrics` scraping.
+    #[serde(default)]
+    pub metrics_token: Option<String>,
 }
 
 impl Default for PanelConfig {
@@ -277,6 +280,7 @@ impl Default for PanelConfig {
             public_hub_url: None,
             public_origin_url: None,
             origin_shared_secret: None,
+            metrics_token: None,
         }
     }
 }

@@ -28,6 +28,12 @@ pub struct PanelDb {
 }
 
 impl PanelDb {
+    /// Flush SQLite WAL cleanly on graceful Panel shutdown.
+    pub fn checkpoint_wal(&self) {
+        let conn = self.conn.lock();
+        let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+    }
+
     pub fn open(
         data_dir: &Path,
         admin_username: &str,

@@ -109,10 +109,32 @@ async fn main() -> Result<()> {
                 if panel_cfg.origin_shared_secret.is_none() {
                     panel_cfg.origin_shared_secret = Some(cfg.origin.shared_secret.clone());
                 }
-                tokio::select! {
-                    res = vg_origin::run_origin(cfg) => res?,
-                    res = vg_panel::run_panel(data_dir, panel_cfg) => res?,
-                }
+                let origin_srv = vg_origin::OriginServer::bind(cfg).await?;
+                let panel_srv = vg_panel::PanelServer::bind(data_dir, panel_cfg).await?;
+                let (origin_tx, origin_rx) = tokio::sync::oneshot::channel::<()>();
+                let (panel_tx, panel_rx) = tokio::sync::oneshot::channel::<()>();
+                tokio::spawn(async move {
+                    #[cfg(unix)]
+                    {
+                        use tokio::signal::unix::{SignalKind, signal};
+                        if let Ok(mut sigterm) = signal(SignalKind::terminate()) {
+                            tokio::select! {
+                                _ = sigterm.recv() => {},
+                                _ = tokio::signal::ctrl_c() => {},
+                            }
+                            let _ = origin_tx.send(());
+                            let _ = panel_tx.send(());
+                            return;
+                        }
+                    }
+                    let _ = tokio::signal::ctrl_c().await;
+                    let _ = origin_tx.send(());
+                    let _ = panel_tx.send(());
+                });
+                tokio::try_join!(
+                    origin_srv.serve_until(origin_rx),
+                    panel_srv.serve_until(panel_rx),
+                )?;
             } else {
                 vg_origin::run_origin(cfg).await?;
             }

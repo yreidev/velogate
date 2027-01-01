@@ -16,6 +16,7 @@
         "admin_username": "admin",
         "enabled": false,
         "listen_addr": "127.0.0.1:9090",
+        "metrics_token": null,
         "origin_shared_secret": null,
         "public_hub_url": null,
         "public_origin_url": null
@@ -177,6 +178,14 @@
         "listen_addr": {
           "type": "string",
           "default": "127.0.0.1:9090"
+        },
+        "metrics_token": {
+          "description": "Optional dedicated read-only Bearer token for Prometheus `GET /metrics` scraping.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
         },
         "origin_shared_secret": {
           "description": "Shared secret embedded in generated Edge onboarding templates.",

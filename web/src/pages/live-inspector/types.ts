@@ -142,6 +142,96 @@ export function describeReturnMode(enc: string, lang: Locale = 'zh'): string {
   return lang === 'en' ? `Return stream passed through (${enc}).` : `回程原样透传（${enc}）`;
 }
 
+/**
+ * Escape a CSV cell value and neutralize spreadsheet formula injection (OWASP CSV Injection):
+ * any string starting with `=`, `+`, `-`, `@`, `\t`, or `\r` is prefixed with a single quote `'`.
+ */
+export function sanitizeCsvCell(v: string | number | boolean): string {
+  let s = String(v);
+  if (typeof v === 'string' && /^[=+\-@\t\r]/.test(s)) {
+    s = `'${s}`;
+  }
+  return `"${s.replace(/"/g, '""')}"`;
+}
+
+/**
+ * Merge a batch of incoming LiveTrace samples in O(N + M) using a Map, deduplicating by `req_id`
+ * and always keeping the newest `maxStored` entries sorted by `ts_ms DESC`.
+ */
+export function mergeTraceBatch(
+  prev: LiveTraceSample[],
+  incoming: LiveTraceSample[],
+  maxStored: number,
+): LiveTraceSample[] {
+  if (incoming.length === 0) return prev;
+  const byId = new Map<string, LiveTraceSample>();
+  for (const s of prev) {
+    byId.set(s.req_id, s);
+  }
+  for (const s of incoming) {
+    byId.set(s.req_id, s);
+  }
+  const merged = Array.from(byId.values());
+  merged.sort((a, b) => b.ts_ms - a.ts_ms);
+  return merged.length > maxStored ? merged.slice(0, maxStored) : merged;
+}
+
+export function buildTracesCsv(filtered: LiveTraceSample[]): string {
+  const header = [
+    'ts_iso',
+    'req_id',
+    'status',
+    'method',
+    'path',
+    'mode',
+    'return_encoding',
+    'raw_up_bytes',
+    'wire_up_bytes',
+    'blob_saved_bytes',
+    'raw_down_bytes',
+    'wire_down_bytes',
+    'client_out_bytes',
+    'transport',
+    'l3_out_est',
+    'retrans_segs',
+    'rtt_ms',
+    'ttfb_ms',
+    'total_ms',
+    'retry_409',
+    'key_fp',
+    'ua',
+  ].join(',');
+  const rows = filtered.map((s) =>
+    [
+      new Date(s.ts_ms).toISOString(),
+      s.req_id,
+      s.status,
+      s.method,
+      s.path,
+      s.mode,
+      s.return_encoding,
+      s.raw_up_bytes,
+      s.wire_up_bytes,
+      s.blob_saved_bytes,
+      s.raw_down_bytes,
+      s.wire_down_bytes,
+      s.client_out_bytes || s.wire_down_bytes,
+      s.conn_card.transport || 'tcp',
+      s.conn_card.l3_out_est,
+      s.conn_card.retrans_segs,
+      (s.conn_card.rtt_us / 1000).toFixed(2),
+      s.timings.origin_ttfb_ms.toFixed(2),
+      s.timings.total_ms.toFixed(2),
+      s.retry_409,
+      s.key_fp,
+      s.ua,
+    ]
+      .map(sanitizeCsvCell)
+      .join(','),
+  );
+  return [header, ...rows].join('\n');
+}
+
 export function exportTracesFile(filtered: LiveTraceSample[], format: 'json' | 'csv'): void {
   if (filtered.length === 0) return;
   let content = '';
@@ -150,60 +240,7 @@ export function exportTracesFile(filtered: LiveTraceSample[], format: 'json' | '
     content = JSON.stringify(filtered, null, 2);
   } else {
     mime = 'text/csv;charset=utf-8';
-    const header = [
-      'ts_iso',
-      'req_id',
-      'status',
-      'method',
-      'path',
-      'mode',
-      'return_encoding',
-      'raw_up_bytes',
-      'wire_up_bytes',
-      'blob_saved_bytes',
-      'raw_down_bytes',
-      'wire_down_bytes',
-      'client_out_bytes',
-      'transport',
-      'l3_out_est',
-      'retrans_segs',
-      'rtt_ms',
-      'ttfb_ms',
-      'total_ms',
-      'retry_409',
-      'key_fp',
-      'ua',
-    ].join(',');
-    const esc = (v: string | number | boolean) => `"${String(v).replace(/"/g, '""')}"`;
-    const rows = filtered.map((s) =>
-      [
-        new Date(s.ts_ms).toISOString(),
-        s.req_id,
-        s.status,
-        s.method,
-        s.path,
-        s.mode,
-        s.return_encoding,
-        s.raw_up_bytes,
-        s.wire_up_bytes,
-        s.blob_saved_bytes,
-        s.raw_down_bytes,
-        s.wire_down_bytes,
-        s.client_out_bytes || s.wire_down_bytes,
-        s.conn_card.transport || 'tcp',
-        s.conn_card.l3_out_est,
-        s.conn_card.retrans_segs,
-        (s.conn_card.rtt_us / 1000).toFixed(2),
-        s.timings.origin_ttfb_ms.toFixed(2),
-        s.timings.total_ms.toFixed(2),
-        s.retry_409,
-        s.key_fp,
-        s.ua,
-      ]
-        .map(esc)
-        .join(','),
-    );
-    content = [header, ...rows].join('\n');
+    content = buildTracesCsv(filtered);
   }
   const blob = new Blob([content], { type: mime });
   const url = URL.createObjectURL(blob);

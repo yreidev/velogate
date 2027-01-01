@@ -144,11 +144,14 @@ pub struct EdgeState {
     pub base_cache: Arc<EdgeBaseCache>,
     pub blob_index: Arc<EdgeBlobIndex>,
     pub chunk_index: Arc<EdgeChunkIndex>,
-    pub zstd_pool: Arc<ZstdPool>,
+    pub zstd_pool: ArcSwap<ZstdPool>,
     pub inflight_budget: Arc<InflightBudget>,
     pub active_policy: ArcSwap<ActivePolicy>,
     pub local_bypass_override: AtomicBool,
     pub local_draining_override: AtomicBool,
+    pushed_origins_active: AtomicBool,
+    pub shutdown_flush: Arc<tokio::sync::Notify>,
+    pub flush_done: Arc<tokio::sync::Notify>,
     /// Primary Origin capability tracker (kept for backward compatibility with M1/M2 inspection).
     pub caps: Arc<CapabilityTracker>,
     pub metrics: Arc<EdgeMetrics>,
@@ -163,25 +166,62 @@ impl EdgeState {
         );
         let blob_index = EdgeBlobIndex::new(config.limits.blob_index_entries);
         let chunk_index = EdgeChunkIndex::new(config.limits.chunk_index_entries);
-        let zstd_pool = ZstdPool::new(
-            config.limits.compress_concurrency.max(1),
-            1,
-            config.limits.max_window_log,
-            config.limits.compress_queue_timeout_ms,
-        );
+
+        let cached_snap = load_cached_policy(&config.node.state_dir);
+        let (init_cc, init_wlog, init_qt) = match &cached_snap {
+            Some(snap) => (
+                snap.compress_concurrency.max(1),
+                snap.max_window_log.clamp(18, 27),
+                snap.compress_queue_timeout_ms.max(50),
+            ),
+            None => (
+                config.limits.compress_concurrency.max(1),
+                config.limits.max_window_log.clamp(18, 27),
+                config.limits.compress_queue_timeout_ms.max(50),
+            ),
+        };
+        let zstd_pool = ZstdPool::new(init_cc, 1, init_wlog, init_qt);
         let inflight_budget =
             InflightBudget::new(config.limits.max_inflight_body_mb.max(1) * 1024 * 1024);
 
-        let initial_policy = load_cached_policy(&config.node.state_dir)
-            .and_then(|snap| ActivePolicy::from_snapshot(&snap, &config).ok())
+        let initial_policy = cached_snap
+            .as_ref()
+            .and_then(|snap| ActivePolicy::from_snapshot(snap, &config).ok())
             .unwrap_or(ActivePolicy::from_edge_config(&config)?);
 
-        let pool = OriginPool::from_config(
-            &config,
-            Arc::clone(&base_cache),
-            Arc::clone(&blob_index),
-            Arc::clone(&chunk_index),
-        )?;
+        let (pool, pushed_origins_active) =
+            match cached_snap.as_ref().filter(|s| !s.origins.is_empty()) {
+                Some(snap) => match OriginPool::from_endpoints(
+                    &snap.origins,
+                    &config.node.name,
+                    &config.origin.shared_secret,
+                    config.origin.fail_threshold,
+                    config.origin.cooldown_secs,
+                    Arc::clone(&base_cache),
+                    Arc::clone(&blob_index),
+                    Arc::clone(&chunk_index),
+                ) {
+                    Ok(p) => (p, true),
+                    Err(_) => (
+                        OriginPool::from_config(
+                            &config,
+                            Arc::clone(&base_cache),
+                            Arc::clone(&blob_index),
+                            Arc::clone(&chunk_index),
+                        )?,
+                        false,
+                    ),
+                },
+                None => (
+                    OriginPool::from_config(
+                        &config,
+                        Arc::clone(&base_cache),
+                        Arc::clone(&blob_index),
+                        Arc::clone(&chunk_index),
+                    )?,
+                    false,
+                ),
+            };
         let caps = Arc::clone(&pool.primary().caps);
         let telemetry = EdgeTelemetry::new(config.node.name.clone(), config.node.wan_iface.clone());
 
@@ -191,11 +231,14 @@ impl EdgeState {
             base_cache,
             blob_index,
             chunk_index,
-            zstd_pool,
+            zstd_pool: ArcSwap::new(zstd_pool),
             inflight_budget,
             active_policy: ArcSwap::from_pointee(initial_policy),
             local_bypass_override: AtomicBool::new(false),
             local_draining_override: AtomicBool::new(false),
+            pushed_origins_active: AtomicBool::new(pushed_origins_active),
+            shutdown_flush: Arc::new(tokio::sync::Notify::new()),
+            flush_done: Arc::new(tokio::sync::Notify::new()),
             caps,
             metrics: Arc::new(EdgeMetrics::default()),
             telemetry,
@@ -203,6 +246,21 @@ impl EdgeState {
     }
 
     pub fn apply_runtime_policy(&self, snap: RuntimePolicySnapshot) {
+        // Dynamically rebuild `ZstdPool` whenever compression concurrency, window_log, or
+        // queue timeout changes in a hot-pushed policy snapshot (in-flight requests finish
+        // safely on their cloned Arc<ZstdPool>).
+        let desired_cc = snap.compress_concurrency.max(1);
+        let desired_wlog = snap.max_window_log.clamp(18, 27);
+        let desired_qt = snap.compress_queue_timeout_ms.max(50);
+        let cur_pool = self.zstd_pool.load();
+        if cur_pool.compress_concurrency() != desired_cc
+            || cur_pool.max_window_log() != desired_wlog
+            || cur_pool.queue_timeout_ms() != desired_qt
+        {
+            let rebuilt = ZstdPool::new(desired_cc, 1, desired_wlog, desired_qt);
+            self.zstd_pool.store(rebuilt);
+        }
+
         if !snap.origins.is_empty() {
             match OriginPool::from_endpoints(
                 &snap.origins,
@@ -218,12 +276,33 @@ impl EdgeState {
                     let new_pool = Arc::new(new_pool);
                     let probe_pool = Arc::clone(&new_pool);
                     self.pool.store(new_pool);
+                    self.pushed_origins_active.store(true, Ordering::Release);
                     tokio::spawn(async move {
                         probe_pool.probe_all().await;
                     });
                 }
                 Err(e) => {
                     warn!(error = %e, "Failed to rebuild multi-origin pool from hot snapshot");
+                }
+            }
+        } else if self.pushed_origins_active.swap(false, Ordering::AcqRel) {
+            // Panel cleared pushed `origins` override: revert cleanly to local edge.toml endpoints!
+            match OriginPool::from_config(
+                &self.config,
+                Arc::clone(&self.base_cache),
+                Arc::clone(&self.blob_index),
+                Arc::clone(&self.chunk_index),
+            ) {
+                Ok(local_pool) => {
+                    let local_pool = Arc::new(local_pool);
+                    let probe_pool = Arc::clone(&local_pool);
+                    self.pool.store(local_pool);
+                    tokio::spawn(async move {
+                        probe_pool.probe_all().await;
+                    });
+                }
+                Err(e) => {
+                    warn!(error = %e, "Failed to revert OriginPool back to local edge.toml");
                 }
             }
         }
@@ -283,5 +362,111 @@ impl EdgeState {
             queue_bypasses: self.metrics.queue_bypass_total.load(Ordering::Relaxed),
             rtt_ms: self.telemetry.last_rtt_ms(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use vg_proto::config::{
+        EdgeLimitsConfig, EdgeModeConfig, EdgeNodeConfig, EdgeOriginLinkConfig, ListenConfig,
+    };
+    use vg_proto::{BillingMode, EdgeRole, OriginEndpointConfig, OriginTransportMode};
+
+    #[tokio::test]
+    async fn hot_policy_rebuilds_zstd_pool_and_reverts_empty_origins_to_local_config() {
+        let dir = std::env::temp_dir().join(format!("vg-state-hot-{}", ulid::Ulid::generate()));
+        let cfg = EdgeConfig {
+            node: EdgeNodeConfig {
+                name: "edge-hot-test".into(),
+                billing_mode: BillingMode::OutOnly,
+                wan_iface: "lo".into(),
+                state_dir: dir.clone(),
+            },
+            listen: ListenConfig {
+                addr: "127.0.0.1:0".into(),
+            },
+            mode: EdgeModeConfig {
+                role: EdgeRole::ServerProxy,
+            },
+            origin: EdgeOriginLinkConfig {
+                url: "http://127.0.0.1:19991".into(),
+                shared_secret: "secret".into(),
+                id: Some("local-origin".into()),
+                capability_refresh_secs: 60,
+                request_timeout_secs: 15,
+                transport: OriginTransportMode::Http1,
+                quic_addr: None,
+                fail_threshold: 2,
+                cooldown_secs: 15,
+            },
+            origins: Vec::new(),
+            hub: None,
+            limits: EdgeLimitsConfig {
+                max_window_log: 22,
+                compress_concurrency: 2,
+                compress_queue_timeout_ms: 1500,
+                ..Default::default()
+            },
+            return_policy: ReturnPolicyConfig::default(),
+        };
+
+        let state = EdgeState::new(cfg).unwrap();
+        assert_eq!(state.zstd_pool.load().max_window_log(), 22);
+        assert_eq!(state.zstd_pool.load().compress_concurrency(), 2);
+        assert!(
+            state
+                .pool
+                .load()
+                .primary()
+                .uri
+                .to_string()
+                .contains("19991")
+        );
+
+        let mut snap = RuntimePolicySnapshot {
+            version: 2,
+            max_window_log: 24,
+            compress_concurrency: 4,
+            compress_queue_timeout_ms: 2500,
+            origins: vec![OriginEndpointConfig {
+                id: "pushed-origin".into(),
+                url: "http://127.0.0.1:19992".into(),
+                shared_secret: "secret".into(),
+                weight: 100,
+                transport: OriginTransportMode::Http1,
+                quic_addr: None,
+            }],
+            ..Default::default()
+        };
+        state.apply_runtime_policy(snap.clone());
+        assert_eq!(state.zstd_pool.load().max_window_log(), 24);
+        assert_eq!(state.zstd_pool.load().compress_concurrency(), 4);
+        assert_eq!(state.zstd_pool.load().queue_timeout_ms(), 2500);
+        assert!(
+            state
+                .pool
+                .load()
+                .primary()
+                .uri
+                .to_string()
+                .contains("19992")
+        );
+
+        // Clearing pushed `origins` must revert cleanly to local `edge.toml` origin!
+        snap.version = 3;
+        snap.origins.clear();
+        state.apply_runtime_policy(snap);
+        assert!(
+            state
+                .pool
+                .load()
+                .primary()
+                .uri
+                .to_string()
+                .contains("19991"),
+            "empty pushed origins must revert OriginPool back to local edge.toml"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

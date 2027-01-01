@@ -55,9 +55,17 @@ impl PanelServer {
     }
 
     pub async fn serve(self) -> anyhow::Result<()> {
+        let (_tx, rx) = tokio::sync::oneshot::channel::<()>();
+        self.serve_until(rx).await
+    }
+
+    pub async fn serve_until(
+        self,
+        shutdown: tokio::sync::oneshot::Receiver<()>,
+    ) -> anyhow::Result<()> {
         // Spawn periodic SQLite WAL maintenance (hourly downsampling >7d + retention pruning).
         let maint_db = Arc::clone(&self.state.db);
-        tokio::spawn(async move {
+        let maint_handle = tokio::spawn(async move {
             tokio::time::sleep(Duration::from_secs(30)).await;
             let mut ticker = tokio::time::interval(Duration::from_secs(3600));
             loop {
@@ -88,20 +96,45 @@ impl PanelServer {
             }
         });
 
+        let db_for_checkpoint = Arc::clone(&self.state.db);
         let app = build_router(Arc::clone(&self.state));
         info!(addr = %self.local_addr, "VeloGate Panel listening");
         axum::serve(
             self.listener,
             app.into_make_service_with_connect_info::<SocketAddr>(),
         )
+        .with_graceful_shutdown(async move {
+            let _ = shutdown.await;
+            info!("VeloGate Panel received shutdown signal; draining active requests");
+        })
         .await?;
+        maint_handle.abort();
+        let _ = tokio::task::spawn_blocking(move || db_for_checkpoint.checkpoint_wal()).await;
+        info!("VeloGate Panel SQLite WAL checkpointed; shutdown complete");
         Ok(())
     }
 }
 
 pub async fn run_panel(data_dir: PathBuf, config: PanelConfig) -> anyhow::Result<()> {
     let server = PanelServer::bind(data_dir, config).await?;
-    server.serve().await
+    let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+    tokio::spawn(async move {
+        #[cfg(unix)]
+        {
+            use tokio::signal::unix::{SignalKind, signal};
+            if let Ok(mut sigterm) = signal(SignalKind::terminate()) {
+                tokio::select! {
+                    _ = sigterm.recv() => {},
+                    _ = tokio::signal::ctrl_c() => {},
+                }
+                let _ = tx.send(());
+                return;
+            }
+        }
+        let _ = tokio::signal::ctrl_c().await;
+        let _ = tx.send(());
+    });
+    server.serve_until(rx).await
 }
 
 pub fn build_router(state: Arc<PanelState>) -> Router {

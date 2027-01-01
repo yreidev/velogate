@@ -9,6 +9,7 @@ import {
   type DrawerTab,
   exportTracesFile,
   type FieldFilters,
+  mergeTraceBatch,
   QUICK_PILLS,
   type QuickPillId,
   type SortKey,
@@ -54,6 +55,18 @@ export function LiveInspectorPage() {
   const maxStoredRef = useRef(Math.max(backfillLimit, 200));
   maxStoredRef.current = Math.max(backfillLimit, 200);
 
+  // Lock onto the initial node once loaded so 15s node-list refetches never silently jump
+  // to a different node and mix traces across Edge instances.
+  useEffect(() => {
+    if (nodes.length === 0) return;
+    setSelectedNodeId((prev) => {
+      if (prev && nodes.some((n) => n.id === prev)) {
+        return prev;
+      }
+      return nodes[0].id;
+    });
+  }, [nodes]);
+
   const effectiveNodeId = selectedNodeId || nodes[0]?.id || '';
 
   const { data: anomaliesData } = useQuery({
@@ -63,32 +76,82 @@ export function LiveInspectorPage() {
     refetchInterval: 10_000,
   });
 
-  // Zero-leak on-demand subscription: connect ONLY while Live Inspector is open;
-  // changing `backfillLimit` reconnects and pulls 50 / 200 / 500 / 2000 samples from Edge ring buffer.
+  // Zero-leak on-demand subscription with exponential-backoff auto-reconnect and batched
+  // frame ingestion (eliminates O(N^2) re-renders on 2000-sample backfills & preserves newest).
   useEffect(() => {
     if (viewMode !== 'live' || !effectiveNodeId) {
       setWsConnected(false);
       return;
     }
-    const ws = new WebSocket(liveWsUrl(effectiveNodeId, backfillLimit));
-    ws.onopen = () => setWsConnected(true);
-    ws.onclose = () => setWsConnected(false);
-    ws.onerror = () => setWsConnected(false);
-    ws.onmessage = (ev) => {
-      if (pausedRef.current) return;
-      try {
-        const sample = JSON.parse(ev.data) as LiveTraceSample;
-        setSamples((prev) => {
-          const cap = maxStoredRef.current;
-          const next = [sample, ...prev.filter((x) => x.req_id !== sample.req_id)];
-          return next.slice(0, cap);
-        });
-      } catch {
-        // ignore malformed frame
-      }
+
+    let disposed = false;
+    let ws: WebSocket | null = null;
+    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+    let flushTimer: ReturnType<typeof setTimeout> | null = null;
+    let backoffMs = 1000;
+    let pendingBatch: LiveTraceSample[] = [];
+
+    const flushPending = () => {
+      flushTimer = null;
+      if (disposed || pendingBatch.length === 0) return;
+      const batch = pendingBatch;
+      pendingBatch = [];
+      setSamples((prev) => mergeTraceBatch(prev, batch, maxStoredRef.current));
     };
+
+    const connect = () => {
+      if (disposed) return;
+      const socket = new WebSocket(liveWsUrl(effectiveNodeId, backfillLimit));
+      ws = socket;
+
+      socket.onopen = () => {
+        if (disposed || ws !== socket) return;
+        backoffMs = 1000;
+        setWsConnected(true);
+      };
+
+      socket.onmessage = (ev) => {
+        if (disposed || ws !== socket || pausedRef.current) return;
+        try {
+          const sample = JSON.parse(ev.data) as LiveTraceSample;
+          if (sample.node_id && sample.node_id !== effectiveNodeId) return;
+          pendingBatch.push(sample);
+          if (flushTimer === null) {
+            flushTimer = setTimeout(flushPending, 80);
+          }
+        } catch {
+          // ignore malformed frame
+        }
+      };
+
+      socket.onerror = () => {
+        if (disposed || ws !== socket) return;
+        setWsConnected(false);
+      };
+
+      socket.onclose = () => {
+        if (disposed || ws !== socket) return;
+        setWsConnected(false);
+        const wait = backoffMs;
+        backoffMs = Math.min(backoffMs * 2, 8000);
+        reconnectTimer = setTimeout(connect, wait);
+      };
+    };
+
+    connect();
+
     return () => {
-      ws.close();
+      disposed = true;
+      pendingBatch = [];
+      if (reconnectTimer !== null) clearTimeout(reconnectTimer);
+      if (flushTimer !== null) clearTimeout(flushTimer);
+      if (ws) {
+        ws.onopen = null;
+        ws.onmessage = null;
+        ws.onerror = null;
+        ws.onclose = null;
+        ws.close();
+      }
       setWsConnected(false);
     };
   }, [effectiveNodeId, viewMode, backfillLimit]);

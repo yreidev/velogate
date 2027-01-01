@@ -6,11 +6,13 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use futures_util::{SinkExt, StreamExt};
+use http::header::{AUTHORIZATION, HeaderValue};
 use http::{Method, Request, StatusCode};
 use http_body_util::BodyExt;
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tracing::{debug, info, warn};
 use vg_proto::{
     AnomalyEventPayload, EdgeHubConfig, LiveTraceSample, MetricRollupPayload, NodeRole,
@@ -105,8 +107,16 @@ pub fn spawn_control_agent(state: Arc<EdgeState>, hub: EdgeHubConfig) {
 
             state.telemetry.set_node_id(cred.node_id.clone());
 
-            let ws_url = build_ws_url(&hub.url, &cred.node_id, &cred.node_token);
-            match tokio_tungstenite::connect_async(&ws_url).await {
+            let ws_req = match build_ws_request(&hub.url, &cred.node_id, &cred.node_token) {
+                Ok(r) => r,
+                Err(e) => {
+                    warn!(hub = %hub.url, error = %e, "Failed constructing Panel WSS request");
+                    tokio::time::sleep(backoff).await;
+                    backoff = (backoff * 2).min(Duration::from_secs(30));
+                    continue;
+                }
+            };
+            match tokio_tungstenite::connect_async(ws_req).await {
                 Ok((ws_stream, _)) => {
                     info!(node_id = %cred.node_id, hub = %hub.url, "Connected to VeloGate Panel control WSS");
 
@@ -190,6 +200,22 @@ pub fn spawn_control_agent(state: Arc<EdgeState>, hub: EdgeHubConfig) {
                                                 break;
                                             }
                                         }
+                                    }
+                                    _ = state.shutdown_flush.notified() => {
+                                        let (quic_l3, quic_retrans) =
+                                            state.pool.load().drain_quic_rollup_deltas();
+                                        let rollup = state.telemetry.flush_rollup_with_quic_deltas(
+                                            rollup_interval_secs as i64,
+                                            quic_l3,
+                                            quic_retrans,
+                                        );
+                                        if rollup.req_count > 0 || rollup.nic_tx_bytes > 0 || quic_l3 > 0 {
+                                            let msg = NodeToPanelMsg::Rollup { rollup };
+                                            let _ = send_compressed_msg(&mut write, &msg).await;
+                                        }
+                                        let _ = write.send(Message::Close(None)).await;
+                                        state.flush_done.notify_waiters();
+                                        return;
                                     }
                                     incoming = read.next() => {
                                         match incoming {
@@ -365,7 +391,7 @@ fn hub_http_base(url: &str) -> String {
     }
 }
 
-fn build_ws_url(url: &str, node_id: &str, token: &str) -> String {
+fn build_ws_url(url: &str, node_id: &str) -> String {
     let base = hub_http_base(url);
     let ws_base = if let Some(rest) = base.strip_prefix("https://") {
         format!("wss://{rest}")
@@ -374,7 +400,22 @@ fn build_ws_url(url: &str, node_id: &str, token: &str) -> String {
     } else {
         base
     };
-    format!("{ws_base}/control/ws?node_id={node_id}&token={token}")
+    format!("{ws_base}/control/ws?node_id={node_id}")
+}
+
+fn build_ws_request(
+    url: &str,
+    node_id: &str,
+    token: &str,
+) -> Result<tokio_tungstenite::tungstenite::handshake::client::Request, String> {
+    let ws_url = build_ws_url(url, node_id);
+    let mut req = ws_url
+        .into_client_request()
+        .map_err(|e| format!("invalid ws url: {e}"))?;
+    let hv = HeaderValue::from_str(&format!("Bearer {token}"))
+        .map_err(|e| format!("invalid bearer token header: {e}"))?;
+    req.headers_mut().insert(AUTHORIZATION, hv);
+    Ok(req)
 }
 
 #[cfg(test)]
@@ -385,9 +426,16 @@ mod tests {
     fn default_rustls_provider_supports_wss_client_builder() {
         ensure_default_rustls_provider();
         assert!(tokio_rustls::rustls::crypto::CryptoProvider::get_default().is_some());
+        let req = build_ws_request("https://panel.example.com", "node_1", "tok_1").unwrap();
         assert_eq!(
-            build_ws_url("https://panel.example.com", "node_1", "tok_1"),
-            "wss://panel.example.com/control/ws?node_id=node_1&token=tok_1"
+            req.uri().to_string(),
+            "wss://panel.example.com/control/ws?node_id=node_1"
+        );
+        assert_eq!(
+            req.headers()
+                .get(AUTHORIZATION)
+                .and_then(|v| v.to_str().ok()),
+            Some("Bearer tok_1")
         );
     }
 }

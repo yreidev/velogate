@@ -44,10 +44,24 @@ fn decode_ws_zstd_bounded(bin: &[u8], max_bytes: usize) -> Option<Vec<u8>> {
 pub(super) async fn control_ws_handler(
     ws: WebSocketUpgrade,
     Query(q): Query<HashMap<String, String>>,
+    headers: HeaderMap,
     State(state): State<Arc<PanelState>>,
 ) -> Response {
     let node_id = q.get("node_id").cloned().unwrap_or_default();
-    let token = q.get("token").cloned().unwrap_or_default();
+    // Prefer `Authorization: Bearer <node_token>` header (keeps node credentials out of Nginx
+    // access logs); retain `?token=` fallback for rolling upgrades from older Edge builds.
+    let token = headers
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| {
+            s.strip_prefix("Bearer ")
+                .or_else(|| s.strip_prefix("bearer "))
+        })
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| q.get("token").cloned())
+        .unwrap_or_default();
     if node_id.is_empty() || !state.db.verify_node_token(&node_id, &token) {
         return (StatusCode::UNAUTHORIZED, "invalid node credentials").into_response();
     }

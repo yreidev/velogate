@@ -314,7 +314,7 @@ pub(super) async fn api_prometheus_metrics(
     State(state): State<Arc<PanelState>>,
     headers: HeaderMap,
 ) -> Response {
-    if let Err(r) = state.require_admin(&headers) {
+    if let Err(r) = state.require_metrics_auth(&headers) {
         return r;
     }
     match state.db.query_overview("24h") {
