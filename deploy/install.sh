@@ -19,7 +19,7 @@ set -euo pipefail
 #   sudo -E bash install.sh --role edge --version latest --libc musl --source github --repo yreidev/velogate
 #
 #   # 5. 离线 / 本地已下载的 tarball 安装（安装前自动做静态/glibc 兼容性预检）
-#   sudo bash install.sh --role edge --tarball ./velogate-v0.3.0-linux-amd64-musl.tar.gz
+#   sudo bash install.sh --role edge --tarball ./velogate-v0.3.1-linux-amd64-musl.tar.gz
 # =============================================================================
 
 ROLE="edge"          # origin | edge | panel
