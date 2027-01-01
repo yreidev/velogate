@@ -50,6 +50,7 @@ pub(super) struct TraceContext {
     pub(super) concurrent_inflight: bool,
     pub(super) is_multiplexed: bool,
     pub(super) quic_stats_before: Option<QuicStatsSnapshot>,
+    pub(super) pending_inline_chunks: Vec<[u8; 32]>,
 }
 
 pub(super) fn finalize_edge_response(
@@ -61,13 +62,21 @@ pub(super) fn finalize_edge_response(
     trace: TraceContext,
 ) -> Response<BoxedBody> {
     if let Some(sha) = resp.ack_base {
-        state.base_cache.mark_acked(tenant_scope, sha);
+        state
+            .base_cache
+            .mark_acked_for_origin(&target.id, tenant_scope, sha);
     }
     for h in resp.ack_blobs {
         state.blob_index.mark_acked(&target.id, tenant_scope, h);
     }
-    for c in resp.ack_chunks {
-        state.chunk_index.mark_acked(&target.id, tenant_scope, c);
+    if resp.ack_chunks_all {
+        for &c in &trace.pending_inline_chunks {
+            state.chunk_index.mark_acked(&target.id, tenant_scope, c);
+        }
+    } else {
+        for c in resp.ack_chunks {
+            state.chunk_index.mark_acked(&target.id, tenant_scope, c);
+        }
     }
 
     let mut headers = resp.headers;

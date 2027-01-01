@@ -146,11 +146,12 @@ impl OriginTarget {
     }
 
     pub async fn probe_once(&self) -> bool {
-        if let Some(ref quic) = self.quic_link
-            && quic.probe_connect().await.is_ok()
-        {
-            self.mark_success();
-            return true;
+        if let Some(ref quic) = self.quic_link {
+            let ok = quic.probe_connect().await.is_ok();
+            if ok {
+                self.mark_success();
+            }
+            return ok;
         }
         let ok = self.caps.probe_once().await;
         if ok {
@@ -296,6 +297,21 @@ impl OriginPool {
             .any(|t| t.caps.current().protocol_compatible)
     }
 
+    /// Drain exact monotonic `(l3_out_bytes, lost_packets)` deltas across all QUIC targets
+    /// once per rollup interval, eliminating N× concurrent stream overcounting.
+    pub fn drain_quic_rollup_deltas(&self) -> (u64, u64) {
+        let mut total_l3 = 0u64;
+        let mut total_retrans = 0u64;
+        for t in &self.targets {
+            if let Some(ref q) = t.quic_link {
+                let (l3, retrans) = q.drain_rollup_transport_delta();
+                total_l3 = total_l3.saturating_add(l3);
+                total_retrans = total_retrans.saturating_add(retrans);
+            }
+        }
+        (total_l3, total_retrans)
+    }
+
     /// Return Origin candidates ordered by Rendezvous (HRW) consistent hash for `session_key`,
     /// with healthy Origins strictly ahead of temporarily ejected Origins.
     pub fn select_candidates(&self, session_key: &SessionKey) -> Vec<Arc<OriginTarget>> {
@@ -303,8 +319,8 @@ impl OriginPool {
             return vec![Arc::clone(&self.targets[0])];
         }
 
-        let mut healthy: Vec<(u128, Arc<OriginTarget>)> = Vec::with_capacity(self.targets.len());
-        let mut ejected: Vec<(u128, Arc<OriginTarget>)> = Vec::new();
+        let mut healthy: Vec<(f64, Arc<OriginTarget>)> = Vec::with_capacity(self.targets.len());
+        let mut ejected: Vec<(f64, Arc<OriginTarget>)> = Vec::new();
 
         for target in &self.targets {
             let score = hrw_score(session_key, &target.id, target.weight);
@@ -315,8 +331,8 @@ impl OriginPool {
             }
         }
 
-        healthy.sort_by_key(|a| std::cmp::Reverse(a.0));
-        ejected.sort_by_key(|a| std::cmp::Reverse(a.0));
+        healthy.sort_by(|a, b| b.0.total_cmp(&a.0));
+        ejected.sort_by(|a, b| b.0.total_cmp(&a.0));
 
         healthy.into_iter().chain(ejected).map(|(_, t)| t).collect()
     }
@@ -334,7 +350,11 @@ impl OriginPool {
     }
 }
 
-fn hrw_score(session: &SessionKey, origin_id: &str, weight: u32) -> u128 {
+/// Standard Weighted Rendezvous Hashing (WRH): `score = -weight / ln(u)`, where `u ∈ (0, 1)`.
+///
+/// Guarantees exact proportional traffic distribution matching `weight_i / sum(weight)`
+/// (unlike linear `hash * weight`, which distorts `[200, 100]` to 75%/25% instead of 66.7%/33.3%).
+fn hrw_score(session: &SessionKey, origin_id: &str, weight: u32) -> f64 {
     let mut buf =
         Vec::with_capacity(8 + session.session_id.len() + session.path.len() + origin_id.len() + 8);
     buf.extend_from_slice(&session.tenant_scope);
@@ -344,8 +364,10 @@ fn hrw_score(session: &SessionKey, origin_id: &str, weight: u32) -> u128 {
     buf.extend_from_slice(session.path.as_bytes());
     buf.push(0xff);
     buf.extend_from_slice(origin_id.as_bytes());
-    let h = xxh3_64(&buf) as u128;
-    h.saturating_mul(weight.max(1) as u128)
+    let h = xxh3_64(&buf);
+    // Map uniform u64 strictly into (0, 1) using 53-bit IEEE-754 mantissa precision.
+    let u = (((h >> 11) as f64) + 0.5) / ((1u64 << 53) as f64);
+    -(weight.max(1) as f64) / u.ln()
 }
 
 #[cfg(test)]
@@ -424,6 +446,30 @@ mod tests {
         assert_ne!(
             failover[0].id, primary_id,
             "ejected Origin must move behind healthy peer"
+        );
+    }
+
+    #[test]
+    fn weighted_hrw_distributes_proportionally_to_weights() {
+        let mut hits_a = 0usize;
+        let total = 10_000usize;
+        for i in 0..total {
+            let sk = SessionKey {
+                tenant_scope: (i as u64).to_be_bytes(),
+                session_id: format!("sess-{i}"),
+                path: "/v1/messages".into(),
+            };
+            let sa = hrw_score(&sk, "origin-a", 200);
+            let sb = hrw_score(&sk, "origin-b", 100);
+            if sa >= sb {
+                hits_a += 1;
+            }
+        }
+        let share_a = (hits_a as f64) / (total as f64);
+        assert!(
+            (0.64..=0.69).contains(&share_a),
+            "expected ~66.7% traffic share for 200:100 weighted HRW, got {:.2}%",
+            share_a * 100.0
         );
     }
 }

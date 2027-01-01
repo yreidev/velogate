@@ -1,18 +1,19 @@
 use std::collections::VecDeque;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use bytes::Bytes;
 use dashmap::DashMap;
 use http::HeaderMap;
+use moka::policy::EvictionPolicy;
 use moka::sync::Cache;
 use parking_lot::Mutex;
-use vg_proto::tenant_scope_from_headers;
+use vg_proto::tenant_scope_from_request;
 use xxhash_rust::xxh3::xxh3_64;
 
 const IDLE_TTL: Duration = Duration::from_secs(6 * 3600);
 const MIN_LCP_BYTES: usize = 512;
+const DEFAULT_ORIGIN_ID: &str = "default";
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct SessionKey {
@@ -28,14 +29,19 @@ impl SessionKey {
     }
 }
 
-/// Extract a strictly tenant-isolated session key from headers and normalized path.
+/// Extract a strictly tenant-isolated session key from headers, query-string keys
+/// (e.g. Gemini `?key=AIza...`), and normalized path.
 pub fn extract_session_key(
     headers: &HeaderMap,
-    raw_path: &str,
+    raw_path_and_query: &str,
     session_header_names: &[String],
 ) -> SessionKey {
-    let tenant_scope = tenant_scope_from_headers(headers);
-    let path = raw_path.split('?').next().unwrap_or(raw_path).to_string();
+    let tenant_scope = tenant_scope_from_request(headers, raw_path_and_query);
+    let path = raw_path_and_query
+        .split('?')
+        .next()
+        .unwrap_or(raw_path_and_query)
+        .to_string();
 
     for name in session_header_names {
         if let Some(val) = headers.get(name.as_str())
@@ -59,13 +65,18 @@ pub fn extract_session_key(
     }
 }
 
-/// Compact multi-scale `xxh3_64` prefix & sampled-window fingerprint (~112 bytes).
+/// Compact multi-scale `xxh3_64` prefix & proportional deep-context fingerprint (~152 bytes).
+///
+/// Combines fixed early prefix anchors (`4K/16K/64K` + 8 offsets up to `384K`) with 4 dynamic
+/// proportional offsets across the full payload length so multi-megabyte branching sub-agents
+/// sharing the same first 400 KiB still select the exact matching branch base.
 #[derive(Debug, Clone, Copy)]
 struct PrefixFingerprint {
     h4k: Option<u64>,
     h16k: Option<u64>,
     h64k: Option<u64>,
     samples: [Option<u64>; 8],
+    deep_samples: [Option<(usize, u64)>; 4],
 }
 
 impl PrefixFingerprint {
@@ -90,11 +101,24 @@ impl PrefixFingerprint {
                 *slot = Some(xxh3_64(&data[off..off + 256]));
             }
         }
+
+        // Dynamic deep-context checkpoints beyond 384 KiB at 256 KiB-aligned power milestones
+        // (512K, 1M, 2M, 4M) so branches diverging deep in a 1-4 MiB conversation score distinctly!
+        const DEEP_OFFSETS: [usize; 4] =
+            [512 * 1024, 1024 * 1024, 2 * 1024 * 1024, 4 * 1024 * 1024];
+        let mut deep_samples = [None; 4];
+        for (slot, &off) in deep_samples.iter_mut().zip(DEEP_OFFSETS.iter()) {
+            if data.len() >= off + 256 {
+                *slot = Some((off, xxh3_64(&data[off..off + 256])));
+            }
+        }
+
         Self {
             h4k,
             h16k,
             h64k,
             samples,
+            deep_samples,
         }
     }
 
@@ -114,6 +138,17 @@ impl PrefixFingerprint {
                 score += 2;
             }
         }
+        // Deep checkpoints carry exponentially higher weight so matching at 1 MiB beats matching only at 384 KiB.
+        for (idx, (a, b)) in self
+            .deep_samples
+            .iter()
+            .zip(other.deep_samples.iter())
+            .enumerate()
+        {
+            if a.is_some() && a == b {
+                score += 16u32 << idx;
+            }
+        }
         score
     }
 }
@@ -124,7 +159,8 @@ struct CompressedBase {
     raw_len: usize,
     lz4_data: Bytes,
     fingerprint: PrefixFingerprint,
-    acked: AtomicBool,
+    /// Per-Origin confirmation set so multi-origin failover/failback never causes cross-origin 409s.
+    acked_origins: Mutex<Vec<Arc<str>>>,
 }
 
 impl CompressedBase {
@@ -136,7 +172,7 @@ impl CompressedBase {
             raw_len: raw.len(),
             lz4_data: Bytes::from(compressed),
             fingerprint,
-            acked: AtomicBool::new(false),
+            acked_origins: Mutex::new(Vec::new()),
         }
     }
 
@@ -146,21 +182,38 @@ impl CompressedBase {
             .map(Bytes::from)
     }
 
-    fn is_acked(&self) -> bool {
-        self.acked.load(Ordering::Acquire)
+    fn is_acked_any(&self) -> bool {
+        !self.acked_origins.lock().is_empty()
     }
 
-    fn mark_acked(&self) {
-        self.acked.store(true, Ordering::Release);
+    fn is_acked_for(&self, origin_id: &str) -> bool {
+        self.acked_origins
+            .lock()
+            .iter()
+            .any(|id| id.as_ref() == origin_id)
+    }
+
+    fn mark_acked_for(&self, origin_id: &Arc<str>) {
+        let mut guard = self.acked_origins.lock();
+        if !guard.iter().any(|id| id.as_ref() == origin_id.as_ref()) {
+            guard.push(Arc::clone(origin_id));
+        }
+    }
+
+    fn unack_for(&self, origin_id: &str) -> bool {
+        let mut guard = self.acked_origins.lock();
+        guard.retain(|id| id.as_ref() != origin_id);
+        guard.is_empty()
     }
 }
 
 type EntryKey = ([u8; 8], [u8; 32]);
 
-/// Edge-side LZ4-compressed W-TinyLFU multi-base cache.
+/// Edge-side LZ4-compressed LRU multi-base cache.
 ///
 /// Stores skeletons compressed with `lz4_flex` and accounts cache weight by actual
 /// compressed byte size, multiplying effective session capacity by 4x-6x on small VPSes.
+/// Uses `EvictionPolicy::lru()` so fresh `freq == 0` skeletons are always admitted at capacity.
 pub struct EdgeBaseCache {
     entries: Cache<EntryKey, Arc<CompressedBase>>,
     buckets: DashMap<SessionKey, Mutex<VecDeque<[u8; 32]>>>,
@@ -172,6 +225,7 @@ impl EdgeBaseCache {
         let cap = (max_bytes.max(1024 * 1024)) as u64;
         let entries = Cache::builder()
             .max_capacity(cap)
+            .eviction_policy(EvictionPolicy::lru())
             .time_to_idle(IDLE_TTL)
             .weigher(|_k: &EntryKey, v: &Arc<CompressedBase>| {
                 (v.lz4_data.len().saturating_add(256)).min(u32::MAX as usize) as u32
@@ -193,6 +247,11 @@ impl EdgeBaseCache {
             self.entries.insert(entry_key, compressed);
         }
 
+        // Prevent unbounded session bucket growth over days of unique `x-session-id` traffic.
+        if self.buckets.len() > 4096 {
+            self.prune_empty_buckets();
+        }
+
         let bucket_limit = if session.is_explicit() {
             self.max_bases_per_session
         } else {
@@ -204,30 +263,77 @@ impl EdgeBaseCache {
             .entry(session.clone())
             .or_insert_with(|| Mutex::new(VecDeque::with_capacity(bucket_limit)));
         let mut q = entry.lock();
+        q.retain(|h| self.entries.contains_key(&(session.tenant_scope, *h)));
         if let Some(pos) = q.iter().position(|h| *h == skel_sha256) {
             q.remove(pos);
         }
         q.push_front(skel_sha256);
         while q.len() > bucket_limit {
-            q.pop_back();
+            // Prefer evicting the oldest *unacked* candidate so concurrent bursts never push
+            // confirmed ACKed bases out of the session bucket.
+            let unacked_pos = q.iter().rposition(|h| {
+                self.entries
+                    .get(&(session.tenant_scope, *h))
+                    .is_none_or(|b| !b.is_acked_any())
+            });
+            if let Some(pos) = unacked_pos {
+                // Avoid evicting the brand-new item at index 0 unless every older item is acked.
+                if pos > 0 {
+                    q.remove(pos);
+                } else {
+                    q.pop_back();
+                }
+            } else {
+                q.pop_back();
+            }
         }
     }
 
-    /// Mark a base skeleton as explicitly confirmed stored by Origin (`X-VG-Ack-Base`).
-    pub fn mark_acked(&self, tenant_scope: [u8; 8], skel_sha256: [u8; 32]) {
+    fn prune_empty_buckets(&self) {
+        self.buckets.retain(|sk, q_mutex| {
+            let mut q = q_mutex.lock();
+            q.retain(|h| self.entries.contains_key(&(sk.tenant_scope, *h)));
+            !q.is_empty()
+        });
+    }
+
+    /// Mark a base skeleton as explicitly confirmed stored by a specific Origin (`X-VG-Ack-Base`).
+    pub fn mark_acked_for_origin(
+        &self,
+        origin_id: &Arc<str>,
+        tenant_scope: [u8; 8],
+        skel_sha256: [u8; 32],
+    ) {
         if let Some(entry) = self.entries.get(&(tenant_scope, skel_sha256)) {
-            entry.mark_acked();
+            entry.mark_acked_for(origin_id);
         }
     }
 
-    /// Evict a base skeleton (e.g. after `409 missing-base`).
+    /// Backwards-compatible single-origin ACK helper.
+    pub fn mark_acked(&self, tenant_scope: [u8; 8], skel_sha256: [u8; 32]) {
+        let default_id: Arc<str> = Arc::from(DEFAULT_ORIGIN_ID);
+        self.mark_acked_for_origin(&default_id, tenant_scope, skel_sha256);
+    }
+
+    /// Remove ACK confirmation for a single Origin (e.g. after `409 missing-base` on that Origin)
+    /// without invalidating other healthy Origins that still cache this base.
+    pub fn evict_for_origin(&self, origin_id: &str, tenant_scope: [u8; 8], skel_sha256: [u8; 32]) {
+        if let Some(entry) = self.entries.get(&(tenant_scope, skel_sha256))
+            && entry.unack_for(origin_id)
+        {
+            self.entries.invalidate(&(tenant_scope, skel_sha256));
+        }
+    }
+
+    /// Evict a base skeleton across all origins.
     pub fn evict(&self, tenant_scope: [u8; 8], skel_sha256: [u8; 32]) {
         self.entries.invalidate(&(tenant_scope, skel_sha256));
     }
 
-    /// Select the best ACK'd base for `current_skel` using 2-stage fingerprint + exact LCP matching.
-    pub fn select_best_base(
+    /// Select the best ACK'd base for a specific Origin using 2-stage multi-scale fingerprint + LCP.
+    pub fn select_best_base_for_origin(
         &self,
+        origin_id: &str,
         session: &SessionKey,
         current_skel: &[u8],
     ) -> Option<([u8; 32], Bytes)> {
@@ -241,6 +347,7 @@ impl EdgeBaseCache {
         drop(bucket_ref);
 
         if candidate_hashes.is_empty() {
+            self.buckets.remove_if(session, |_, q| q.lock().is_empty());
             return None;
         }
 
@@ -248,7 +355,7 @@ impl EdgeBaseCache {
         let mut scored: Vec<(u32, usize, Arc<CompressedBase>)> = Vec::new();
         for (recency_idx, hash) in candidate_hashes.into_iter().enumerate() {
             if let Some(base) = self.entries.get(&(session.tenant_scope, hash))
-                && base.is_acked()
+                && base.is_acked_for(origin_id)
             {
                 let fp_score = cur_fp.score_against(&base.fingerprint);
                 scored.push((fp_score, recency_idx, base));
@@ -293,6 +400,15 @@ impl EdgeBaseCache {
         }
 
         best.map(|(_, _, sha, bytes)| (sha, bytes))
+    }
+
+    /// Backwards-compatible single-origin base selector.
+    pub fn select_best_base(
+        &self,
+        session: &SessionKey,
+        current_skel: &[u8],
+    ) -> Option<([u8; 32], Bytes)> {
+        self.select_best_base_for_origin(DEFAULT_ORIGIN_ID, session, current_skel)
     }
 
     pub fn entry_count(&self) -> u64 {
@@ -364,6 +480,80 @@ mod tests {
             cache
                 .select_best_base(&other_key, turn3.as_bytes())
                 .is_none()
+        );
+    }
+
+    #[test]
+    fn unacked_burst_does_not_evict_confirmed_acked_base() {
+        let cache = EdgeBaseCache::new(4 * 1024 * 1024, 2);
+        let key = SessionKey {
+            tenant_scope: [3u8; 8],
+            session_id: "x-session-id:burst".into(),
+            path: "/v1/responses".into(),
+        };
+
+        let golden = format!("{}golden_turn", "G".repeat(4096));
+        let h_golden = compute_sha256(golden.as_bytes());
+        cache.insert_unacked(&key, h_golden, golden.as_bytes());
+        cache.mark_acked(key.tenant_scope, h_golden);
+
+        // Simulate 5 concurrent unacked sub-requests: golden acked base must survive!
+        for i in 0..5 {
+            let sub = format!("{golden}_sub_{i}");
+            let h = compute_sha256(sub.as_bytes());
+            cache.insert_unacked(&key, h, sub.as_bytes());
+        }
+
+        let probe = format!("{golden}_next");
+        let (picked, _) = cache
+            .select_best_base(&key, probe.as_bytes())
+            .expect("acked golden base must not be evicted by unacked burst");
+        assert_eq!(picked, h_golden);
+    }
+
+    #[test]
+    fn per_origin_ack_isolates_failover_and_deep_fingerprint_distinguishes_branches() {
+        let cache = EdgeBaseCache::new(16 * 1024 * 1024, 4);
+        let key = SessionKey {
+            tenant_scope: [11u8; 8],
+            session_id: "x-session-id:multi-origin".into(),
+            path: "/v1/responses".into(),
+        };
+        let origin_a: Arc<str> = Arc::from("origin-a");
+        let origin_b: Arc<str> = Arc::from("origin-b");
+
+        // Build two 1.2 MiB branches sharing the exact same first 600 KiB prefix!
+        let shared_head = "S".repeat(600 * 1024);
+        let branch_a = format!("{shared_head}{}", "A".repeat(650 * 1024));
+        let branch_b = format!("{shared_head}{}", "B".repeat(650 * 1024));
+        let ha = compute_sha256(branch_a.as_bytes());
+        let hb = compute_sha256(branch_b.as_bytes());
+
+        cache.insert_unacked(&key, ha, branch_a.as_bytes());
+        cache.insert_unacked(&key, hb, branch_b.as_bytes());
+        cache.mark_acked_for_origin(&origin_a, key.tenant_scope, ha);
+        cache.mark_acked_for_origin(&origin_a, key.tenant_scope, hb);
+
+        // Origin B has NOT acked either base -> must return None (zero cross-origin 409!).
+        let next_a = format!("{branch_a}_turn2");
+        assert!(
+            cache
+                .select_best_base_for_origin(&origin_b, &key, next_a.as_bytes())
+                .is_none()
+        );
+
+        // Origin A MUST pick branch_a (matching at 1 MiB deep checkpoint!) over newer branch_b.
+        let (picked, _) = cache
+            .select_best_base_for_origin(&origin_a, &key, next_a.as_bytes())
+            .expect("origin_a must select matching deep branch");
+        assert_eq!(picked, ha);
+
+        // Evicting for origin_b does not affect origin_a.
+        cache.evict_for_origin(&origin_b, key.tenant_scope, ha);
+        assert!(
+            cache
+                .select_best_base_for_origin(&origin_a, &key, next_a.as_bytes())
+                .is_some()
         );
     }
 }

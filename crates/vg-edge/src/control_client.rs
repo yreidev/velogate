@@ -1,3 +1,5 @@
+use std::collections::VecDeque;
+use std::io::Read;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -11,13 +13,39 @@ use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
 use tracing::{debug, info, warn};
 use vg_proto::{
-    AnomalyEventPayload, EdgeHubConfig, LiveTraceSample, NodeRole, NodeToPanelMsg, PanelToNodeMsg,
-    RegisterNodeRequest, RegisterNodeResponse, RuntimePolicySnapshot,
+    AnomalyEventPayload, EdgeHubConfig, LiveTraceSample, MetricRollupPayload, NodeRole,
+    NodeToPanelMsg, PanelToNodeMsg, RegisterNodeRequest, RegisterNodeResponse,
+    RuntimePolicySnapshot,
 };
 use vg_sse::boxed_full;
 
 use crate::http_client::build_origin_client;
 use crate::server::EdgeState;
+
+const MAX_PENDING_ROLLUPS: usize = 15;
+const MAX_WS_DECOMPRESSED_BYTES: usize = 4 * 1024 * 1024;
+
+fn decode_ws_zstd_bounded(bin: &[u8]) -> Option<Vec<u8>> {
+    if let Ok(dec) = zstd::stream::read::Decoder::new(bin) {
+        let mut out = Vec::new();
+        let mut limited = dec.take((MAX_WS_DECOMPRESSED_BYTES + 1) as u64);
+        if limited.read_to_end(&mut out).is_ok() {
+            if out.len() > MAX_WS_DECOMPRESSED_BYTES {
+                warn!(
+                    limit = MAX_WS_DECOMPRESSED_BYTES,
+                    "Rejected oversized decompressed Panel WSS frame"
+                );
+                return None;
+            }
+            return Some(out);
+        }
+    }
+    if bin.len() <= MAX_WS_DECOMPRESSED_BYTES {
+        Some(bin.to_vec())
+    } else {
+        None
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct PersistedNodeCredential {
@@ -61,6 +89,7 @@ pub fn spawn_control_agent(state: Arc<EdgeState>, hub: EdgeHubConfig) {
     tokio::spawn(async move {
         let mut backoff = Duration::from_secs(2);
         let rollup_interval_secs = hub.rollup_interval_secs.max(5);
+        let mut pending_rollups: VecDeque<MetricRollupPayload> = VecDeque::new();
 
         loop {
             let Some(cred) = ensure_credential(&state, &hub).await else {
@@ -80,7 +109,6 @@ pub fn spawn_control_agent(state: Arc<EdgeState>, hub: EdgeHubConfig) {
             match tokio_tungstenite::connect_async(&ws_url).await {
                 Ok((ws_stream, _)) => {
                     info!(node_id = %cred.node_id, hub = %hub.url, "Connected to VeloGate Panel control WSS");
-                    backoff = Duration::from_secs(2);
 
                     let (mut write, mut read) = ws_stream.split();
 
@@ -93,72 +121,101 @@ pub fn spawn_control_agent(state: Arc<EdgeState>, hub: EdgeHubConfig) {
                         synced_version: state.current_policy_version(),
                         stats: state.runtime_stats(),
                     };
-                    if send_compressed_msg(&mut write, &hello).await.is_err() {
-                        continue;
-                    }
+                    if send_compressed_msg(&mut write, &hello).await.is_ok() {
+                        backoff = Duration::from_secs(2);
 
-                    let mut hb_tick = tokio::time::interval(Duration::from_secs(15));
-                    let mut rollup_tick =
-                        tokio::time::interval(Duration::from_secs(rollup_interval_secs));
-                    hb_tick.tick().await;
-                    rollup_tick.tick().await;
+                        // Replay any rollups buffered during transient Panel disconnect.
+                        let mut replay_ok = true;
+                        while let Some(mut queued) = pending_rollups.pop_front() {
+                            queued.node_id = cred.node_id.clone();
+                            let msg = NodeToPanelMsg::Rollup {
+                                rollup: queued.clone(),
+                            };
+                            if send_compressed_msg(&mut write, &msg).await.is_err() {
+                                pending_rollups.push_front(queued);
+                                replay_ok = false;
+                                break;
+                            }
+                        }
 
-                    loop {
-                        tokio::select! {
-                            _ = hb_tick.tick() => {
-                                let hb = NodeToPanelMsg::Heartbeat {
-                                    node_id: cred.node_id.clone(),
-                                    status: state.current_node_status(),
-                                    synced_version: state.current_policy_version(),
-                                    stats: state.runtime_stats(),
-                                };
-                                if send_compressed_msg(&mut write, &hb).await.is_err() {
-                                    break;
-                                }
-                            }
-                            _ = rollup_tick.tick() => {
-                                let rollup = state.telemetry.flush_rollup(rollup_interval_secs as i64);
-                                let msg = NodeToPanelMsg::Rollup { rollup };
-                                if send_compressed_msg(&mut write, &msg).await.is_err() {
-                                    break;
-                                }
-                            }
-                            Some(ev) = anomaly_rx.recv() => {
-                                let msg = NodeToPanelMsg::Anomaly { event: ev };
-                                if send_compressed_msg(&mut write, &msg).await.is_err() {
-                                    break;
-                                }
-                            }
-                            Some(sample) = live_rx.recv() => {
-                                if state.telemetry.is_live_subscribed() {
-                                    let msg = NodeToPanelMsg::LiveTrace { sample: Box::new(sample) };
-                                    if send_compressed_msg(&mut write, &msg).await.is_err() {
-                                        break;
-                                    }
-                                }
-                            }
-                            incoming = read.next() => {
-                                match incoming {
-                                    Some(Ok(Message::Text(txt))) => {
-                                        if let Ok(cmd) = serde_json::from_str::<PanelToNodeMsg>(&txt) {
-                                            handle_panel_cmd(&state, &mut write, cmd).await;
+                        if replay_ok {
+                            let mut hb_tick = tokio::time::interval(Duration::from_secs(15));
+                            let mut rollup_tick =
+                                tokio::time::interval(Duration::from_secs(rollup_interval_secs));
+                            hb_tick.tick().await;
+                            rollup_tick.tick().await;
+
+                            loop {
+                                tokio::select! {
+                                    _ = hb_tick.tick() => {
+                                        let hb = NodeToPanelMsg::Heartbeat {
+                                            node_id: cred.node_id.clone(),
+                                            status: state.current_node_status(),
+                                            synced_version: state.current_policy_version(),
+                                            stats: state.runtime_stats(),
+                                        };
+                                        if send_compressed_msg(&mut write, &hb).await.is_err() {
+                                            break;
                                         }
                                     }
-                                    Some(Ok(Message::Binary(bin))) => {
-                                        let decoded = zstd::decode_all(&bin[..]).unwrap_or_else(|_| bin.to_vec());
-                                        if let Ok(cmd) = serde_json::from_slice::<PanelToNodeMsg>(&decoded) {
-                                            handle_panel_cmd(&state, &mut write, cmd).await;
+                                    _ = rollup_tick.tick() => {
+                                        let (quic_l3, quic_retrans) =
+                                            state.pool.load().drain_quic_rollup_deltas();
+                                        let rollup = state.telemetry.flush_rollup_with_quic_deltas(
+                                            rollup_interval_secs as i64,
+                                            quic_l3,
+                                            quic_retrans,
+                                        );
+                                        let msg = NodeToPanelMsg::Rollup {
+                                            rollup: rollup.clone(),
+                                        };
+                                        if send_compressed_msg(&mut write, &msg).await.is_err() {
+                                            if pending_rollups.len() >= MAX_PENDING_ROLLUPS {
+                                                pending_rollups.pop_front();
+                                            }
+                                            pending_rollups.push_back(rollup);
+                                            break;
                                         }
                                     }
-                                    Some(Ok(Message::Ping(p))) => {
-                                        let _ = write.send(Message::Pong(p)).await;
+                                    Some(ev) = anomaly_rx.recv() => {
+                                        let msg = NodeToPanelMsg::Anomaly { event: ev };
+                                        if send_compressed_msg(&mut write, &msg).await.is_err() {
+                                            break;
+                                        }
                                     }
-                                    Some(Ok(Message::Close(_))) | None => break,
-                                    Some(Err(e)) => {
-                                        debug!(error = %e, "Panel WSS read error");
-                                        break;
+                                    Some(sample) = live_rx.recv() => {
+                                        if state.telemetry.is_live_subscribed() {
+                                            let msg = NodeToPanelMsg::LiveTrace { sample: Box::new(sample) };
+                                            if send_compressed_msg(&mut write, &msg).await.is_err() {
+                                                break;
+                                            }
+                                        }
                                     }
-                                    _ => {}
+                                    incoming = read.next() => {
+                                        match incoming {
+                                            Some(Ok(Message::Text(txt))) => {
+                                                if let Ok(cmd) = serde_json::from_str::<PanelToNodeMsg>(&txt) {
+                                                    handle_panel_cmd(&state, &mut write, cmd).await;
+                                                }
+                                            }
+                                            Some(Ok(Message::Binary(bin))) => {
+                                                if let Some(decoded) = decode_ws_zstd_bounded(&bin)
+                                                    && let Ok(cmd) = serde_json::from_slice::<PanelToNodeMsg>(&decoded)
+                                                {
+                                                    handle_panel_cmd(&state, &mut write, cmd).await;
+                                                }
+                                            }
+                                            Some(Ok(Message::Ping(p))) => {
+                                                let _ = write.send(Message::Pong(p)).await;
+                                            }
+                                            Some(Ok(Message::Close(_))) | None => break,
+                                            Some(Err(e)) => {
+                                                debug!(error = %e, "Panel WSS read error");
+                                                break;
+                                            }
+                                            _ => {}
+                                        }
+                                    }
                                 }
                             }
                         }

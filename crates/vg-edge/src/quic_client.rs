@@ -1,11 +1,11 @@
 use std::collections::HashMap;
 use std::net::SocketAddr;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use anyhow::Context;
-use bytes::Bytes;
+use bytes::{Bytes, BytesMut};
 use http_body_util::{BodyExt, StreamBody};
 use hyper::body::Frame;
 use parking_lot::Mutex as SyncMutex;
@@ -22,9 +22,9 @@ use ulid::Ulid;
 use vg_cache::{EdgeBaseCache, EdgeBlobIndex, EdgeChunkIndex};
 use vg_proto::auth::now_unix_secs;
 use vg_proto::{
-    ControlFrame, HeaderDictEncoder, NegotiatedCaps, ORIGIN_LINK_ALPN, TunnelRequestHead,
-    TunnelResponseHead, TunnelVgMeta, decode_payload, encode_framed, sign_auth,
-    verify_server_challenge,
+    ControlFrame, HeaderDictEncoder, NegotiatedCaps, ORIGIN_LINK_ALPN, TLS_CHANNEL_BINDING_LABEL,
+    TunnelRequestHead, TunnelResponseHead, TunnelVgMeta, decode_payload, encode_framed,
+    sign_auth_bound, verify_server_challenge_bound,
 };
 use vg_sse::{BoxedBody, SseError};
 
@@ -95,6 +95,30 @@ pub struct QuicStatsSnapshot {
     pub rtt_us: u32,
 }
 
+/// Typed QUIC request error separating stale/closed connections from per-request timeouts
+/// and single-stream failures so timeouts never nuke shared tunnels or double-send POSTs.
+#[derive(Debug)]
+pub enum QuicCallError {
+    /// Connection failed/closed cleanly before response; carries failed `conn_id` for targeted reset.
+    StaleConnection { conn_id: usize, message: String },
+    /// Per-request response header timeout (origin/LLM slow); connection stays healthy, do NOT retry.
+    Timeout,
+    /// Non-connection-fatal error or stream failure after retry.
+    Transport(String),
+}
+
+impl std::fmt::Display for QuicCallError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            QuicCallError::StaleConnection { message, .. } => f.write_str(message),
+            QuicCallError::Timeout => f.write_str("QUIC response header timed out"),
+            QuicCallError::Transport(m) => f.write_str(m),
+        }
+    }
+}
+
+impl std::error::Error for QuicCallError {}
+
 impl QuicStatsSnapshot {
     fn from_conn(conn: &quinn::Connection) -> Self {
         let s = conn.stats();
@@ -111,6 +135,12 @@ impl QuicStatsSnapshot {
             rtt_us: s.path.rtt.as_micros().min(u32::MAX as u128) as u32,
         }
     }
+
+    pub fn l3_out_bytes(self) -> u64 {
+        let hdr_len: u64 = if self.is_ipv6 { 48 } else { 28 };
+        self.udp_tx_bytes
+            .saturating_add(self.udp_tx_datagrams.saturating_mul(hdr_len))
+    }
 }
 
 struct ActiveQuicSession {
@@ -123,10 +153,11 @@ struct ActiveQuicSession {
 
 /// Persistent multiplexed QUIC `origin-link` client with:
 /// - Single-handshake HMAC auth on Control Stream 0 (zero per-request `X-VG-Auth` overhead)
-/// - Dynamic Header Dictionary (`HeaderDictEncoder`) collapsing repeated AI headers to 2-byte IDs
+/// - Dynamic Header Dictionary (`HeaderDictEncoder`) with confirmation tracking (zero out-of-order desync)
 /// - Async `ControlFrame::AckBlobs` background listener updating Edge caches before TTFB
 /// - Lightweight `HasBlobsReq`/`HasBlobsResp` existence pre-probe for huge (`>= 2 MiB`) blobs
-/// - Real `quinn::Connection::stats()` telemetry & automatic zero-502 reconnect on Origin restart
+/// - Exact monotonic connection-level `quinn::Connection::stats()` rollup sampling (zero N× overcount)
+/// - Surgical `conn_id`-checked auto-reconnect on Origin restart (never kills sibling reconnects or retries timeouts)
 pub struct OriginQuicLink {
     origin_id: Arc<str>,
     quic_addr: String,
@@ -137,8 +168,45 @@ pub struct OriginQuicLink {
     blob_index: Arc<EdgeBlobIndex>,
     chunk_index: Arc<EdgeChunkIndex>,
     resp_raw_down: Arc<SyncMutex<HashMap<String, u64>>>,
+    client_cfg: quinn::ClientConfig,
     endpoint: quinn::Endpoint,
+    v6_endpoint: SyncMutex<Option<quinn::Endpoint>>,
     session: Arc<AsyncMutex<Option<Arc<ActiveQuicSession>>>>,
+    last_rollup_stats: Arc<SyncMutex<Option<QuicStatsSnapshot>>>,
+    closed_l3_out_bytes: Arc<AtomicU64>,
+    closed_retrans_segs: Arc<AtomicU64>,
+}
+
+impl Drop for OriginQuicLink {
+    fn drop(&mut self) {
+        // Immediately close endpoints when replaced by a hot policy push so background
+        // control tasks exit cleanly and UDP sockets never leak.
+        self.endpoint.close(0u32.into(), b"quic-link-replaced");
+        if let Some(ep6) = self.v6_endpoint.lock().take() {
+            ep6.close(0u32.into(), b"quic-link-replaced");
+        }
+    }
+}
+
+fn fold_closed_quic_stats(
+    snap: QuicStatsSnapshot,
+    last_rollup: &SyncMutex<Option<QuicStatsSnapshot>>,
+    closed_l3: &AtomicU64,
+    closed_retrans: &AtomicU64,
+) {
+    let mut prev_guard = last_rollup.lock();
+    let (dl3, dretrans) = match *prev_guard {
+        Some(prev) if prev.conn_id == snap.conn_id => {
+            *prev_guard = None;
+            (
+                snap.l3_out_bytes().saturating_sub(prev.l3_out_bytes()),
+                snap.lost_packets.saturating_sub(prev.lost_packets),
+            )
+        }
+        _ => (snap.l3_out_bytes(), snap.lost_packets),
+    };
+    closed_l3.fetch_add(dl3, Ordering::Relaxed);
+    closed_retrans.fetch_add(dretrans, Ordering::Relaxed);
 }
 
 impl OriginQuicLink {
@@ -178,7 +246,7 @@ impl OriginQuicLink {
         let bind_addr = SocketAddr::from(([0, 0, 0, 0], 0));
         let mut endpoint = quinn::Endpoint::client(bind_addr)
             .context("failed to create QUIC client UDP endpoint")?;
-        endpoint.set_default_client_config(client_cfg);
+        endpoint.set_default_client_config(client_cfg.clone());
 
         Ok(Arc::new(Self {
             origin_id,
@@ -190,8 +258,13 @@ impl OriginQuicLink {
             blob_index,
             chunk_index,
             resp_raw_down: Arc::new(SyncMutex::new(HashMap::new())),
+            client_cfg,
             endpoint,
+            v6_endpoint: SyncMutex::new(None),
             session: Arc::new(AsyncMutex::new(None)),
+            last_rollup_stats: Arc::new(SyncMutex::new(None)),
+            closed_l3_out_bytes: Arc::new(AtomicU64::new(0)),
+            closed_retrans_segs: Arc::new(AtomicU64::new(0)),
         }))
     }
 
@@ -209,6 +282,46 @@ impl OriginQuicLink {
         None
     }
 
+    /// Drain exact monotonic `(l3_out_bytes, lost_packets)` since the last rollup flush across
+    /// both closed and active QUIC connections—eliminating N× concurrency double-counting.
+    pub fn drain_rollup_transport_delta(&self) -> (u64, u64) {
+        let mut l3_out = self.closed_l3_out_bytes.swap(0, Ordering::AcqRel);
+        let mut retrans = self.closed_retrans_segs.swap(0, Ordering::AcqRel);
+
+        if let Some(cur) = self.stats_snapshot() {
+            let mut prev_guard = self.last_rollup_stats.lock();
+            let (dl3, dretrans) = match *prev_guard {
+                Some(prev) if prev.conn_id == cur.conn_id => (
+                    cur.l3_out_bytes().saturating_sub(prev.l3_out_bytes()),
+                    cur.lost_packets.saturating_sub(prev.lost_packets),
+                ),
+                _ => (cur.l3_out_bytes(), cur.lost_packets),
+            };
+            *prev_guard = Some(cur);
+            l3_out = l3_out.saturating_add(dl3);
+            retrans = retrans.saturating_add(dretrans);
+        }
+        (l3_out, retrans)
+    }
+
+    fn connect_endpoint_for(&self, target: SocketAddr) -> anyhow::Result<quinn::Connecting> {
+        if !target.is_ipv6() {
+            return Ok(self.endpoint.connect(target, "velogate-origin.local")?);
+        }
+        let mut guard = self.v6_endpoint.lock();
+        let ep6 = match guard.as_ref() {
+            Some(ep) => ep,
+            None => {
+                let bind6 = SocketAddr::from(([0u16; 8], 0));
+                let mut ep = quinn::Endpoint::client(bind6)
+                    .context("failed to create IPv6 QUIC client UDP endpoint")?;
+                ep.set_default_client_config(self.client_cfg.clone());
+                guard.insert(ep)
+            }
+        };
+        Ok(ep6.connect(target, "velogate-origin.local")?)
+    }
+
     pub async fn probe_connect(&self) -> anyhow::Result<()> {
         let _ = self.ensure_connected().await?;
         Ok(())
@@ -221,19 +334,35 @@ impl OriginQuicLink {
         {
             return Ok(Arc::clone(existing));
         }
+        if let Some(dead) = guard.take() {
+            fold_closed_quic_stats(
+                QuicStatsSnapshot::from_conn(&dead.conn),
+                &self.last_rollup_stats,
+                &self.closed_l3_out_bytes,
+                &self.closed_retrans_segs,
+            );
+        }
 
-        let target: SocketAddr = tokio::net::lookup_host(&self.quic_addr)
+        let resolved: Vec<SocketAddr> = tokio::net::lookup_host(&self.quic_addr)
             .await
             .with_context(|| format!("failed resolving QUIC origin '{}'", self.quic_addr))?
-            .next()
+            .collect();
+        let target = resolved
+            .iter()
+            .copied()
+            .find(SocketAddr::is_ipv4)
+            .or_else(|| resolved.first().copied())
             .ok_or_else(|| anyhow::anyhow!("no socket address resolved for {}", self.quic_addr))?;
 
-        let conn = tokio::time::timeout(
-            Duration::from_secs(5),
-            self.endpoint.connect(target, "velogate-origin.local")?,
-        )
-        .await
-        .context("QUIC connect timed out")??;
+        let conn = tokio::time::timeout(Duration::from_secs(5), self.connect_endpoint_for(target)?)
+            .await
+            .context("QUIC connect timed out")??;
+
+        let mut tls_ekm = [0u8; 32];
+        conn.export_keying_material(&mut tls_ekm, TLS_CHANNEL_BINDING_LABEL, b"")
+            .map_err(|_| {
+                anyhow::anyhow!("failed exporting TLS 1.3 channel binding keying material")
+            })?;
 
         let (mut ctrl_send, mut ctrl_recv) = conn
             .open_bi()
@@ -242,10 +371,16 @@ impl OriginQuicLink {
 
         let req_id = Ulid::generate().to_string();
         let client_nonce = Ulid::generate().0.to_be_bytes();
-        let auth_token = sign_auth(&self.shared_secret, &self.node_id, &req_id, now_unix_secs());
+        let auth_token = sign_auth_bound(
+            &self.shared_secret,
+            &self.node_id,
+            &req_id,
+            now_unix_secs(),
+            &tls_ekm,
+        );
         write_framed(
             &mut ctrl_send,
-            &ControlFrame::AuthHelloV2 {
+            &ControlFrame::AuthHelloV3 {
                 node_id: self.node_id.clone(),
                 req_id: req_id.clone(),
                 auth_token,
@@ -262,21 +397,22 @@ impl OriginQuicLink {
         .context("QUIC AuthOk timed out")??;
 
         match reply {
-            ControlFrame::AuthOkV2 {
+            ControlFrame::AuthOkV3 {
                 capabilities,
                 server_sig,
             } => {
                 if !self.shared_secret.is_empty()
-                    && let Err(e) = verify_server_challenge(
+                    && let Err(e) = verify_server_challenge_bound(
                         &self.shared_secret,
                         &self.node_id,
                         &req_id,
                         &client_nonce,
+                        &tls_ekm,
                         &server_sig,
                     )
                 {
                     conn.close(1u32.into(), b"server-auth-failed");
-                    anyhow::bail!("QUIC origin mutual-auth verification failed: {e}");
+                    anyhow::bail!("QUIC origin TLS-bound mutual-auth verification failed: {e}");
                 }
                 let negotiated = NegotiatedCaps::from_origin(&capabilities);
                 self.caps.set_caps(negotiated);
@@ -284,16 +420,22 @@ impl OriginQuicLink {
                     origin = %self.origin_id,
                     addr = %target,
                     mutual_auth = true,
+                    tls_bound = true,
                     "Connected persistent QUIC origin-link tunnel"
                 );
             }
-            ControlFrame::AuthOk { capabilities } => {
+            ControlFrame::AuthOkV2 { .. } | ControlFrame::AuthOk { .. } => {
                 if !self.shared_secret.is_empty() {
-                    conn.close(1u32.into(), b"mutual-auth-required");
+                    conn.close(1u32.into(), b"tls-binding-required");
                     anyhow::bail!(
-                        "QUIC origin returned unauthenticated AuthOk while shared_secret is configured (upgrade Origin to v0.1.5+)"
+                        "QUIC origin returned non-TLS-bound AuthOk while shared_secret is configured (upgrade Origin to v0.2.3+)"
                     );
                 }
+                let capabilities = match reply {
+                    ControlFrame::AuthOkV2 { capabilities, .. }
+                    | ControlFrame::AuthOk { capabilities } => capabilities,
+                    _ => unreachable!(),
+                };
                 let negotiated = NegotiatedCaps::from_origin(&capabilities);
                 self.caps.set_caps(negotiated);
                 info!(origin = %self.origin_id, addr = %target, "Connected persistent QUIC origin-link tunnel");
@@ -324,7 +466,12 @@ impl OriginQuicLink {
         let chunk_index = Arc::clone(&self.chunk_index);
         let probes_ref = Arc::clone(&pending_probes);
         let resp_raw_down = Arc::clone(&self.resp_raw_down);
-        let session_slot = Arc::clone(&self.session);
+        // Use Weak<...> to break the Arc cycle so dropping OriginQuicLink frees the session & socket!
+        let session_slot: Weak<AsyncMutex<Option<Arc<ActiveQuicSession>>>> =
+            Arc::downgrade(&self.session);
+        let last_rollup_ref = Arc::clone(&self.last_rollup_stats);
+        let closed_l3_ref = Arc::clone(&self.closed_l3_out_bytes);
+        let closed_retrans_ref = Arc::clone(&self.closed_retrans_segs);
         let conn_stable_id = conn.stable_id();
 
         tokio::spawn(async move {
@@ -338,7 +485,7 @@ impl OriginQuicLink {
                         base_hash,
                     } => {
                         if let Some(b) = base_hash {
-                            base_cache.mark_acked(tenant_scope, b);
+                            base_cache.mark_acked_for_origin(&origin_id, tenant_scope, b);
                         }
                         for h in blob_hashes {
                             blob_index.mark_acked(&origin_id, tenant_scope, h);
@@ -366,12 +513,20 @@ impl OriginQuicLink {
                 }
             }
             debug!(origin = %origin_id, "QUIC origin-link control stream closed; evicting stale session");
-            let mut slot = session_slot.lock().await;
-            if slot
-                .as_ref()
-                .is_some_and(|s| s.conn.stable_id() == conn_stable_id)
-            {
-                *slot = None;
+            if let Some(slot_arc) = session_slot.upgrade() {
+                let mut slot = slot_arc.lock().await;
+                if slot
+                    .as_ref()
+                    .is_some_and(|s| s.conn.stable_id() == conn_stable_id)
+                    && let Some(evicted) = slot.take()
+                {
+                    fold_closed_quic_stats(
+                        QuicStatsSnapshot::from_conn(&evicted.conn),
+                        &last_rollup_ref,
+                        &closed_l3_ref,
+                        &closed_retrans_ref,
+                    );
+                }
             }
         });
 
@@ -389,6 +544,31 @@ impl OriginQuicLink {
     pub async fn invalidate(&self) {
         let mut guard = self.session.lock().await;
         if let Some(sess) = guard.take() {
+            fold_closed_quic_stats(
+                QuicStatsSnapshot::from_conn(&sess.conn),
+                &self.last_rollup_stats,
+                &self.closed_l3_out_bytes,
+                &self.closed_retrans_segs,
+            );
+            sess.conn.close(0u32.into(), b"reset");
+        }
+    }
+
+    /// Close and clear the active QUIC session ONLY if its `stable_id()` matches `expected_conn_id`.
+    /// Prevents concurrent failed requests from destroying a sibling's freshly reconnected tunnel.
+    pub async fn invalidate_if_id(&self, expected_conn_id: usize) {
+        let mut guard = self.session.lock().await;
+        if guard
+            .as_ref()
+            .is_some_and(|s| s.conn.stable_id() == expected_conn_id)
+            && let Some(sess) = guard.take()
+        {
+            fold_closed_quic_stats(
+                QuicStatsSnapshot::from_conn(&sess.conn),
+                &self.last_rollup_stats,
+                &self.closed_l3_out_bytes,
+                &self.closed_retrans_segs,
+            );
             sess.conn.close(0u32.into(), b"reset");
         }
     }
@@ -438,8 +618,9 @@ impl OriginQuicLink {
     }
 
     /// Send a single AI request over a multiplexed QUIC bidirectional stream with dynamic header
-    /// dictionary compression, real `quinn::Connection::stats()` snapshot, and automatic one-shot
-    /// reconnect when a stale QUIC session resets (e.g., right after Origin restart).
+    /// dictionary compression, real `quinn::Connection::stats()` snapshot, and surgical one-shot
+    /// reconnect ONLY when a pre-existing QUIC session itself died (never on per-request timeout
+    /// and never destroying a sibling's freshly established connection).
     #[allow(clippy::too_many_arguments)]
     pub async fn send_request(
         &self,
@@ -450,7 +631,7 @@ impl OriginQuicLink {
         vg: TunnelVgMeta,
         body: Bytes,
         timeout: Duration,
-    ) -> anyhow::Result<(TunnelResponseHead, BoxedBody, u64, QuicStatsSnapshot)> {
+    ) -> Result<(TunnelResponseHead, BoxedBody, u64, QuicStatsSnapshot), QuicCallError> {
         let had_existing_session = self
             .session
             .try_lock()
@@ -471,13 +652,14 @@ impl OriginQuicLink {
             .await
         {
             Ok(res) => Ok(res),
-            Err(first_err) if had_existing_session => {
+            Err(QuicCallError::StaleConnection { conn_id, message }) if had_existing_session => {
                 warn!(
                     origin = %self.origin_id,
-                    error = %first_err,
+                    conn_id,
+                    error = %message,
                     "Stale QUIC origin-link session failed before response; reconnecting and retrying once"
                 );
-                self.invalidate().await;
+                self.invalidate_if_id(conn_id).await;
                 self.send_request_once(req_id, method, uri, headers, vg, body, timeout)
                     .await
             }
@@ -495,16 +677,24 @@ impl OriginQuicLink {
         vg: TunnelVgMeta,
         body: Bytes,
         timeout: Duration,
-    ) -> anyhow::Result<(TunnelResponseHead, BoxedBody, u64, QuicStatsSnapshot)> {
-        let sess = self.ensure_connected().await?;
-        let stats_before = QuicStatsSnapshot::from_conn(&sess.conn);
-        let (mut send, mut recv) = sess
-            .conn
-            .open_bi()
+    ) -> Result<(TunnelResponseHead, BoxedBody, u64, QuicStatsSnapshot), QuicCallError> {
+        let sess = self
+            .ensure_connected()
             .await
-            .context("failed opening QUIC request stream")?;
+            .map_err(|e| QuicCallError::Transport(e.to_string()))?;
+        let conn_id = sess.conn.stable_id();
+        let stats_before = QuicStatsSnapshot::from_conn(&sess.conn);
+        let (mut send, mut recv) =
+            sess.conn
+                .open_bi()
+                .await
+                .map_err(|e| QuicCallError::StaleConnection {
+                    conn_id,
+                    message: format!("failed opening QUIC request stream: {e}"),
+                })?;
 
         let (dict_updates, compact_headers) = sess.header_dict.lock().encode_headers(headers);
+        let inserted_ids: Vec<u16> = dict_updates.iter().map(|u| u.id).collect();
         let head = TunnelRequestHead {
             req_id,
             method,
@@ -513,35 +703,82 @@ impl OriginQuicLink {
             headers: compact_headers,
             vg,
         };
-        let framed_head = encode_framed(&head).map_err(|e| anyhow::anyhow!(e))?;
+        let framed_head =
+            encode_framed(&head).map_err(|e| QuicCallError::Transport(e.to_string()))?;
         let wire_sent = (framed_head.len() + body.len()) as u64;
-        send.write_all(&framed_head).await?;
-        if !body.is_empty() {
-            send.write_all(&body).await?;
+        if let Err(e) = send.write_all(&framed_head).await {
+            return Err(QuicCallError::StaleConnection {
+                conn_id,
+                message: format!("failed writing QUIC request head: {e}"),
+            });
         }
-        send.finish()?;
+        if !body.is_empty()
+            && let Err(e) = send.write_all(&body).await
+        {
+            return Err(QuicCallError::StaleConnection {
+                conn_id,
+                message: format!("failed writing QUIC request body: {e}"),
+            });
+        }
+        if let Err(e) = send.finish() {
+            return Err(QuicCallError::StaleConnection {
+                conn_id,
+                message: format!("failed finishing QUIC request stream: {e}"),
+            });
+        }
 
-        let resp_head: TunnelResponseHead =
-            tokio::time::timeout(timeout, read_framed(&mut recv, MAX_RESP_HEAD_BYTES))
-                .await
-                .context("QUIC response header timed out")??;
-
-        // Stream remaining QUIC payload chunks directly into Hyper BoxedBody (zero SSE buffering!)
-        let stream = futures_util::stream::unfold(recv, |mut r| async move {
-            let mut buf = vec![0u8; 16 * 1024];
-            match r.read(&mut buf).await {
-                Ok(Some(n)) if n > 0 => {
-                    buf.truncate(n);
-                    Some((Ok(Frame::data(Bytes::from(buf))), r))
+        let resp_head: TunnelResponseHead = match tokio::time::timeout(
+            timeout,
+            read_framed(&mut recv, MAX_RESP_HEAD_BYTES),
+        )
+        .await
+        {
+            Ok(Ok(h)) => h,
+            Ok(Err(e)) => {
+                if sess.conn.close_reason().is_some() {
+                    return Err(QuicCallError::StaleConnection {
+                        conn_id,
+                        message: e.to_string(),
+                    });
                 }
-                Ok(Some(_)) => Some((Ok(Frame::data(Bytes::new())), r)),
-                Ok(None) => None,
-                Err(e) => {
-                    warn!(error = %e, "QUIC response stream read error");
-                    Some((Err(SseError::Io(std::io::Error::other(e.to_string()))), r))
-                }
+                return Err(QuicCallError::Transport(e.to_string()));
             }
-        });
+            Err(_) => return Err(QuicCallError::Timeout),
+        };
+
+        if !inserted_ids.is_empty() {
+            sess.header_dict.lock().confirm_ids(&inserted_ids);
+        }
+
+        // Stream remaining QUIC payload chunks via reusable BytesMut slab (zero per-chunk 16 KiB allocs).
+        let stream = futures_util::stream::unfold(
+            (recv, BytesMut::with_capacity(16 * 1024), false),
+            |(mut r, mut slab, done)| async move {
+                if done {
+                    return None;
+                }
+                if slab.capacity() < 4096 {
+                    slab.reserve(16 * 1024);
+                }
+                let mut tmp = [0u8; 16 * 1024];
+                match r.read(&mut tmp).await {
+                    Ok(Some(n)) if n > 0 => {
+                        slab.extend_from_slice(&tmp[..n]);
+                        let chunk = slab.split().freeze();
+                        Some((Ok(Frame::data(chunk)), (r, slab, false)))
+                    }
+                    Ok(Some(_)) => Some((Ok(Frame::data(Bytes::new())), (r, slab, false))),
+                    Ok(None) => None,
+                    Err(e) => {
+                        warn!(error = %e, "QUIC response stream read error");
+                        Some((
+                            Err(SseError::Io(std::io::Error::other(e.to_string()))),
+                            (r, slab, true),
+                        ))
+                    }
+                }
+            },
+        );
         let resp_body: BoxedBody = StreamBody::new(stream).boxed();
         Ok((resp_head, resp_body, wire_sent, stats_before))
     }

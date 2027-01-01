@@ -43,7 +43,9 @@ pub struct SseCoalescerBody {
     inner: BoxedBody,
     cfg: SseCoalesceConfig,
     first_chunk_emitted: bool,
+    at_line_start: bool,
     buf: BytesMut,
+    pending_frame: Option<Frame<Bytes>>,
     timer: Option<Pin<Box<Sleep>>>,
     last_keepalive_forwarded: Option<Instant>,
     eof: bool,
@@ -58,7 +60,9 @@ impl SseCoalescerBody {
             inner,
             cfg,
             first_chunk_emitted: false,
+            at_line_start: true,
             buf: BytesMut::with_capacity(cfg.max_bytes.max(512)),
+            pending_frame: None,
             timer: None,
             last_keepalive_forwarded: None,
             eof: false,
@@ -83,6 +87,9 @@ impl Body for SseCoalescerBody {
         let this = self.as_mut().get_mut();
 
         loop {
+            if let Some(frame) = this.pending_frame.take() {
+                return Poll::Ready(Some(Ok(frame)));
+            }
             if this.eof {
                 if !this.buf.is_empty() {
                     let out = this.take_flush();
@@ -100,7 +107,11 @@ impl Body for SseCoalescerBody {
                         }
 
                         // Throttle redundant standalone `: keep-alive` / `: ping` SSE comments.
-                        if this.cfg.keepalive_min_interval_secs > 0 && is_pure_sse_keepalive(&chunk)
+                        // Only match when positioned strictly at start-of-line so TCP splits mid-JSON
+                        // (e.g. `:"hello"}}`) are NEVER misclassified as SSE comments.
+                        if this.cfg.keepalive_min_interval_secs > 0
+                            && this.at_line_start
+                            && is_pure_sse_keepalive(&chunk)
                         {
                             let now = Instant::now();
                             let min_gap = Duration::from_secs(this.cfg.keepalive_min_interval_secs);
@@ -111,6 +122,8 @@ impl Body for SseCoalescerBody {
                             }
                             this.last_keepalive_forwarded = Some(now);
                         }
+
+                        this.at_line_start = chunk.ends_with(b"\n");
 
                         // First chunk ALWAYS flushes at 0ms for zero TTFT latency!
                         if !this.first_chunk_emitted {
@@ -143,7 +156,8 @@ impl Body for SseCoalescerBody {
                     }
                     Err(non_data_frame) => {
                         if !this.buf.is_empty() {
-                            // Flush buffered data before forwarding trailers.
+                            // Flush buffered data first, then emit the preserved trailer frame next.
+                            this.pending_frame = Some(non_data_frame);
                             let out = this.take_flush();
                             return Poll::Ready(Some(Ok(Frame::data(out))));
                         }
@@ -179,8 +193,11 @@ impl Body for SseCoalescerBody {
 }
 
 /// Detect pure SSE comment heartbeat chunks (e.g. `: keep-alive\n\n` or `: ping\n\n`)
-/// containing zero `data:` or `event:` payloads.
+/// containing zero `data:` or `event:` payloads and ending on a complete SSE event boundary.
 pub fn is_pure_sse_keepalive(chunk: &[u8]) -> bool {
+    if !(chunk.ends_with(b"\n\n") || chunk.ends_with(b"\r\n\r\n")) {
+        return false;
+    }
     let Ok(s) = std::str::from_utf8(chunk) else {
         return false;
     };
@@ -305,5 +322,63 @@ mod tests {
         // Redundant keepalive heartbeats throttled down to 1!
         assert_eq!(text.matches(": keep-alive").count(), 1);
         assert_eq!(text.matches(": ping").count(), 0);
+    }
+
+    #[tokio::test]
+    async fn preserves_mid_json_colon_split_and_trailers() {
+        use http::HeaderMap;
+        use http::header::{HeaderName, HeaderValue};
+
+        let (tx, rx) = mpsc::channel(16);
+        let mut body = SseCoalescerBody::wrap(
+            channel_body(rx),
+            SseCoalesceConfig {
+                max_delay_ms: 40,
+                max_bytes: 4096,
+                keepalive_min_interval_secs: 60,
+            },
+        );
+
+        let producer = tokio::spawn(async move {
+            tx.send(Ok(Frame::data(Bytes::from_static(b": keep-alive\n\n"))))
+                .await
+                .unwrap();
+            // Simulate a TCP read split right before `:` inside JSON payload!
+            tx.send(Ok(Frame::data(Bytes::from_static(
+                b"data: {\"delta\":{\"content\"",
+            ))))
+            .await
+            .unwrap();
+            tx.send(Ok(Frame::data(Bytes::from_static(b":\"hello\"}}\n\n"))))
+                .await
+                .unwrap();
+            let mut tr = HeaderMap::new();
+            tr.insert(
+                HeaderName::from_static("x-test-trailer"),
+                HeaderValue::from_static("ok"),
+            );
+            tx.send(Ok(Frame::trailers(tr))).await.unwrap();
+        });
+
+        let mut bytes = Vec::new();
+        let mut saw_trailer = false;
+        while let Some(res) = body.frame().await {
+            let f = res.unwrap();
+            if let Some(d) = f.data_ref() {
+                assert!(!saw_trailer);
+                bytes.extend_from_slice(d);
+            } else if let Some(t) = f.trailers_ref() {
+                assert_eq!(t.get("x-test-trailer").unwrap(), "ok");
+                saw_trailer = true;
+            }
+        }
+        producer.await.unwrap();
+
+        let text = String::from_utf8(bytes).unwrap();
+        assert!(
+            text.contains("data: {\"delta\":{\"content\":\"hello\"}}\n\n"),
+            "mid-JSON colon split must NEVER be dropped as keepalive: {text:?}"
+        );
+        assert!(saw_trailer, "trailer must be preserved after buffered data");
     }
 }

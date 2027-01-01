@@ -24,6 +24,11 @@ pub const X_VG_ACK_BASE: &str = "x-vg-ack-base";
 pub const X_VG_ACK_BLOBS: &str = "x-vg-ack-blobs";
 pub const X_VG_ACK_CHUNKS: &str = "x-vg-ack-chunks";
 pub const X_VG_MISSING_CHUNKS: &str = "x-vg-missing-chunks";
+/// Preserves the original downstream `Host` header across HTTP/2 `origin_link_h2` where
+/// `:authority` targets the Origin server address instead of the virtual host.
+pub const X_VG_ORIG_HOST: &str = "x-vg-orig-host";
+/// Compact 3-byte value for `X-VG-Ack-Chunks` confirming all inline chunks were cached on Origin.
+pub const X_VG_ACK_CHUNKS_ALL: &str = "all";
 
 /// Fail-Closed custom Content-Encoding variants used between Edge and Origin.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -95,6 +100,29 @@ impl VgEncoding {
             "x-vg-skel+cdc+zstd" => Ok(Some(VgEncoding::XvgSkelCdcZstd)),
             _ => Err(ProtoError::UnsupportedVgEncoding(trimmed.to_string())),
         }
+    }
+
+    /// Inspect ALL `Content-Encoding` header lines (RFC 9110 allows repeated lines) so a split
+    /// `Content-Encoding: gzip` + `Content-Encoding: x-vg-zstd` pair cannot bypass Fail-Closed 415.
+    pub fn parse_headers(headers: &HeaderMap) -> Result<Option<Self>, ProtoError> {
+        let mut combined = String::new();
+        for val in headers.get_all(http::header::CONTENT_ENCODING) {
+            let Ok(s) = val.to_str() else {
+                continue;
+            };
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if !combined.is_empty() {
+                combined.push_str(", ");
+            }
+            combined.push_str(trimmed);
+        }
+        if combined.is_empty() {
+            return Ok(None);
+        }
+        Self::parse_header_value(&combined)
     }
 
     pub const fn has_skeleton(self) -> bool {
@@ -191,6 +219,10 @@ pub struct RespPref {
     pub encoding: RespEncoding,
     pub dict: Option<String>,
     pub batch: Option<(u32, usize)>,
+    /// Optional SSE keepalive comment throttling interval in seconds (`;ka=<secs>`).
+    pub keepalive_secs: Option<u64>,
+    /// When `true` (`;cack=1`), Origin may emit 3-byte `X-VG-Ack-Chunks: all` instead of hex list.
+    pub compact_ack: bool,
 }
 
 impl Default for RespPref {
@@ -199,6 +231,8 @@ impl Default for RespPref {
             encoding: RespEncoding::Raw,
             dict: None,
             batch: None,
+            keepalive_secs: None,
+            compact_ack: false,
         }
     }
 }
@@ -213,6 +247,8 @@ impl RespPref {
             encoding: RespEncoding::Gzip(level),
             dict: None,
             batch: None,
+            keepalive_secs: None,
+            compact_ack: false,
         }
     }
 
@@ -221,6 +257,8 @@ impl RespPref {
             encoding: RespEncoding::Zstd(level),
             dict: None,
             batch: None,
+            keepalive_secs: None,
+            compact_ack: false,
         }
     }
 
@@ -262,6 +300,8 @@ impl RespPref {
 
         let mut dict = None;
         let mut batch = None;
+        let mut keepalive_secs = None;
+        let mut compact_ack = false;
         for param in parts {
             let Some((k, v)) = param.split_once('=') else {
                 continue;
@@ -281,6 +321,14 @@ impl RespPref {
                         batch = Some((ms, bytes));
                     }
                 }
+                "ka" => {
+                    if let Ok(secs) = v.trim().parse::<u64>() {
+                        keepalive_secs = Some(secs);
+                    }
+                }
+                "cack" => {
+                    compact_ack = v.trim() == "1" || v.trim().eq_ignore_ascii_case("true");
+                }
                 _ => {}
             }
         }
@@ -289,6 +337,8 @@ impl RespPref {
             encoding,
             dict,
             batch,
+            keepalive_secs,
+            compact_ack,
         })
     }
 }
@@ -306,6 +356,14 @@ impl fmt::Display for RespPref {
         }
         if let Some((ms, bytes)) = self.batch {
             write!(f, ";batch={ms},{bytes}")?;
+        }
+        if let Some(ka) = self.keepalive_secs
+            && ka > 0
+        {
+            write!(f, ";ka={ka}")?;
+        }
+        if self.compact_ack {
+            f.write_str(";cack=1")?;
         }
         Ok(())
     }
@@ -350,6 +408,26 @@ pub fn decode_sha256_hex(raw: &str) -> Result<[u8; 32], ProtoError> {
     Ok(out)
 }
 
+/// Extract API key query parameter (e.g. Google Gemini `?key=AIza...` or `?api_key=...`)
+/// from a raw URI / path-and-query string without logging or mutating it.
+pub fn extract_query_api_key(raw_uri: &str) -> Option<&str> {
+    let query = raw_uri.split_once('?')?.1;
+    let query = query.split('#').next().unwrap_or(query);
+    for pair in query.split('&') {
+        if let Some((k, v)) = pair.split_once('=') {
+            let key_name = k.trim();
+            let val = v.trim();
+            if !val.is_empty()
+                && (key_name.eq_ignore_ascii_case("key")
+                    || key_name.eq_ignore_ascii_case("api_key"))
+            {
+                return Some(val);
+            }
+        }
+    }
+    None
+}
+
 /// Derive a fixed 8-byte tenant isolation key from credential headers.
 ///
 /// Supports OpenAI (`Authorization`), Anthropic (`x-api-key`), and Gemini (`x-goog-api-key`).
@@ -368,6 +446,25 @@ pub fn tenant_scope_from_headers(headers: &HeaderMap) -> [u8; 8] {
         return [0u8; 8];
     }
     let full = compute_sha256(bytes);
+    let mut scope = [0u8; 8];
+    scope.copy_from_slice(&full[..8]);
+    scope
+}
+
+/// Derive a fixed 8-byte tenant isolation key from both headers AND URI query parameters
+/// (supporting Gemini `?key=AIza...` so query-authenticated tenants stay strictly isolated).
+pub fn tenant_scope_from_request(headers: &HeaderMap, raw_uri: &str) -> [u8; 8] {
+    let hdr_scope = tenant_scope_from_headers(headers);
+    if hdr_scope != [0u8; 8] {
+        return hdr_scope;
+    }
+    let Some(qkey) = extract_query_api_key(raw_uri) else {
+        return [0u8; 8];
+    };
+    let mut hasher = Sha256::new();
+    hasher.update(b"qkey:");
+    hasher.update(qkey.as_bytes());
+    let full = hasher.finalize();
     let mut scope = [0u8; 8];
     scope.copy_from_slice(&full[..8]);
     scope
@@ -434,5 +531,40 @@ mod tests {
             tenant_scope_from_headers(&h2)
         );
         assert_eq!(tenant_scope_from_headers(&h3), [0u8; 8]);
+
+        // Gemini query-string `?key=` tenants must stay strictly isolated from each other and anon!
+        let g1 = tenant_scope_from_request(
+            &h3,
+            "/v1beta/models/gemini:streamGenerateContent?alt=sse&key=AIzaTenantOne",
+        );
+        let g2 = tenant_scope_from_request(
+            &h3,
+            "/v1beta/models/gemini:streamGenerateContent?key=AIzaTenantTwo&alt=sse",
+        );
+        assert_ne!(g1, [0u8; 8]);
+        assert_ne!(g2, [0u8; 8]);
+        assert_ne!(g1, g2);
+    }
+
+    #[test]
+    fn split_content_encoding_lines_fail_closed() {
+        let mut h = HeaderMap::new();
+        h.append(
+            http::header::CONTENT_ENCODING,
+            HeaderValue::from_static("gzip"),
+        );
+        h.append(
+            http::header::CONTENT_ENCODING,
+            HeaderValue::from_static("x-vg-zstd"),
+        );
+        assert!(VgEncoding::parse_headers(&h).is_err());
+
+        let p = RespPref::parse("zstd:1;dict=sse-v1;batch=12,1536;ka=20;cack=1").unwrap();
+        assert_eq!(p.keepalive_secs, Some(20));
+        assert!(p.compact_ack);
+        assert_eq!(
+            p.to_string(),
+            "zstd:1;dict=sse-v1;batch=12,1536;ka=20;cack=1"
+        );
     }
 }

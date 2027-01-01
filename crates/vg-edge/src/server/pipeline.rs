@@ -10,17 +10,20 @@ use hyper::body::Incoming;
 use tracing::warn;
 use ulid::Ulid;
 use vg_cache::extract_session_key;
-use vg_codec::{BodyStore, CodecError, CompressOutcome, SkeletonPlan, strip_blobs};
+use vg_codec::{
+    BodyStore, BodyWriter, CdcConfig, CodecError, CompressOutcome, SkeletonPlan, encode_cdc_packet,
+    strip_blobs,
+};
 use vg_proto::{
     BlobSpan, NegotiatedCaps, NodeStatus, OriginTransportMode, RetryReason, VgEncoding,
-    compute_sha256, strip_vg_headers, tenant_scope_from_headers,
+    compute_sha256, strip_vg_headers, tenant_scope_from_request,
 };
-use vg_sse::{BoxedBody, ReturnDecision, boxed_incoming};
+use vg_sse::{BoxedBody, ReturnDecision, boxed_incoming, decode_client_body_bounded};
 
 use crate::origin_pool::OriginTarget;
-use crate::telemetry::key_fingerprint_from_headers;
+use crate::telemetry::key_fingerprint_from_request;
 
-use super::compress::{EncodedAttempt, prepare_compressed_attempt};
+use super::compress::{EncodedAttempt, compress_scanned_request, scan_and_probe_blobs};
 use super::forward::{
     OriginCallError, OriginResponse, forward_passthrough_bytes_with_failover,
     forward_passthrough_with_failover, json_response, read_into_store,
@@ -60,10 +63,15 @@ pub(super) async fn handle_request(
     strip_vg_headers(&mut parts.headers);
     strip_hop_by_hop(&mut parts.headers);
 
-    let tenant_scope = tenant_scope_from_headers(&parts.headers);
+    let raw_pq = parts
+        .uri
+        .path_and_query()
+        .map_or("/", |pq| pq.as_str())
+        .to_string();
+    let tenant_scope = tenant_scope_from_request(&parts.headers, &raw_pq);
     let session_key = extract_session_key(
         &parts.headers,
-        parts.uri.path(),
+        &raw_pq,
         &state.config.limits.session_headers,
     );
     let pool = state.pool.load();
@@ -78,13 +86,14 @@ pub(super) async fn handle_request(
         &caps.resp_dicts,
         caps.sse_microbatch,
     );
+    return_decision.resp_pref.compact_ack = caps.compact_chunk_ack;
     let req_id = Ulid::generate().to_string();
 
     let mut trace = TraceContext {
         req_id: req_id.clone(),
         method: parts.method.to_string(),
         path: parts.uri.path().to_string(),
-        key_fp: key_fingerprint_from_headers(&parts.headers),
+        key_fp: key_fingerprint_from_request(&parts.headers, &raw_pq),
         ua: parts
             .headers
             .get(USER_AGENT)
@@ -112,15 +121,31 @@ pub(super) async fn handle_request(
         concurrent_inflight: prev_inflight > 0,
         is_multiplexed: target.transport != OriginTransportMode::Http1,
         quic_stats_before: None,
+        pending_inline_chunks: Vec::new(),
     };
 
     let bypass_active = policy.bypass_all || state.local_bypass_override.load(Ordering::Acquire);
     let is_write_method = matches!(parts.method, Method::POST | Method::PUT | Method::PATCH);
-    let has_client_content_encoding = parts
+    let client_ce_tokens: Vec<String> = parts
         .headers
-        .get(CONTENT_ENCODING)
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|v| !v.trim().is_empty() && !v.trim().eq_ignore_ascii_case("identity"));
+        .get_all(CONTENT_ENCODING)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|s| s.split(','))
+        .map(|t| t.trim().to_ascii_lowercase())
+        .filter(|t| !t.is_empty() && t != "identity")
+        .collect();
+    let has_client_content_encoding = !client_ce_tokens.is_empty();
+    let decode_client_ce: Option<String> = if client_ce_tokens.len() == 1
+        && state.config.limits.decode_client_encoding
+        && matches!(
+            client_ce_tokens[0].as_str(),
+            "gzip" | "x-gzip" | "zstd" | "br"
+        ) {
+        Some(client_ce_tokens[0].clone())
+    } else {
+        None
+    };
 
     let known_content_len = parts
         .headers
@@ -132,8 +157,8 @@ pub(super) async fn handle_request(
     let skip_compression = bypass_active
         || !caps.protocol_compatible
         || !is_write_method
-        || (has_client_content_encoding && !state.config.limits.decode_client_encoding)
-        || known_content_len.is_some_and(|len| len < min_compress);
+        || (has_client_content_encoding && decode_client_ce.is_none())
+        || (decode_client_ce.is_none() && known_content_len.is_some_and(|len| len < min_compress));
 
     if skip_compression {
         let len = known_content_len.unwrap_or(0) as u64;
@@ -167,10 +192,10 @@ pub(super) async fn handle_request(
     let spill_dir = state.config.node.state_dir.join("spill");
 
     let t_read = Instant::now();
-    let body_store = match read_into_store(
+    let mut body_store = match read_into_store(
         incoming,
         Arc::clone(&state.inflight_budget),
-        spill_dir,
+        spill_dir.clone(),
         spill_threshold,
         max_body_bytes,
     )
@@ -188,6 +213,123 @@ pub(super) async fn handle_request(
         }
     };
     trace.read_body_ms = t_read.elapsed().as_secs_f64() * 1000.0;
+
+    // Optional bounded inflation when client sends `Content-Encoding: gzip|zstd|br`
+    // and `limits.decode_client_encoding = true`, enabling L1/L2 dedup across turns.
+    if let Some(enc) = decode_client_ce {
+        let compressed_bytes = match body_store.to_bytes() {
+            Ok(b) => b,
+            Err(e) => return simple_response(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+        };
+        let enc_clone = enc.clone();
+        let decode_res = tokio::task::spawn_blocking(move || {
+            decode_client_body_bounded(&enc_clone, &compressed_bytes, max_body_bytes)
+        })
+        .await;
+        match decode_res {
+            Ok(Ok(Some(inflated))) => {
+                if inflated.len() < min_compress {
+                    trace.raw_up_bytes = body_store.len() as u64;
+                    trace.wire_up_bytes = body_store.len() as u64;
+                    state
+                        .metrics
+                        .passthrough_total
+                        .fetch_add(1, Ordering::Relaxed);
+                    return passthrough_stored_body(
+                        &state,
+                        &candidates,
+                        parts,
+                        &body_store,
+                        &return_decision,
+                        &req_id,
+                        trace,
+                    )
+                    .await;
+                }
+                drop(body_store);
+                let mut writer = BodyWriter::new(
+                    Arc::clone(&state.inflight_budget),
+                    &spill_dir,
+                    spill_threshold,
+                    max_body_bytes,
+                );
+                if let Err(e) = writer.write_chunk(&inflated) {
+                    return match e {
+                        CodecError::PayloadTooLarge { .. } => simple_response(
+                            StatusCode::PAYLOAD_TOO_LARGE,
+                            "decoded request body too large",
+                        ),
+                        other => {
+                            simple_response(StatusCode::INTERNAL_SERVER_ERROR, &other.to_string())
+                        }
+                    };
+                }
+                body_store = match writer.finish() {
+                    Ok(store) => store,
+                    Err(e) => {
+                        return simple_response(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string());
+                    }
+                };
+                parts.headers.remove(CONTENT_ENCODING);
+                if let Ok(hv) = HeaderValue::from_str(&inflated.len().to_string()) {
+                    parts.headers.insert(CONTENT_LENGTH, hv);
+                }
+            }
+            Ok(Ok(None)) => {
+                trace.raw_up_bytes = body_store.len() as u64;
+                trace.wire_up_bytes = body_store.len() as u64;
+                state
+                    .metrics
+                    .passthrough_total
+                    .fetch_add(1, Ordering::Relaxed);
+                return passthrough_stored_body(
+                    &state,
+                    &candidates,
+                    parts,
+                    &body_store,
+                    &return_decision,
+                    &req_id,
+                    trace,
+                )
+                .await;
+            }
+            Ok(Err(e)) => {
+                if e.to_string().contains("exceeds") {
+                    return simple_response(
+                        StatusCode::PAYLOAD_TOO_LARGE,
+                        "decoded client request body exceeds limit",
+                    );
+                }
+                warn!(
+                    encoding = %enc,
+                    error = %e,
+                    "Failed decoding client Content-Encoding; passing through untouched"
+                );
+                trace.raw_up_bytes = body_store.len() as u64;
+                trace.wire_up_bytes = body_store.len() as u64;
+                state
+                    .metrics
+                    .passthrough_total
+                    .fetch_add(1, Ordering::Relaxed);
+                return passthrough_stored_body(
+                    &state,
+                    &candidates,
+                    parts,
+                    &body_store,
+                    &return_decision,
+                    &req_id,
+                    trace,
+                )
+                .await;
+            }
+            Err(e) => {
+                return simple_response(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    &format!("client decode task failed: {e}"),
+                );
+            }
+        }
+    }
 
     if body_store.len() < min_compress {
         trace.raw_up_bytes = body_store.len() as u64;
@@ -215,6 +357,31 @@ pub(super) async fn handle_request(
         .map(str::to_string);
     let allow_delta_for_key = !policy.is_delta_disabled(&parts.headers);
 
+    let raw_bytes = match body_store.to_bytes() {
+        Ok(b) => b,
+        Err(e) => return simple_response(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+    };
+    let raw_len = raw_bytes.len();
+    trace.raw_up_bytes = raw_len as u64;
+
+    // Phase 1: SHA-256 + L1 blob scan + optional `HasBlobs` network pre-probe runs
+    // WITHOUT holding a `zstd_pool` CPU slot so network RTTs never starve compression.
+    let scanned = match scan_and_probe_blobs(
+        &state,
+        &target,
+        raw_bytes,
+        content_type,
+        tenant_scope,
+        &caps,
+    )
+    .await
+    {
+        Ok(s) => s,
+        Err(e) => return simple_response(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+    };
+    trace.blob_scan_ms = scanned.blob_scan_ms;
+
+    // Phase 2: Acquire bounded CPU concurrency permit ONLY for skeleton/FastCDC/Zstd encoding.
     let permit = match state.zstd_pool.acquire_compress_slot().await {
         Ok(p) => p,
         Err(CodecError::QueueTimeout { timeout_ms }) => {
@@ -254,18 +421,10 @@ pub(super) async fn handle_request(
         Err(e) => return simple_response(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
     };
 
-    let raw_bytes = match body_store.to_bytes() {
-        Ok(b) => b,
-        Err(e) => return simple_response(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
-    };
-    let raw_len = raw_bytes.len();
-    trace.raw_up_bytes = raw_len as u64;
-
-    let prepared = match prepare_compressed_attempt(
+    let prepared = match compress_scanned_request(
         &state,
         &target,
-        raw_bytes,
-        content_type,
+        scanned,
         tenant_scope,
         session_key.clone(),
         &caps,
@@ -386,7 +545,10 @@ pub(super) async fn handle_request(
         .await;
     }
 
-    if resp.status == StatusCode::UNSUPPORTED_MEDIA_TYPE {
+    // Only treat `415 Unsupported Media Type` as VeloGate protocol incompatibility when Origin
+    // did NOT decode our payload (`ack_base.is_none()`). If `ack_base` is present, Origin decoded
+    // our `x-vg-*` body cleanly and the upstream AI gateway returned a legitimate business `415`.
+    if resp.status == StatusCode::UNSUPPORTED_MEDIA_TYPE && resp.ack_base.is_none() {
         return handle_415_fallback(
             &state,
             &target,
@@ -588,6 +750,7 @@ fn record_attempt_metrics(state: &EdgeState, attempt: &EncodedAttempt, trace: &m
     trace.blob_saved_bytes = blob_saved;
     trace.mode = attempt.encoding.as_str().to_string();
     trace.wire_up_bytes = attempt.wire_payload.len() as u64;
+    trace.pending_inline_chunks = attempt.cdc_inline_hashes.clone();
     state
         .metrics
         .wire_up_bytes
@@ -640,19 +803,20 @@ async fn failover_to_alt_origins(
             .origin_failover_total
             .fetch_add(1, Ordering::Relaxed);
         let alt_caps = alt.caps.current();
-        let alt_return = policy.return_policy.decide_with_caps(
+        let mut alt_return = policy.return_policy.decide_with_caps(
             state.config.node.billing_mode,
             &parts.headers,
             &alt_caps.resp_dicts,
             alt_caps.sse_microbatch,
         );
+        alt_return.resp_pref.compact_ack = alt_caps.compact_chunk_ack;
         let alt_req_id = Ulid::generate().to_string();
         trace.socket_monitor = Arc::clone(&alt.socket_monitor);
         trace.tcp_before = alt.socket_monitor.sample_latest();
         trace.connects_before = alt.socket_monitor.connect_count();
         trace.is_multiplexed = alt.transport != OriginTransportMode::Http1;
 
-        let res = if let Some(ref zbytes) = failover_zstd
+        let (res, alt_wire_len) = if let Some(ref zbytes) = failover_zstd
             && alt_caps.protocol_compatible
         {
             let failover_attempt = EncodedAttempt {
@@ -660,6 +824,7 @@ async fn failover_to_alt_origins(
                 wire_payload: zbytes.clone(),
                 base_sha256: None,
                 cdc_referenced_hashes: Vec::new(),
+                cdc_inline_hashes: Vec::new(),
                 cdc_hit_chunks: 0,
                 plan: SkeletonPlan {
                     stripped_spans: Vec::new(),
@@ -670,34 +835,52 @@ async fn failover_to_alt_origins(
                     canonical_skel_sha256: attempt.plan.canonical_skel_sha256,
                 },
             };
-            send_vg_request_to_target(
-                state,
-                alt,
-                parts,
-                &failover_attempt,
-                body_sha256,
-                &alt_caps,
-                &alt_return,
-                &alt_req_id,
+            let zlen = zbytes.len() as u64;
+            (
+                send_vg_request_to_target(
+                    state,
+                    alt,
+                    parts,
+                    &failover_attempt,
+                    body_sha256,
+                    &alt_caps,
+                    &alt_return,
+                    &alt_req_id,
+                )
+                .await,
+                zlen,
             )
-            .await
         } else {
-            send_passthrough_bytes_to_target(
-                state,
-                alt,
-                parts.clone(),
-                fallback_raw.clone(),
-                &alt_caps,
-                &alt_return,
-                &alt_req_id,
+            let rlen = fallback_raw.len() as u64;
+            (
+                send_passthrough_bytes_to_target(
+                    state,
+                    alt,
+                    parts.clone(),
+                    fallback_raw.clone(),
+                    &alt_caps,
+                    &alt_return,
+                    &alt_req_id,
+                )
+                .await,
+                rlen,
             )
-            .await
         };
 
         match res {
             Ok(ok_resp) => {
                 alt.mark_success();
+                trace.req_id = alt_req_id;
                 trace.mode = format!("{}(failover)", trace.mode);
+                trace.is_delta = false;
+                trace.is_blob = false;
+                trace.blob_saved_bytes = 0;
+                trace.pending_inline_chunks.clear();
+                trace.wire_up_bytes = trace.wire_up_bytes.saturating_add(alt_wire_len);
+                state
+                    .metrics
+                    .wire_up_bytes
+                    .fetch_add(alt_wire_len, Ordering::Relaxed);
                 return Ok((ok_resp, Arc::clone(alt), alt_caps, alt_return));
             }
             Err(e) => {
@@ -749,20 +932,77 @@ async fn handle_conflict_retry(
         Err(e) => return simple_response(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
     };
 
+    // Surgical 409 retries preserve surviving Origin cache entries instead of re-uploading full bodies:
+    // 1) MissingBase on XvgSkelDeltaZstd -> XvgSkelZstd (preserves multi-MB stripped blobs!)
+    // 2) MissingBlob with partial survivors -> partial XvgSkelZstd
+    // 3) MissingChunk with partial survivors -> partial Xvg[Skel]CdcZstd (preserves surviving chunks & blobs!)
+    let use_skel_base_retry = retry_reason == RetryReason::MissingBase
+        && attempt.encoding == VgEncoding::XvgSkelDeltaZstd
+        && !attempt.plan.stripped_spans.is_empty()
+        && caps.encodings.contains(&VgEncoding::XvgSkelZstd);
+
     let use_partial_blob_retry = retry_reason == RetryReason::MissingBlob
         && caps.missing_blob_retry
         && !missing_indices.is_empty()
         && attempt.plan.stripped_spans.len() > 1
         && missing_indices.len() < attempt.plan.stripped_spans.len();
 
-    let fallback_attempt = if use_partial_blob_retry {
+    let use_partial_cdc_retry = retry_reason == RetryReason::MissingChunk
+        && attempt.encoding.has_cdc()
+        && !missing_indices.is_empty()
+        && missing_indices.len() < attempt.cdc_referenced_hashes.len();
+
+    let mut used_surgical_retry = false;
+    let surgical_attempt = if use_skel_base_retry {
+        match build_skel_base_retry_attempt(state, attempt).await {
+            Ok(a) => {
+                used_surgical_retry = true;
+                trace.is_delta = false;
+                trace.blob_saved_bytes = a.plan.stripped_spans.iter().map(|s| s.len as u64).sum();
+                trace.is_blob = trace.blob_saved_bytes > 0;
+                trace.pending_inline_chunks.clear();
+                Some(a)
+            }
+            Err(resp) => return resp,
+        }
+    } else if use_partial_blob_retry {
         match build_partial_blob_retry_attempt(state, attempt, &fallback_raw, &missing_indices)
             .await
         {
-            Ok(a) => a,
+            Ok(a) => {
+                used_surgical_retry = true;
+                trace.is_delta = false;
+                trace.blob_saved_bytes = a.plan.stripped_spans.iter().map(|s| s.len as u64).sum();
+                trace.is_blob = trace.blob_saved_bytes > 0;
+                trace.pending_inline_chunks.clear();
+                Some(a)
+            }
+            Err(resp) => return resp,
+        }
+    } else if use_partial_cdc_retry {
+        match build_partial_cdc_retry_attempt(state, target, attempt, tenant_scope).await {
+            Ok(Some(a)) => {
+                used_surgical_retry = true;
+                trace.is_delta = a.cdc_hit_chunks > 0;
+                trace.blob_saved_bytes = a.plan.stripped_spans.iter().map(|s| s.len as u64).sum();
+                trace.is_blob = trace.blob_saved_bytes > 0;
+                trace.pending_inline_chunks = a.cdc_inline_hashes.clone();
+                Some(a)
+            }
+            Ok(None) => None,
             Err(resp) => return resp,
         }
     } else {
+        None
+    };
+
+    let fallback_attempt = if let Some(a) = surgical_attempt {
+        a
+    } else {
+        trace.is_delta = false;
+        trace.is_blob = false;
+        trace.blob_saved_bytes = 0;
+        trace.pending_inline_chunks.clear();
         let pool_ref = Arc::clone(&state.zstd_pool);
         let raw_clone = fallback_raw.clone();
         let compressed = match tokio::task::spawn_blocking(move || {
@@ -783,11 +1023,12 @@ async fn handle_conflict_retry(
             wire_payload: compressed,
             base_sha256: None,
             cdc_referenced_hashes: Vec::new(),
+            cdc_inline_hashes: Vec::new(),
             cdc_hit_chunks: 0,
             plan: SkeletonPlan {
                 stripped_spans: Vec::new(),
-                new_spans: all_scanned_spans,
-                wire_body: fallback_raw,
+                new_spans: all_scanned_spans.clone(),
+                wire_body: fallback_raw.clone(),
                 wire_sha256: body_sha256,
                 canonical_skeleton: Bytes::new(),
                 canonical_skel_sha256: attempt.plan.canonical_skel_sha256,
@@ -795,6 +1036,7 @@ async fn handle_conflict_retry(
         }
     };
 
+    trace.mode = fallback_attempt.encoding.as_str().to_string();
     trace.wire_up_bytes += fallback_attempt.wire_payload.len() as u64;
     state.metrics.wire_up_bytes.fetch_add(
         fallback_attempt.wire_payload.len() as u64,
@@ -802,7 +1044,8 @@ async fn handle_conflict_retry(
     );
 
     let retry_req_id = Ulid::generate().to_string();
-    let retry_resp = match send_vg_request_to_target(
+    trace.req_id = retry_req_id.clone();
+    let mut retry_resp = match send_vg_request_to_target(
         state,
         target,
         parts,
@@ -817,6 +1060,82 @@ async fn handle_conflict_retry(
         Ok(r) => r,
         Err(err) => return err.into_http_response(),
     };
+
+    // Safety net: if any surgical retry hits a second 409 (e.g. Origin restarted or evicted
+    // another cache layer mid-retry), fall back to a self-contained whole-body XvgZstd attempt
+    // so internal 409 never leaks to the client.
+    if used_surgical_retry
+        && retry_resp.status == StatusCode::CONFLICT
+        && let Some(second_reason) = retry_resp.retry_reason
+    {
+        invalidate_stale_caches(
+            state,
+            target,
+            &fallback_attempt,
+            tenant_scope,
+            second_reason,
+            &retry_resp.missing_indices,
+        );
+        trace.is_delta = false;
+        trace.is_blob = false;
+        trace.blob_saved_bytes = 0;
+        trace.pending_inline_chunks.clear();
+        let pool_ref = Arc::clone(&state.zstd_pool);
+        let raw_clone = fallback_raw.clone();
+        let compressed = match tokio::task::spawn_blocking(move || {
+            pool_ref.compress_sync(&raw_clone, None, false)
+        })
+        .await
+        {
+            Ok(Ok(CompressOutcome::Compressed(z))) => z,
+            _ => {
+                return simple_response(
+                    StatusCode::BAD_GATEWAY,
+                    "failed to build second 409 fallback payload",
+                );
+            }
+        };
+        let full_attempt = EncodedAttempt {
+            encoding: VgEncoding::XvgZstd,
+            wire_payload: compressed,
+            base_sha256: None,
+            cdc_referenced_hashes: Vec::new(),
+            cdc_inline_hashes: Vec::new(),
+            cdc_hit_chunks: 0,
+            plan: SkeletonPlan {
+                stripped_spans: Vec::new(),
+                new_spans: all_scanned_spans,
+                wire_body: fallback_raw,
+                wire_sha256: body_sha256,
+                canonical_skeleton: Bytes::new(),
+                canonical_skel_sha256: attempt.plan.canonical_skel_sha256,
+            },
+        };
+        trace.mode = full_attempt.encoding.as_str().to_string();
+        trace.wire_up_bytes += full_attempt.wire_payload.len() as u64;
+        state
+            .metrics
+            .wire_up_bytes
+            .fetch_add(full_attempt.wire_payload.len() as u64, Ordering::Relaxed);
+        let final_req_id = Ulid::generate().to_string();
+        trace.req_id = final_req_id.clone();
+        retry_resp = match send_vg_request_to_target(
+            state,
+            target,
+            parts,
+            &full_attempt,
+            body_sha256,
+            caps,
+            return_decision,
+            &final_req_id,
+        )
+        .await
+        {
+            Ok(r) => r,
+            Err(err) => return err.into_http_response(),
+        };
+    }
+
     trace.origin_ttfb_ms = t_origin.elapsed().as_secs_f64() * 1000.0;
     trace.is_multiplexed = retry_resp.is_multiplexed;
     trace.quic_stats_before = retry_resp.quic_stats_before;
@@ -841,7 +1160,9 @@ fn invalidate_stale_caches(
     match retry_reason {
         RetryReason::MissingBase => {
             if let Some(base_sha) = attempt.base_sha256 {
-                state.base_cache.evict(tenant_scope, base_sha);
+                state
+                    .base_cache
+                    .evict_for_origin(&target.id, tenant_scope, base_sha);
             }
         }
         RetryReason::MissingBlob => {
@@ -876,7 +1197,9 @@ fn invalidate_stale_caches(
         }
         RetryReason::HashMismatch => {
             if let Some(base_sha) = attempt.base_sha256 {
-                state.base_cache.evict(tenant_scope, base_sha);
+                state
+                    .base_cache
+                    .evict_for_origin(&target.id, tenant_scope, base_sha);
             }
             for span in &attempt.plan.stripped_spans {
                 state
@@ -887,6 +1210,86 @@ fn invalidate_stale_caches(
                 state.chunk_index.invalidate(&target.id, tenant_scope, *sha);
             }
         }
+    }
+}
+
+async fn build_skel_base_retry_attempt(
+    state: &EdgeState,
+    attempt: &EncodedAttempt,
+) -> Result<EncodedAttempt, Response<BoxedBody>> {
+    let pool_ref = Arc::clone(&state.zstd_pool);
+    let skel_for_zstd = attempt.plan.wire_body.clone();
+    let compressed = match tokio::task::spawn_blocking(move || {
+        pool_ref.compress_sync(&skel_for_zstd, None, false)
+    })
+    .await
+    {
+        Ok(Ok(CompressOutcome::Compressed(z))) => z,
+        _ => {
+            return Err(simple_response(
+                StatusCode::BAD_GATEWAY,
+                "failed to build missing-base skeleton retry payload",
+            ));
+        }
+    };
+    Ok(EncodedAttempt {
+        encoding: VgEncoding::XvgSkelZstd,
+        wire_payload: compressed,
+        base_sha256: None,
+        cdc_referenced_hashes: Vec::new(),
+        cdc_inline_hashes: Vec::new(),
+        cdc_hit_chunks: 0,
+        plan: attempt.plan.clone(),
+    })
+}
+
+async fn build_partial_cdc_retry_attempt(
+    state: &EdgeState,
+    target: &OriginTarget,
+    attempt: &EncodedAttempt,
+    tenant_scope: [u8; 8],
+) -> Result<Option<EncodedAttempt>, Response<BoxedBody>> {
+    let chunk_index = Arc::clone(&state.chunk_index);
+    let pool_ref = Arc::clone(&state.zstd_pool);
+    let origin_id = Arc::clone(&target.id);
+    let wire_body = attempt.plan.wire_body.clone();
+    let encoding = attempt.encoding;
+    let plan = attempt.plan.clone();
+    let cdc_cfg = CdcConfig::clamped(
+        state.config.limits.fastcdc_min_chunk,
+        state.config.limits.fastcdc_avg_chunk,
+        state.config.limits.fastcdc_max_chunk,
+    );
+
+    let res = tokio::task::spawn_blocking(move || -> Result<Option<EncodedAttempt>, CodecError> {
+        let cdc_plan = encode_cdc_packet(&wire_body, cdc_cfg, |sha| {
+            chunk_index.is_acked(&origin_id, tenant_scope, *sha)
+        })?;
+        if cdc_plan.hit_chunks == 0 {
+            return Ok(None);
+        }
+        let compressed = match pool_ref.compress_sync(&cdc_plan.packet_bytes, None, false)? {
+            CompressOutcome::Compressed(z) => z,
+            CompressOutcome::NegativeRatio => return Ok(None),
+        };
+        Ok(Some(EncodedAttempt {
+            encoding,
+            wire_payload: compressed,
+            base_sha256: None,
+            cdc_referenced_hashes: cdc_plan.referenced_hashes,
+            cdc_inline_hashes: cdc_plan.inline_hashes,
+            cdc_hit_chunks: cdc_plan.hit_chunks,
+            plan,
+        }))
+    })
+    .await;
+
+    match res {
+        Ok(Ok(opt)) => Ok(opt),
+        _ => Err(simple_response(
+            StatusCode::BAD_GATEWAY,
+            "failed to build missing-chunk partial retry payload",
+        )),
     }
 }
 
@@ -930,6 +1333,7 @@ async fn build_partial_blob_retry_attempt(
         wire_payload: compressed,
         base_sha256: None,
         cdc_referenced_hashes: Vec::new(),
+        cdc_inline_hashes: Vec::new(),
         cdc_hit_chunks: 0,
         plan: SkeletonPlan {
             stripped_spans: still_stripped,
@@ -967,6 +1371,7 @@ async fn handle_415_fallback(
         parts.headers.insert(CONTENT_LENGTH, hv);
     }
     trace.mode = "fallback_415_raw".into();
+    trace.pending_inline_chunks.clear();
     let passthrough_caps = NegotiatedCaps::passthrough_only();
     match send_passthrough_bytes_to_target(
         state,

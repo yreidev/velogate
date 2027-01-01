@@ -14,7 +14,7 @@
   - 命中 Key 熔断策略时按规则强制透传/禁压（账号鉴权封禁由上游业务网关负责）；
   - 非写请求或 `Content-Length < min_compress_bytes`（默认 `16 KB`）直接透传；
   - 对于无 `Content-Length` 的 `Transfer-Encoding: chunked` 流式上传，先探测读取最多 `min_compress_bytes` 字节再决定直通还是继续读入压缩管线（兼容外层 Nginx 关闭 HTTP/2 或开启无缓冲上传的场景）；
-  - **客户端自带 `Content-Encoding`（如 `gzip`/`br`/`zstd`）**：当前默认安全直通（`decode_client_encoding = false`，跳过 L1/L2，保持原始 `Content-Encoding` 与请求体字节不变，仅剥离外部 `X-VG-*` 并注入鉴权/追踪与 `X-VG-Resp-Pref` 头），避免双层编码与 `SHA-256` 语义歧义；配置项 `decode_client_encoding` 保留为远期扩展开关。
+  - **客户端自带 `Content-Encoding`（如 `gzip`/`br`/`zstd`）**：默认安全直通（`decode_client_encoding = false`，跳过 L1/L2，保持原始 `Content-Encoding` 与请求体字节不变）；开启 `decode_client_encoding = true` 后，Edge 对单层 `gzip`/`x-gzip`/`zstd`/`br` 请求体执行受 `max_decompressed_bytes` 约束的有界解压与溢写防护（防炸弹返回 `413`），再送入 L1/L2 流水线跨轮去重（未知或多层编码仍安全直通）。
 - **内存硬上限 + 匿名溢写（Spill）**：全局限制 `max_inflight_body_bytes`（如 `128 MB`）；单包超 `spill_threshold_bytes`（如 `8 MB`）或池水位告急时，流式溢写到私有匿名临时文件（Linux `O_TMPFILE` 或创建即 `unlink`），连接结束自动回收，防 OOM 且不留磁盘明文。
 
 ### L1：强化版内容寻址附件抠图（Blob Dedup）
@@ -32,7 +32,7 @@
 ### L2：内存安全型多基准 Zstd Prefix Delta
 - **会话键提取链**：
   1. 显式会话头（可热配优先级）：`x-claude-code-session-id`、`x-session-id`、`session_id`、`conversation_id`、`x-conversation-id` + 归一化路径；
-  2. **无会话头前缀指纹聚类**：对不带会话头的普通 SDK，按 `SHA-256(Authorization)[0..8] + path` 严格租户隔离建桶，计算骨架前 `4 KB / 16 KB / 64 KB` 与采样块 `xxh3_64` 指纹，在桶内自动匹配重合度最高的历史骨架作为基准。
+  2. **无会话头前缀指纹聚类**：对不带会话头的普通 SDK，按 `tenant_scope = SHA-256(Authorization | x-api-key | ?key=)[0..8] + path` 严格租户隔离建桶（原生覆盖 OpenAI / Anthropic / Gemini 查询参数 Key），计算骨架前 `4 KB / 16 KB / 64 KB` 叠加 `512 KB / 1 MB / 2 MB / 4 MB` 深层采样 `xxh3_64` 指纹，在桶内精准区分超长上下文同源分支并选出重合度最高的已确认基准（基准确认态按 `origin_id` 独立追踪，多源站热切零误命中）。
 - **多基准滑动窗口、显式入库确认与快速选基**：
   - **显式基准确认（`X-VG-Ack-Base`，M1 必做）**：Origin 仅在将本次去图后骨架实际写入 `BaseCache` 后返回 `X-VG-Ack-Base: <hex_sha256>`；Edge 仅将**已收到确认**的骨架纳入 Delta 候选集，从源头避免因 Origin 过载跳过缓存或校验忽略导致的盲猜 `409 missing-base`；
   - **多基准与双层选基**：每会话/桶保留最近 `K` 份（默认 `4`，可配至 `8`）已确认基准，解决并发子 Agent、工具重试与编辑历史回退导致的单基准失配。选基时优先对候选集做**最长公共前缀（Longest Common Prefix）快速比对**（针对纯追加多轮对话微秒级近 100% 命中），当头部发生微调或多分支偏移时由 `xxh3_64` 分段采样指纹兜底选出重合度最高的基准。
@@ -49,8 +49,11 @@
 ### L3：端到端验真与 409 无感自愈
 - Origin 校验 `X-VG-Auth` -> 校验 `pledged_src_size <= max_decompressed_bytes`（默认 `64 MB`）-> 解压骨架 -> 按 `X-VG-Blobs` 拼回附件 -> **对最终完整还原正文计算 `SHA-256` 与 `X-VG-Body-SHA256` 逐字节比对** -> 若带 `X-VG-New-Blobs` 则校验切点入库并同步更新去图骨架缓存 -> 剥离全部 `X-VG-*` 头转发至目标业务网关 -> 在响应头（QUIC 隧道下并经 Stream 0 异步 `AckBlobs`）回传 `X-VG-Ack-Base` 与 `X-VG-Ack-Blobs`。
 - 缺基准或缺附件时返回 `409 Conflict`（附 `X-VG-Retry` 与 `X-VG-Missing-Blobs`），Edge 利用仍保留在内存或匿名溢写文件中的原文静默自愈（全链路严格**最多自动重试 1 次**，防重试风暴），客户端零报错：
-  - **M1 兜底策略**：清理失效记录后，统一静默重发 1 次普通 `x-vg-zstd` 整包（同时附 `X-VG-New-Blobs` 以便源站立即重建 Blob 与骨架缓存）；
-  - **M2 `missing-blob` 精细增量补传**：当 `X-VG-Retry: missing-blob` 且 Origin 在 `X-VG-Missing-Blobs` 精确给出缺失下标、而同请求含多个大附件仅少量缺失时，Edge 仅清理缺失下标索引并**只将缺失 Blob 重新内联**（已命中 Blob 保持抠图占位），以 `x-vg-skel+zstd`（或 `x-vg-skel+delta+zstd`）+ `X-VG-New-Blobs` 精准补齐，避免重传未缺失的十余 MB 附件；若为 `missing-base` 或 `hash-mismatch`，仍退回整包 `x-vg-zstd`。
+  - **外科式精细 409 自愈（按缺失维度最小化补传）**：
+    - `missing-base` 命中 `x-vg-skel+delta+zstd`（含已抠图附件）时，降级重发 `x-vg-skel+zstd`（保留源站仍命中的多 MB 附件，不再重传大图）；
+    - `missing-blob` 仅部分附件缺失时，仅清理缺失下标并重传缺失附件（其余保持抠图占位）；
+    - `missing-chunk` 仅部分 FastCDC 块缺失时，仅淘汰缺失下标并重编局部 `x-vg-[skel+]cdc+zstd`（保留其余已命中分块与抠图）；
+    - 若任一精细补传遭遇二次 409（如源站中途重启），统一兜底为自包含整包 `x-vg-zstd`，确保内部 `409` 永不外泄给客户端。
 
 ---
 
@@ -76,7 +79,7 @@
 {
   "protocol_version": 1,
   "encodings": ["x-vg-zstd", "x-vg-delta+zstd", "x-vg-skel+zstd", "x-vg-skel+delta+zstd", "x-vg-cdc+zstd", "x-vg-skel+cdc+zstd", "x-vg-skel"],
-  "features": ["blob_dedup", "new_blobs_align", "ack_base", "missing_blob_retry", "fastcdc", "sse_microbatch", "origin_link", "resp_dict"],
+  "features": ["blob_dedup", "new_blobs_align", "ack_base", "missing_blob_retry", "fastcdc", "sse_microbatch", "origin_link", "resp_dict", "compact_chunk_ack"],
   "resp_dicts": ["sse-v1"],
   "max_decompressed_bytes": 67108864
 }
@@ -97,15 +100,16 @@
 | `X-VG-Base-SHA256` | Edge -> Origin | Delta 基准骨架 SHA-256（差分时必填，须为已收到 `X-VG-Ack-Base` 确认的基准） |
 | `X-VG-Blobs` | Edge -> Origin | 已切除附件的拼回切点 `offset:len:sha256,...`（多附件时用 base64url 紧凑二进制编码） |
 | `X-VG-New-Blobs` | Edge -> Origin | 正文内联的新附件切点 `offset:len:sha256,...`（可选；供 Origin 零重新扫描校验入库并与 Edge 对齐去图骨架缓存） |
-| `X-VG-Resp-Pref` | Edge -> Origin | 告知源站回程编码偏好：`raw` / `gzip:1` / `br:4` / `zstd:1` + 可选 `;dict=<id>` 与 `;batch=20,1536` |
+| `X-VG-Orig-Host` | Edge -> Origin | HTTP/2 (`origin_link_h2`) 隧道下透传下游原始 `Host` 供 Origin `[[origin.routes]]` 多域名路由匹配（Origin 转发上游前自动剥离） |
+| `X-VG-Resp-Pref` | Edge -> Origin | 告知源站回程编码偏好：`raw` / `gzip:1` / `br:4` / `zstd:1` + 可选 `;dict=<id>`、`;batch=12,1536`、`;ka=15`（心跳降频秒数）与 `;cack=1`（开启 3 字节紧凑块确认） |
 | `X-VG-Resp-Dict` | Origin -> Edge | 确认本次回程实际启用的静态 Zstd 字典 ID（Origin 不识别请求字典时省略该头并降级回无字典 `zstd:1`） |
 | `X-VG-Raw-Down-Bytes` | Origin -> Edge | 精确上报回程压缩前原始明文字节数（已知长度走响应头、HTTP/1.1 & H2 流式走 `Trailer` 配合 Edge 注入 `TE: trailers`，QUIC 走 Stream 0 `ControlFrame::RespStats`；Edge 拦截消费后剥离不透传客户端） |
 | `X-VG-Retry` | Origin -> Edge | 随 `409 Conflict` 返回：`missing-base` / `missing-blob` / `missing-chunk` / `hash-mismatch` |
 | `X-VG-Missing-Blobs` | Origin -> Edge | `missing-blob` 时精确列出缺失附件下标，避免整批失效并支持 M2 精细增量补传 |
-| `X-VG-Missing-Chunks` | Origin -> Edge | `missing-chunk` 时精确列出缺失 FastCDC 块下标，供 Edge 精准清理 `EdgeChunkIndex` 并静默自愈 |
+| `X-VG-Missing-Chunks` | Origin -> Edge | `missing-chunk` 时精确列出缺失 FastCDC 块下标，供 Edge 精准清理 `EdgeChunkIndex` 并外科式局部补传 |
 | `X-VG-Ack-Base` | Origin -> Edge | 显式确认本次已实际写入 Origin `BaseCache` 的去图骨架 `SHA-256`，供 Edge 标记可引用基准（未存则省略） |
 | `X-VG-Ack-Blobs` | Origin -> Edge | 确认本次已成功入库的附件摘要，供 Edge 更新索引（HTTP/H2 随正式响应头返回，QUIC `origin-link` 下经 Stream 0 异步 `AckBlobs` 即时回推） |
-| `X-VG-Ack-Chunks` | Origin -> Edge | 确认本次已成功入库 Origin `ChunkCache` 的 FastCDC 分块摘要，供 Edge 更新零原文 `EdgeChunkIndex` |
+| `X-VG-Ack-Chunks` | Origin -> Edge | 确认本次已成功入库 Origin `ChunkCache` 的 FastCDC 分块摘要；协商 `compact_chunk_ack`（`;cack=1`）时压缩为 3 字节 `all`，彻底消除大上下文 HTTP/2 响应头膨胀 |
 
 ### 2.4 端到端时序与 409 自愈流程
 
@@ -179,7 +183,7 @@ sequenceDiagram
 
 在保持上层编解码器、全文 `SHA-256` 验真与 `409` 自愈语义完全不变的前提下，新增可选长隧道后端：
 - Edge 与 Origin 间维持常驻 TLS 1.3 + HTTP/2（`h2`）或 QUIC（`quinn`）多路复用连接；
-- 建连握手一次完成双向 HMAC 挑战互认（`v0.1.5` `AuthHelloV2` + 16 字节随机数 / `AuthOkV2` 服务端常量时间回签，省掉每请求 `X-VG-Auth` 同时防 UDP 中间人伪装，Origin 向后兼容旧版 `AuthHello` 以支持零中断滚动升级）；
+- 建连握手一次完成 **TLS 1.3 信道绑定双向 HMAC 互认**（`AuthHelloV3`/`AuthOkV3` 将 `quinn` TLS 1.3 导出的 32 字节 EKM 纳入双向签名，彻底免疫跨连接中间人中继攻击；Origin 向后兼容 `AuthHelloV2`/`AuthHello` 支持零中断滚动升级）；
 - 静态 + 动态高频请求头字典编码（`Authorization`、`User-Agent`、API 版本头压为 2 字节 ID）；
 - 二进制紧凑帧头（`postcard`）+ 短 Blob ID / 原始 32 字节摘要，将元数据压至几十字节级，冲击 150×~200× 综合去程压缩比；
 - 内置控制帧支持 Origin 入库后即时异步回推 `AckBlobs`（取代 `103 Early Hints`）、流结束后经 Stream 0 回报精确压缩前明文字节的 `RespStats`，并支持对超大单附件（如 `>= 2 MiB`）发起轻量 `HasBlobs` 预探；

@@ -1,6 +1,7 @@
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use moka::policy::EvictionPolicy;
 use moka::sync::Cache;
 
 const IDLE_TTL: Duration = Duration::from_secs(6 * 3600);
@@ -18,6 +19,7 @@ impl EdgeBlobIndex {
     pub fn new(max_entries: u64) -> Arc<Self> {
         let cache = Cache::builder()
             .max_capacity(max_entries.max(1024))
+            .eviction_policy(EvictionPolicy::lru())
             .time_to_idle(IDLE_TTL)
             .build();
         Arc::new(Self { cache })

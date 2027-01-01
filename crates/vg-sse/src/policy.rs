@@ -149,6 +149,11 @@ impl ReturnPolicyEngine {
         } else {
             None
         };
+        let keepalive_param = if origin_sse_microbatch && self.sse_keepalive_min_interval_secs > 0 {
+            Some(self.sse_keepalive_min_interval_secs)
+        } else {
+            None
+        };
 
         let negotiated_dict = self.resp_dict_id.as_ref().and_then(|wanted| {
             if origin_resp_dicts.iter().any(|d| d == wanted) {
@@ -164,6 +169,8 @@ impl ReturnPolicyEngine {
                     encoding: RespEncoding::Raw,
                     dict: None,
                     batch: batch_param,
+                    keepalive_secs: keepalive_param,
+                    compact_ack: false,
                 },
                 edge_action: EdgeReturnAction::Passthrough,
                 kill_switched,
@@ -173,6 +180,8 @@ impl ReturnPolicyEngine {
                     encoding: RespEncoding::Zstd(1),
                     dict: negotiated_dict.clone(),
                     batch: batch_param,
+                    keepalive_secs: keepalive_param,
+                    compact_ack: false,
                 },
                 edge_action: EdgeReturnAction::StreamDecompressZstd,
                 kill_switched,
@@ -199,6 +208,8 @@ impl ReturnPolicyEngine {
                     encoding: RespEncoding::Zstd(1),
                     dict: None,
                     batch: batch_param,
+                    keepalive_secs: keepalive_param,
+                    compact_ack: false,
                 },
                 edge_action: EdgeReturnAction::Passthrough,
                 kill_switched: false,
@@ -215,6 +226,8 @@ impl ReturnPolicyEngine {
                     encoding: RespEncoding::Br(self.br_level),
                     dict: None,
                     batch: batch_param,
+                    keepalive_secs: keepalive_param,
+                    compact_ack: false,
                 },
                 edge_action: EdgeReturnAction::Passthrough,
                 kill_switched: false,
@@ -234,6 +247,8 @@ impl ReturnPolicyEngine {
                         encoding: RespEncoding::Zstd(1),
                         dict: negotiated_dict,
                         batch: batch_param,
+                        keepalive_secs: keepalive_param,
+                        compact_ack: false,
                     },
                     edge_action: EdgeReturnAction::StreamTranscodeZstdToGzip {
                         level: self.gzip_level,
@@ -246,6 +261,8 @@ impl ReturnPolicyEngine {
                     encoding: RespEncoding::Gzip(self.gzip_level),
                     dict: None,
                     batch: batch_param,
+                    keepalive_secs: keepalive_param,
+                    compact_ack: false,
                 },
                 edge_action: EdgeReturnAction::Passthrough,
                 kill_switched: false,

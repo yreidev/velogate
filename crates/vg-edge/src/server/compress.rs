@@ -16,6 +16,15 @@ use super::EdgeState;
 const OFFLOAD_THRESHOLD_BYTES: usize = 64 * 1024;
 const HUGE_BLOB_PROBE_THRESHOLD_BYTES: usize = 2 * 1024 * 1024;
 
+/// Phase 1 output (runs BEFORE acquiring the `zstd_pool` CPU permit so 800 ms `has_blobs`
+/// network RTTs never starve global Edge compression concurrency!).
+pub(super) struct ScannedRequest {
+    pub(super) raw_bytes: Bytes,
+    pub(super) body_sha256: [u8; 32],
+    pub(super) scanned_spans: Vec<BlobSpan>,
+    pub(super) blob_scan_ms: f64,
+}
+
 pub(super) struct PreparedRequest {
     pub(super) body_sha256: [u8; 32],
     pub(super) all_scanned_spans: Vec<BlobSpan>,
@@ -29,28 +38,27 @@ pub(super) struct EncodedAttempt {
     pub(super) wire_payload: Bytes,
     pub(super) base_sha256: Option<[u8; 32]>,
     pub(super) cdc_referenced_hashes: Vec<[u8; 32]>,
+    pub(super) cdc_inline_hashes: Vec<[u8; 32]>,
     pub(super) cdc_hit_chunks: usize,
     pub(super) plan: SkeletonPlan,
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(super) async fn prepare_compressed_attempt(
+/// Phase 1: Hash body, scan L1 Base64/multipart blobs, and run optional `HasBlobs` pre-probe
+/// over `origin-link` WITHOUT holding a `zstd_pool` CPU slot.
+pub(super) async fn scan_and_probe_blobs(
     state: &Arc<EdgeState>,
     target: &Arc<OriginTarget>,
     raw_bytes: Bytes,
     content_type: Option<String>,
     tenant_scope: [u8; 8],
-    session_key: SessionKey,
     caps: &NegotiatedCaps,
-    allow_delta_for_key: bool,
-    fastcdc_enabled: bool,
-) -> Result<PreparedRequest, CodecError> {
+) -> Result<ScannedRequest, CodecError> {
     let t_scan_start = Instant::now();
     let enable_blobs = caps.blob_dedup;
     let should_offload = raw_bytes.len() >= OFFLOAD_THRESHOLD_BYTES;
 
     let raw_for_scan = raw_bytes.clone();
-    let ct_clone = content_type.clone();
+    let ct_clone = content_type;
     let scan_work = move || -> ([u8; 32], Vec<BlobSpan>) {
         let body_sha256 = compute_sha256(&raw_for_scan);
         let scanned = if enable_blobs {
@@ -64,7 +72,7 @@ pub(super) async fn prepare_compressed_attempt(
         };
         (body_sha256, scanned)
     };
-    let (body_sha256, scanned) = if should_offload {
+    let (body_sha256, scanned_spans) = if should_offload {
         tokio::task::spawn_blocking(scan_work)
             .await
             .map_err(|e| CodecError::Zstd(format!("scan task panicked: {e}")))?
@@ -72,18 +80,19 @@ pub(super) async fn prepare_compressed_attempt(
         scan_work()
     };
 
-    // M3 HasBlobs pre-probe for huge (>= 2 MiB) unacked attachments over origin-link!
-    if caps.origin_link && !scanned.is_empty() {
-        let huge_unacked: Vec<[u8; 32]> = scanned
-            .iter()
-            .filter(|s| {
-                s.len >= HUGE_BLOB_PROBE_THRESHOLD_BYTES
-                    && !state
-                        .blob_index
-                        .is_acked(&target.id, tenant_scope, s.sha256)
-            })
-            .map(|s| s.sha256)
-            .collect();
+    // M3 HasBlobs pre-probe for huge (>= 2 MiB) unacked attachments over origin-link (deduplicated).
+    if caps.origin_link && !scanned_spans.is_empty() {
+        let mut huge_unacked: Vec<[u8; 32]> = Vec::new();
+        for s in &scanned_spans {
+            if s.len >= HUGE_BLOB_PROBE_THRESHOLD_BYTES
+                && !state
+                    .blob_index
+                    .is_acked(&target.id, tenant_scope, s.sha256)
+                && !huge_unacked.contains(&s.sha256)
+            {
+                huge_unacked.push(s.sha256);
+            }
+        }
         if !huge_unacked.is_empty()
             && let Some(present) = target.has_blobs(tenant_scope, huge_unacked.clone()).await
         {
@@ -95,18 +104,46 @@ pub(super) async fn prepare_compressed_attempt(
         }
     }
 
+    let blob_scan_ms = t_scan_start.elapsed().as_secs_f64() * 1000.0;
+    Ok(ScannedRequest {
+        raw_bytes,
+        body_sha256,
+        scanned_spans,
+        blob_scan_ms,
+    })
+}
+
+/// Phase 2: Build L1 skeletons + run L2 Zstd Prefix Delta / FastCDC hybrid compression
+/// (caller holds a `zstd_pool` CPU concurrency permit only for this CPU-bound stage).
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn compress_scanned_request(
+    state: &Arc<EdgeState>,
+    target: &Arc<OriginTarget>,
+    scanned: ScannedRequest,
+    tenant_scope: [u8; 8],
+    session_key: SessionKey,
+    caps: &NegotiatedCaps,
+    allow_delta_for_key: bool,
+    fastcdc_enabled: bool,
+) -> Result<PreparedRequest, CodecError> {
+    let should_offload = scanned.raw_bytes.len() >= OFFLOAD_THRESHOLD_BYTES;
     let base_cache = Arc::clone(&state.base_cache);
     let blob_index = Arc::clone(&state.blob_index);
     let chunk_index = Arc::clone(&state.chunk_index);
     let origin_id = Arc::clone(&target.id);
     let pool = Arc::clone(&state.zstd_pool);
-    let allow_delta = allow_delta_for_key
-        && (caps.encodings.contains(&VgEncoding::XvgDeltaZstd)
-            || caps.encodings.contains(&VgEncoding::XvgSkelDeltaZstd));
-    let allow_cdc = fastcdc_enabled
+    let allow_delta_plain =
+        allow_delta_for_key && caps.encodings.contains(&VgEncoding::XvgDeltaZstd);
+    let allow_delta_skel =
+        allow_delta_for_key && caps.encodings.contains(&VgEncoding::XvgSkelDeltaZstd);
+    let allow_cdc_plain = fastcdc_enabled
         && allow_delta_for_key
         && caps.fastcdc
         && caps.encodings.contains(&VgEncoding::XvgCdcZstd);
+    let allow_cdc_skel = fastcdc_enabled
+        && allow_delta_for_key
+        && caps.fastcdc
+        && caps.encodings.contains(&VgEncoding::XvgSkelCdcZstd);
     let allow_skel_raw = caps.encodings.contains(&VgEncoding::XvgSkel);
     let cdc_cfg = CdcConfig::clamped(
         state.config.limits.fastcdc_min_chunk,
@@ -116,14 +153,31 @@ pub(super) async fn prepare_compressed_attempt(
     let max_window_bytes = 1usize << pool.max_window_log().min(27);
 
     let work = move || -> Result<PreparedRequest, CodecError> {
-        let plan = partition_and_build_skeletons(&raw_bytes, &scanned, |sha| {
+        let ScannedRequest {
+            raw_bytes,
+            body_sha256,
+            scanned_spans,
+            blob_scan_ms,
+        } = scanned;
+        let plan = partition_and_build_skeletons(&raw_bytes, &scanned_spans, |sha| {
             blob_index.is_acked(&origin_id, tenant_scope, *sha)
         })?;
-        let blob_scan_ms = t_scan_start.elapsed().as_secs_f64() * 1000.0;
 
         let t_comp = Instant::now();
+        let has_stripped = !plan.stripped_spans.is_empty();
+        let allow_delta = if has_stripped {
+            allow_delta_skel
+        } else {
+            allow_delta_plain
+        };
+        let allow_cdc = if has_stripped {
+            allow_cdc_skel
+        } else {
+            allow_cdc_plain
+        };
+
         let selected_base = if allow_delta {
-            base_cache.select_best_base(&session_key, &plan.wire_body)
+            base_cache.select_best_base_for_origin(&origin_id, &session_key, &plan.wire_body)
         } else {
             None
         };
@@ -134,7 +188,6 @@ pub(super) async fn prepare_compressed_attempt(
             &plan.canonical_skeleton,
         );
 
-        let has_stripped = !plan.stripped_spans.is_empty();
         let exceeds_window = selected_base
             .as_ref()
             .is_some_and(|(_, b)| b.len().saturating_add(plan.wire_body.len()) > max_window_bytes);
@@ -158,6 +211,7 @@ pub(super) async fn prepare_compressed_attempt(
                     wire_payload: zbytes,
                     base_sha256: Some(base_sha),
                     cdc_referenced_hashes: Vec::new(),
+                    cdc_inline_hashes: Vec::new(),
                     cdc_hit_chunks: 0,
                     plan: plan.clone(),
                 });
@@ -201,6 +255,7 @@ pub(super) async fn prepare_compressed_attempt(
                     wire_payload: cdc_zstd,
                     base_sha256: None,
                     cdc_referenced_hashes: cdc_plan.referenced_hashes,
+                    cdc_inline_hashes: cdc_plan.inline_hashes,
                     cdc_hit_chunks: cdc_plan.hit_chunks,
                     plan: plan.clone(),
                 });
@@ -222,6 +277,7 @@ pub(super) async fn prepare_compressed_attempt(
                         wire_payload: zbytes,
                         base_sha256: None,
                         cdc_referenced_hashes: Vec::new(),
+                        cdc_inline_hashes: Vec::new(),
                         cdc_hit_chunks: 0,
                         plan,
                     })
@@ -233,6 +289,7 @@ pub(super) async fn prepare_compressed_attempt(
                             wire_payload: plan.wire_body.clone(),
                             base_sha256: None,
                             cdc_referenced_hashes: Vec::new(),
+                            cdc_inline_hashes: Vec::new(),
                             cdc_hit_chunks: 0,
                             plan,
                         })
@@ -246,7 +303,7 @@ pub(super) async fn prepare_compressed_attempt(
         let compress_ms = t_comp.elapsed().as_secs_f64() * 1000.0;
         Ok(PreparedRequest {
             body_sha256,
-            all_scanned_spans: scanned,
+            all_scanned_spans: scanned_spans,
             attempt: best_attempt,
             blob_scan_ms,
             compress_ms,

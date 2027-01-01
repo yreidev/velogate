@@ -6,7 +6,8 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 use vg_proto::{
-    KeyOverrideRule, OverrideMode, RuntimePolicySnapshot, compute_sha256, encode_sha256_hex,
+    KeyOverrideRule, OverrideMode, RuntimePolicySnapshot, compute_sha256, decode_sha256_hex,
+    encode_sha256_hex,
 };
 
 use super::PanelState;
@@ -90,7 +91,15 @@ pub(super) async fn api_upsert_key_override(
             .into_response();
     }
     let key_hash = if let Some(h) = trimmed.strip_prefix("sha256:") {
-        h.trim().to_ascii_lowercase()
+        let hex_str = h.trim().to_ascii_lowercase();
+        if let Err(e) = decode_sha256_hex(&hex_str) {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "error": format!("invalid sha256 hash: {e}") })),
+            )
+                .into_response();
+        }
+        hex_str
     } else {
         let bare = trimmed
             .strip_prefix("Bearer ")
@@ -100,7 +109,8 @@ pub(super) async fn api_upsert_key_override(
         encode_sha256_hex(&compute_sha256(bare.as_bytes()))
     };
     let label = if req.label.trim().is_empty() {
-        format!("k:{}", &key_hash[..10.min(key_hash.len())])
+        let short: String = key_hash.chars().take(10).collect();
+        format!("k:{short}")
     } else {
         req.label.trim().to_string()
     };

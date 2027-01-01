@@ -1084,3 +1084,803 @@ async fn e2e_m3_quic_origin_restart_zero_502_auto_reconnect() {
     assert!(latest.conn_card.connection_reused);
     assert!(latest.conn_card.tcp_out_bytes > 0);
 }
+
+#[tokio::test]
+async fn e2e_m3_v022_hardening_quic_concurrent_dict_head_tiny_and_upstream_415() {
+    use http::header::CONTENT_LENGTH;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let gw_addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        loop {
+            let Ok((stream, _)) = listener.accept().await else {
+                break;
+            };
+            tokio::spawn(async move {
+                let svc = service_fn(move |req: Request<Incoming>| async move {
+                    let method = req.method().clone();
+                    let path = req.uri().path().to_string();
+                    let body = req.into_body().collect().await.unwrap().to_bytes();
+                    if method == Method::HEAD {
+                        let resp = Response::builder()
+                            .status(StatusCode::OK)
+                            .header(CONTENT_TYPE, "application/json")
+                            .header(CONTENT_LENGTH, "512")
+                            .body(boxed_full(Bytes::new()))
+                            .unwrap();
+                        return Ok::<_, std::convert::Infallible>(resp);
+                    }
+                    if path == "/v1/tiny" {
+                        let tiny = Bytes::from_static(br#"{"ok":true,"models":["a","b"]}"#);
+                        let resp = Response::builder()
+                            .status(StatusCode::OK)
+                            .header(CONTENT_TYPE, "application/json")
+                            .header(CONTENT_LENGTH, tiny.len().to_string())
+                            .body(boxed_full(tiny))
+                            .unwrap();
+                        return Ok::<_, std::convert::Infallible>(resp);
+                    }
+                    if path == "/v1/reject415" {
+                        let msg = Bytes::from_static(b"upstream unsupported content-type");
+                        let resp = Response::builder()
+                            .status(StatusCode::UNSUPPORTED_MEDIA_TYPE)
+                            .header(CONTENT_TYPE, "text/plain")
+                            .header(CONTENT_LENGTH, msg.len().to_string())
+                            .body(boxed_full(msg))
+                            .unwrap();
+                        return Ok::<_, std::convert::Infallible>(resp);
+                    }
+                    if body.len() > 100_000 {
+                        tokio::time::sleep(Duration::from_millis(15)).await;
+                    }
+                    let resp_body = Bytes::from(format!(r#"{{"echo_len":{}}}"#, body.len()));
+                    let resp = Response::builder()
+                        .status(StatusCode::OK)
+                        .header(CONTENT_TYPE, "application/json")
+                        .header(CONTENT_LENGTH, resp_body.len().to_string())
+                        .body(boxed_full(resp_body))
+                        .unwrap();
+                    Ok::<_, std::convert::Infallible>(resp)
+                });
+                let _ = http1::Builder::new()
+                    .serve_connection(TokioIo::new(stream), svc)
+                    .await;
+            });
+        }
+    });
+
+    let origin = OriginServer::bind(make_origin_cfg(gw_addr, true))
+        .await
+        .unwrap();
+    let origin_http_addr = origin.local_addr;
+    let origin_quic_addr = origin.quic_local_addr.expect("QUIC bound");
+    tokio::spawn(async move {
+        let _ = origin.serve().await;
+    });
+
+    let edge_cfg = EdgeConfig {
+        node: EdgeNodeConfig {
+            name: "edge-v022-hardening".into(),
+            billing_mode: BillingMode::Bidirectional,
+            wan_iface: "lo".into(),
+            state_dir: std::env::temp_dir().join("vg-v022-hardening"),
+        },
+        listen: ListenConfig {
+            addr: "127.0.0.1:0".into(),
+        },
+        mode: EdgeModeConfig {
+            role: EdgeRole::ServerProxy,
+        },
+        origin: EdgeOriginLinkConfig {
+            url: format!("http://{origin_http_addr}"),
+            shared_secret: SECRET.into(),
+            id: Some("origin-v022".into()),
+            capability_refresh_secs: 60,
+            request_timeout_secs: 15,
+            transport: OriginTransportMode::OriginLinkQuic,
+            quic_addr: Some(origin_quic_addr.to_string()),
+            fail_threshold: 2,
+            cooldown_secs: 15,
+        },
+        origins: Vec::new(),
+        hub: None,
+        limits: EdgeLimitsConfig {
+            base_cache_mb: 16,
+            min_compress_bytes: 1024,
+            ..Default::default()
+        },
+        return_policy: ReturnPolicyConfig::default(),
+    };
+    let edge = EdgeServer::bind(edge_cfg).await.unwrap();
+    let edge_addr = edge.local_addr;
+    let edge_state = Arc::clone(&edge.state);
+    tokio::spawn(async move {
+        let _ = edge.serve().await;
+    });
+
+    // 1. Concurrent mixed large+small QUIC burst sharing brand-new Authorization header:
+    //    must achieve 12/12 200 OK with zero dynamic header dictionary desync!
+    let mut handles = Vec::new();
+    for i in 0..12usize {
+        let large = i.is_multiple_of(2);
+        handles.push(tokio::spawn(async move {
+            let client = build_origin_client();
+            let payload = if large {
+                Bytes::from(format!("LARGE-{i}-{}", "A".repeat(200_000)))
+            } else {
+                Bytes::from(format!("SMALL-{i}-{}", "B".repeat(4_000)))
+            };
+            let req = Request::builder()
+                .method(Method::POST)
+                .uri(format!("http://{edge_addr}/v1/concurrent"))
+                .header(CONTENT_TYPE, "application/json")
+                .header(AUTHORIZATION, "Bearer sk-concurrent-dict-race-token-001")
+                .header(USER_AGENT, "claude-cli/2.5 concurrent-test")
+                .body(boxed_full(payload))
+                .unwrap();
+            let resp = client.request(req).await.unwrap();
+            assert_eq!(resp.status(), StatusCode::OK);
+            let _ = resp.into_body().collect().await.unwrap();
+        }));
+    }
+    for h in handles {
+        h.await.unwrap();
+    }
+
+    let client = build_origin_client();
+
+    // 2. HEAD request with whitelisted gzip UA must return 0 body bytes & no Content-Encoding.
+    let head_req = Request::builder()
+        .method(Method::HEAD)
+        .uri(format!("http://{edge_addr}/v1/models"))
+        .header(USER_AGENT, "claude-cli/2.5")
+        .header(ACCEPT_ENCODING, "gzip")
+        .body(boxed_full(Bytes::new()))
+        .unwrap();
+    let head_resp = client.request(head_req).await.unwrap();
+    assert_eq!(head_resp.status(), StatusCode::OK);
+    assert!(head_resp.headers().get(CONTENT_ENCODING).is_none());
+    let head_bytes = head_resp.into_body().collect().await.unwrap().to_bytes();
+    assert!(head_bytes.is_empty(), "HEAD response must have empty body");
+
+    // 3. Tiny non-SSE response (< 256 B) must skip compression (no negative-ratio bloat).
+    let tiny_req = Request::builder()
+        .method(Method::GET)
+        .uri(format!("http://{edge_addr}/v1/tiny"))
+        .header(USER_AGENT, "claude-cli/2.5")
+        .header(ACCEPT_ENCODING, "gzip")
+        .body(boxed_full(Bytes::new()))
+        .unwrap();
+    let tiny_resp = client.request(tiny_req).await.unwrap();
+    assert_eq!(tiny_resp.status(), StatusCode::OK);
+    assert!(tiny_resp.headers().get(CONTENT_ENCODING).is_none());
+    let tiny_bytes = tiny_resp.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(tiny_bytes.as_ref(), br#"{"ok":true,"models":["a","b"]}"#);
+
+    // 4. Legitimate upstream 415 (with X-VG-Ack-Base from Origin) must NOT mark Origin incompatible!
+    let r415_req = Request::builder()
+        .method(Method::POST)
+        .uri(format!("http://{edge_addr}/v1/reject415"))
+        .header(CONTENT_TYPE, "text/xml")
+        .header(AUTHORIZATION, "Bearer sk-upstream-415-test")
+        .body(boxed_full(Bytes::from("X".repeat(20_000))))
+        .unwrap();
+    let r415_resp = client.request(r415_req).await.unwrap();
+    assert_eq!(r415_resp.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    let _ = r415_resp.into_body().collect().await.unwrap();
+    assert!(
+        edge_state.pool.load().any_compatible(),
+        "legitimate upstream 415 must NOT knock Origin into passthrough"
+    );
+    assert_eq!(
+        edge_state
+            .metrics
+            .fallback_415_total
+            .load(std::sync::atomic::Ordering::Relaxed),
+        0
+    );
+
+    // 5. Monotonic QUIC rollup delta drains real UDP L3 bytes once and resets cleanly to 0.
+    let (l3_first, _) = edge_state.pool.load().drain_quic_rollup_deltas();
+    assert!(l3_first > 0, "expected positive QUIC L3 delta");
+    let (l3_second, _) = edge_state.pool.load().drain_quic_rollup_deltas();
+    assert!(
+        l3_second < l3_first,
+        "immediate second drain must only reflect idle control delta, not cumulative lifetime bytes"
+    );
+}
+
+#[tokio::test]
+async fn e2e_m3_v023_h2_multi_host_routing_compact_chunk_ack_and_gemini_tenant() {
+    use http::header::HOST;
+    use vg_proto::config::OriginRoute;
+
+    let default_hits = Arc::new(AtomicUsize::new(0));
+    let beta_records: Arc<Mutex<Vec<(Option<String>, bool, Bytes)>>> =
+        Arc::new(Mutex::new(Vec::new()));
+
+    // Default upstream gateway
+    let default_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let default_gw_addr = default_listener.local_addr().unwrap();
+    let default_hits_bg = Arc::clone(&default_hits);
+    tokio::spawn(async move {
+        loop {
+            let Ok((stream, _)) = default_listener.accept().await else {
+                break;
+            };
+            let hits = Arc::clone(&default_hits_bg);
+            tokio::spawn(async move {
+                let svc = service_fn(move |req: Request<Incoming>| {
+                    let hits = Arc::clone(&hits);
+                    async move {
+                        let _ = req.into_body().collect().await;
+                        hits.fetch_add(1, Ordering::Relaxed);
+                        Ok::<_, std::convert::Infallible>(
+                            Response::builder()
+                                .status(StatusCode::OK)
+                                .header(CONTENT_TYPE, "application/json")
+                                .body(boxed_full(Bytes::from_static(br#"{"route":"default"}"#)))
+                                .unwrap(),
+                        )
+                    }
+                });
+                let _ = http1::Builder::new()
+                    .keep_alive(true)
+                    .serve_connection(TokioIo::new(stream), svc)
+                    .await;
+            });
+        }
+    });
+
+    // Beta upstream gateway recording Host + X-VG-Orig-Host leak check + raw body
+    let beta_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let beta_gw_addr = beta_listener.local_addr().unwrap();
+    let beta_records_bg = Arc::clone(&beta_records);
+    tokio::spawn(async move {
+        loop {
+            let Ok((stream, _)) = beta_listener.accept().await else {
+                break;
+            };
+            let rec = Arc::clone(&beta_records_bg);
+            tokio::spawn(async move {
+                let svc = service_fn(move |req: Request<Incoming>| {
+                    let rec = Arc::clone(&rec);
+                    async move {
+                        let host = req
+                            .headers()
+                            .get(HOST)
+                            .and_then(|v| v.to_str().ok())
+                            .map(str::to_string);
+                        let leaked_vg = req
+                            .headers()
+                            .keys()
+                            .any(|k| k.as_str().to_ascii_lowercase().starts_with("x-vg-"));
+                        let body = req.into_body().collect().await.unwrap().to_bytes();
+                        rec.lock().push((host, leaked_vg, body));
+                        Ok::<_, std::convert::Infallible>(
+                            Response::builder()
+                                .status(StatusCode::OK)
+                                .header(CONTENT_TYPE, "application/json")
+                                .body(boxed_full(Bytes::from_static(br#"{"route":"beta"}"#)))
+                                .unwrap(),
+                        )
+                    }
+                });
+                let _ = http1::Builder::new()
+                    .keep_alive(true)
+                    .serve_connection(TokioIo::new(stream), svc)
+                    .await;
+            });
+        }
+    });
+
+    let mut origin_cfg = make_origin_cfg(default_gw_addr, false);
+    origin_cfg.origin.routes = vec![OriginRoute {
+        match_host: "beta-fast.example.com".into(),
+        upstream: format!("http://{beta_gw_addr}"),
+        rewrite_host: Some("beta.example.com".into()),
+    }];
+    let origin = OriginServer::bind(origin_cfg).await.unwrap();
+    let origin_addr = origin.local_addr;
+    tokio::spawn(async move {
+        let _ = origin.serve().await;
+    });
+
+    let edge_cfg = EdgeConfig {
+        node: EdgeNodeConfig {
+            name: "edge-v023-h2".into(),
+            billing_mode: BillingMode::OutOnly,
+            wan_iface: "lo".into(),
+            state_dir: std::env::temp_dir().join("vg-v023-edge-h2"),
+        },
+        listen: ListenConfig {
+            addr: "127.0.0.1:0".into(),
+        },
+        mode: EdgeModeConfig {
+            role: EdgeRole::ServerProxy,
+        },
+        origin: EdgeOriginLinkConfig {
+            url: format!("http://{origin_addr}"),
+            shared_secret: SECRET.into(),
+            id: Some("origin-v023-h2".into()),
+            capability_refresh_secs: 60,
+            request_timeout_secs: 30,
+            transport: OriginTransportMode::OriginLinkH2,
+            quic_addr: None,
+            fail_threshold: 2,
+            cooldown_secs: 15,
+        },
+        origins: Vec::new(),
+        hub: None,
+        limits: EdgeLimitsConfig {
+            base_cache_mb: 32,
+            min_compress_bytes: 1024,
+            fastcdc_enabled: true,
+            ..Default::default()
+        },
+        return_policy: ReturnPolicyConfig::default(),
+    };
+    let edge = EdgeServer::bind(edge_cfg).await.unwrap();
+    let edge_addr = edge.local_addr;
+    let edge_state = Arc::clone(&edge.state);
+    tokio::spawn(async move {
+        let _ = edge.serve().await;
+    });
+
+    let client = build_origin_client();
+
+    // 1. Multi-host routing over HTTP/2 (`origin_link_h2`) via `X-VG-Orig-Host`
+    let route_body = Bytes::from(format!(
+        "{{\"msg\":\"{}\"}}",
+        "h2-multi-host-routing-check ".repeat(300)
+    ));
+    let route_req = Request::builder()
+        .method(Method::POST)
+        .uri(format!("http://{edge_addr}/v1/messages"))
+        .header(HOST, "beta-fast.example.com")
+        .header(CONTENT_TYPE, "application/json")
+        .header(AUTHORIZATION, "Bearer sk-h2-route-user")
+        .body(boxed_full(route_body.clone()))
+        .unwrap();
+    let route_resp = client.request(route_req).await.unwrap();
+    assert_eq!(route_resp.status(), StatusCode::OK);
+    let route_resp_body = route_resp.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(route_resp_body.as_ref(), br#"{"route":"beta"}"#);
+    assert_eq!(
+        default_hits.load(Ordering::Relaxed),
+        0,
+        "Host: beta-fast.example.com over H2 must NOT hit default upstream"
+    );
+    {
+        let recs = beta_records.lock();
+        assert_eq!(recs.len(), 1);
+        assert_eq!(recs[0].0.as_deref(), Some("beta.example.com"));
+        assert!(
+            !recs[0].1,
+            "Origin must strip all X-VG-* including X-VG-Orig-Host"
+        );
+        assert_eq!(recs[0].2, route_body);
+    }
+
+    // 2. Compact 3-byte `X-VG-Ack-Chunks: all` over HTTP/2 on >200 KiB cold-start prompt
+    //    must index chunks on Edge so sibling Session B hits FastCDC immediately!
+    let shared_tools = shared_system_tools_prompt();
+    let cold_a = Bytes::from(format!(
+        "{{\"system\":[{shared_tools}],\"session\":\"A\",\"q\":\"first\"}}"
+    ));
+    let req_a = Request::builder()
+        .method(Method::POST)
+        .uri(format!("http://{edge_addr}/v1/messages"))
+        .header(HOST, "beta-fast.example.com")
+        .header(CONTENT_TYPE, "application/json")
+        .header(AUTHORIZATION, "Bearer sk-h2-compact-ack")
+        .header("x-session-id", "sess-h2-cold-a")
+        .body(boxed_full(cold_a.clone()))
+        .unwrap();
+    let resp_a = client.request(req_a).await.unwrap();
+    assert_eq!(resp_a.status(), StatusCode::OK);
+    let _ = resp_a.into_body().collect().await.unwrap();
+
+    let cold_b = Bytes::from(format!(
+        "{{\"system\":[{shared_tools}],\"session\":\"B\",\"q\":\"sibling\"}}"
+    ));
+    let req_b = Request::builder()
+        .method(Method::POST)
+        .uri(format!("http://{edge_addr}/v1/messages"))
+        .header(HOST, "beta-fast.example.com")
+        .header(CONTENT_TYPE, "application/json")
+        .header(AUTHORIZATION, "Bearer sk-h2-compact-ack")
+        .header("x-session-id", "sess-h2-cold-b")
+        .body(boxed_full(cold_b.clone()))
+        .unwrap();
+    let resp_b = client.request(req_b).await.unwrap();
+    assert_eq!(resp_b.status(), StatusCode::OK);
+    let _ = resp_b.into_body().collect().await.unwrap();
+
+    assert_eq!(beta_records.lock().last().unwrap().2, cold_b);
+    let traces_after_b = edge_state.telemetry.recent_traces(5);
+    let trace_b = traces_after_b.first().expect("trace B emitted");
+    assert_eq!(
+        trace_b.mode, "x-vg-cdc+zstd",
+        "compact `X-VG-Ack-Chunks: all` must populate EdgeChunkIndex so sibling session hits FastCDC"
+    );
+    assert!(
+        trace_b.wire_up_bytes < (cold_b.len() as u64) / 8,
+        "FastCDC sibling wire bytes ({}) should be tiny vs raw ({})",
+        trace_b.wire_up_bytes,
+        cold_b.len()
+    );
+
+    // 3. Gemini `?key=` tenant isolation (BaseCache + ChunkCache) & telemetry key_fp (NO Authorization header!)
+    let mut gemini_prompt = String::with_capacity(48 * 1024);
+    for i in 0..400u64 {
+        let h = i
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        gemini_prompt.push_str(&format!("seg-{i:03}-{h:016x}-{:016x} ", h.rotate_left(17)));
+    }
+    let gemini_body = Bytes::from(format!(
+        "{{\"contents\":[{{\"parts\":[{{\"text\":\"{gemini_prompt}\"}}]}}]}}"
+    ));
+    let gemini_body_t2 = Bytes::from(format!(
+        "{{\"contents\":[{{\"parts\":[{{\"text\":\"{gemini_prompt} follow-up\"}}]}}]}}"
+    ));
+
+    let delta_before_gemini = edge_state.metrics.delta_hits.load(Ordering::Relaxed);
+    let req_g1 = Request::builder()
+        .method(Method::POST)
+        .uri(format!(
+            "http://{edge_addr}/v1beta/models/gemini-2.5-pro:generateContent?key=AIzaSyTenantAlpha123456"
+        ))
+        .header(CONTENT_TYPE, "application/json")
+        .body(boxed_full(gemini_body.clone()))
+        .unwrap();
+    let resp_g1 = client.request(req_g1).await.unwrap();
+    assert_eq!(resp_g1.status(), StatusCode::OK);
+    let _ = resp_g1.into_body().collect().await.unwrap();
+
+    // Tenant Beta sends identical 48 KiB body with a different `?key=` -> must NOT hit Alpha's BaseCache OR ChunkCache!
+    let req_g2 = Request::builder()
+        .method(Method::POST)
+        .uri(format!(
+            "http://{edge_addr}/v1beta/models/gemini-2.5-pro:generateContent?key=AIzaSyTenantBeta987654"
+        ))
+        .header(CONTENT_TYPE, "application/json")
+        .body(boxed_full(gemini_body.clone()))
+        .unwrap();
+    let resp_g2 = client.request(req_g2).await.unwrap();
+    assert_eq!(resp_g2.status(), StatusCode::OK);
+    let _ = resp_g2.into_body().collect().await.unwrap();
+    assert_eq!(
+        edge_state.metrics.delta_hits.load(Ordering::Relaxed),
+        delta_before_gemini,
+        "Tenant Beta MUST NOT hit Tenant Alpha's BaseCache"
+    );
+
+    // Tenant Alpha Turn 2 (same `?key=`) -> MUST hit Alpha's own BaseCache via Prefix Delta!
+    let req_g3 = Request::builder()
+        .method(Method::POST)
+        .uri(format!(
+            "http://{edge_addr}/v1beta/models/gemini-2.5-pro:generateContent?key=AIzaSyTenantAlpha123456"
+        ))
+        .header(CONTENT_TYPE, "application/json")
+        .body(boxed_full(gemini_body_t2.clone()))
+        .unwrap();
+    let resp_g3 = client.request(req_g3).await.unwrap();
+    assert_eq!(resp_g3.status(), StatusCode::OK);
+    let _ = resp_g3.into_body().collect().await.unwrap();
+
+    let g_traces = edge_state.telemetry.recent_traces(3);
+    assert_eq!(g_traces.len(), 3);
+    let t_alpha_t2 = &g_traces[0];
+    let t_beta = &g_traces[1];
+    let t_alpha_t1 = &g_traces[2];
+    assert!(
+        t_alpha_t1.key_fp.starts_with("k:") && t_beta.key_fp.starts_with("k:"),
+        "Gemini ?key= must produce hashed key_fp instead of anon: alpha={}, beta={}",
+        t_alpha_t1.key_fp,
+        t_beta.key_fp
+    );
+    assert_ne!(
+        t_alpha_t1.key_fp, t_beta.key_fp,
+        "distinct Gemini ?key= tenants must have distinct key_fp"
+    );
+    assert_eq!(t_alpha_t1.key_fp, t_alpha_t2.key_fp);
+    assert_ne!(
+        t_beta.mode, "x-vg-delta+zstd",
+        "Tenant Beta with different Gemini ?key= MUST NOT hit Prefix Delta"
+    );
+    assert!(
+        t_beta.wire_up_bytes * 10 >= t_alpha_t1.wire_up_bytes * 9,
+        "Tenant Beta ({} B) MUST NOT reuse Tenant Alpha's ChunkCache ({} B)",
+        t_beta.wire_up_bytes,
+        t_alpha_t1.wire_up_bytes
+    );
+    assert_eq!(
+        t_alpha_t2.mode, "x-vg-delta+zstd",
+        "Tenant Alpha Turn 2 with same Gemini ?key= must hit Prefix Delta"
+    );
+    assert!(
+        t_alpha_t2.wire_up_bytes < 1_000,
+        "Tenant Alpha Turn 2 Delta wire bytes ({}) should be tiny",
+        t_alpha_t2.wire_up_bytes
+    );
+}
+
+#[tokio::test]
+async fn e2e_m3_v023_surgical_409_skel_base_cdc_chunk_and_client_gzip_inflate() {
+    use flate2::Compression;
+    use flate2::write::GzEncoder;
+    use std::io::Write;
+    use vg_codec::{CdcConfig, encode_cdc_packet};
+    use vg_proto::tenant_scope_from_request;
+
+    let recorded: Arc<Mutex<Vec<(Option<String>, Bytes)>>> = Arc::new(Mutex::new(Vec::new()));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let gw_addr = listener.local_addr().unwrap();
+    let recorded_bg = Arc::clone(&recorded);
+    tokio::spawn(async move {
+        loop {
+            let Ok((stream, _)) = listener.accept().await else {
+                break;
+            };
+            let rec = Arc::clone(&recorded_bg);
+            tokio::spawn(async move {
+                let svc = service_fn(move |req: Request<Incoming>| {
+                    let rec = Arc::clone(&rec);
+                    async move {
+                        let ce = req
+                            .headers()
+                            .get(CONTENT_ENCODING)
+                            .and_then(|v| v.to_str().ok())
+                            .map(str::to_string);
+                        let body = req.into_body().collect().await.unwrap().to_bytes();
+                        rec.lock().push((ce, body));
+                        Ok::<_, std::convert::Infallible>(
+                            Response::builder()
+                                .status(StatusCode::OK)
+                                .header(CONTENT_TYPE, "application/json")
+                                .body(boxed_full(Bytes::from_static(br#"{"ok":true}"#)))
+                                .unwrap(),
+                        )
+                    }
+                });
+                let _ = http1::Builder::new()
+                    .keep_alive(true)
+                    .serve_connection(TokioIo::new(stream), svc)
+                    .await;
+            });
+        }
+    });
+
+    let origin = OriginServer::bind(make_origin_cfg(gw_addr, false))
+        .await
+        .unwrap();
+    let origin_addr = origin.local_addr;
+    let origin_state = Arc::clone(&origin.state);
+    tokio::spawn(async move {
+        let _ = origin.serve().await;
+    });
+
+    let edge_cfg = EdgeConfig {
+        node: EdgeNodeConfig {
+            name: "edge-v023-surgical".into(),
+            billing_mode: BillingMode::OutOnly,
+            wan_iface: "lo".into(),
+            state_dir: std::env::temp_dir().join("vg-v023-edge-surgical"),
+        },
+        listen: ListenConfig {
+            addr: "127.0.0.1:0".into(),
+        },
+        mode: EdgeModeConfig {
+            role: EdgeRole::ServerProxy,
+        },
+        origin: EdgeOriginLinkConfig {
+            url: format!("http://{origin_addr}"),
+            shared_secret: SECRET.into(),
+            id: Some("origin-v023-surgical".into()),
+            capability_refresh_secs: 60,
+            request_timeout_secs: 30,
+            transport: OriginTransportMode::Http1,
+            quic_addr: None,
+            fail_threshold: 2,
+            cooldown_secs: 15,
+        },
+        origins: Vec::new(),
+        hub: None,
+        limits: EdgeLimitsConfig {
+            base_cache_mb: 32,
+            min_compress_bytes: 1024,
+            fastcdc_enabled: true,
+            decode_client_encoding: true,
+            ..Default::default()
+        },
+        return_policy: ReturnPolicyConfig::default(),
+    };
+    let edge = EdgeServer::bind(edge_cfg).await.unwrap();
+    let edge_addr = edge.local_addr;
+    let edge_state = Arc::clone(&edge.state);
+    tokio::spawn(async move {
+        let _ = edge.serve().await;
+    });
+
+    let client = build_origin_client();
+
+    // 1. Surgical `409 missing-base` on `XvgSkelDeltaZstd` -> `XvgSkelZstd`
+    //    (Origin evicts base_cache while keeping blob_cache: Edge MUST NOT re-upload the 140 KiB image!)
+    const B64_ALPHABET: &[u8; 64] =
+        b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut img_b64 = String::with_capacity(140 * 1024);
+    let mut rng: u64 = 0x1234_5678_9abc_def0;
+    for _ in 0..(140 * 1024) {
+        rng = rng
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        img_b64.push(B64_ALPHABET[((rng >> 58) & 63) as usize] as char);
+    }
+    let prompt_pad = "multimodal-conversation-context-".repeat(400);
+    let mm_t1 = Bytes::from(format!(
+        "{{\"image\":\"data:image/png;base64,{img_b64}\",\"history\":\"{prompt_pad}\",\"turn\":1}}"
+    ));
+    let mm_t2 = Bytes::from(format!(
+        "{{\"image\":\"data:image/png;base64,{img_b64}\",\"history\":\"{prompt_pad}\",\"turn\":2,\"q\":\"zoom in\"}}"
+    ));
+
+    let req_mm1 = Request::builder()
+        .method(Method::POST)
+        .uri(format!("http://{edge_addr}/v1/messages"))
+        .header(CONTENT_TYPE, "application/json")
+        .header(AUTHORIZATION, "Bearer sk-surgical-skel-base")
+        .header("x-session-id", "sess-mm-surgical")
+        .body(boxed_full(mm_t1.clone()))
+        .unwrap();
+    assert_eq!(
+        client.request(req_mm1).await.unwrap().status(),
+        StatusCode::OK
+    );
+
+    // Evict ONLY Origin's BaseCache — BlobCache still holds the 140 KiB image!
+    origin_state.base_cache.invalidate_all();
+
+    let req_mm2 = Request::builder()
+        .method(Method::POST)
+        .uri(format!("http://{edge_addr}/v1/messages"))
+        .header(CONTENT_TYPE, "application/json")
+        .header(AUTHORIZATION, "Bearer sk-surgical-skel-base")
+        .header("x-session-id", "sess-mm-surgical")
+        .body(boxed_full(mm_t2.clone()))
+        .unwrap();
+    let resp_mm2 = client.request(req_mm2).await.unwrap();
+    assert_eq!(resp_mm2.status(), StatusCode::OK);
+    let _ = resp_mm2.into_body().collect().await.unwrap();
+    assert_eq!(recorded.lock().last().unwrap().1, mm_t2);
+
+    let mm_trace = edge_state.telemetry.recent_traces(1).pop().unwrap();
+    assert!(mm_trace.retry_409, "Turn 2 must trigger 409 missing-base");
+    assert_eq!(mm_trace.retry_reason.as_deref(), Some("missing-base"));
+    assert_eq!(
+        mm_trace.mode, "x-vg-skel+zstd",
+        "surgical missing-base retry must downgrade XvgSkelDeltaZstd -> XvgSkelZstd instead of XvgZstd"
+    );
+    assert!(
+        mm_trace.blob_saved_bytes >= 140_000,
+        "surgical missing-base retry must preserve stripped blob savings: {:?}",
+        mm_trace.blob_saved_bytes
+    );
+    assert!(
+        mm_trace.wire_up_bytes < 25_000,
+        "surgical XvgSkelZstd retry wire bytes ({}) must avoid re-uploading 140 KiB image",
+        mm_trace.wire_up_bytes
+    );
+
+    // 2. Surgical `409 missing-chunk` on `XvgCdcZstd` -> partial `XvgCdcZstd`
+    let shared_tools = shared_system_tools_prompt();
+    let cdc_s1 = Bytes::from(format!("{{\"tools\":[{shared_tools}],\"sess\":\"1\"}}"));
+    let cdc_s2 = Bytes::from(format!("{{\"tools\":[{shared_tools}],\"sess\":\"2\"}}"));
+    let cdc_auth = "Bearer sk-surgical-cdc-chunk";
+
+    let req_c1 = Request::builder()
+        .method(Method::POST)
+        .uri(format!("http://{edge_addr}/v1/messages"))
+        .header(CONTENT_TYPE, "application/json")
+        .header(AUTHORIZATION, cdc_auth)
+        .header("x-session-id", "sess-cdc-1")
+        .body(boxed_full(cdc_s1.clone()))
+        .unwrap();
+    assert_eq!(
+        client.request(req_c1).await.unwrap().status(),
+        StatusCode::OK
+    );
+
+    // Evict ONLY the 1st FastCDC chunk from Origin's ChunkCache, keeping the other ~20+ chunks intact!
+    let mut cdc_hdrs = HeaderMap::new();
+    cdc_hdrs.insert(AUTHORIZATION, HeaderValue::from_static(cdc_auth));
+    let cdc_tenant = tenant_scope_from_request(&cdc_hdrs, "/v1/messages");
+    let first_chunk_hash = encode_cdc_packet(&cdc_s1, CdcConfig::default(), |_| false)
+        .unwrap()
+        .inline_hashes[0];
+    origin_state
+        .chunk_cache
+        .invalidate(cdc_tenant, first_chunk_hash);
+
+    let req_c2 = Request::builder()
+        .method(Method::POST)
+        .uri(format!("http://{edge_addr}/v1/messages"))
+        .header(CONTENT_TYPE, "application/json")
+        .header(AUTHORIZATION, cdc_auth)
+        .header("x-session-id", "sess-cdc-2")
+        .body(boxed_full(cdc_s2.clone()))
+        .unwrap();
+    let resp_c2 = client.request(req_c2).await.unwrap();
+    assert_eq!(resp_c2.status(), StatusCode::OK);
+    let _ = resp_c2.into_body().collect().await.unwrap();
+    assert_eq!(recorded.lock().last().unwrap().1, cdc_s2);
+
+    let cdc_trace = edge_state.telemetry.recent_traces(1).pop().unwrap();
+    assert!(
+        cdc_trace.retry_409,
+        "Session 2 must trigger 409 missing-chunk"
+    );
+    assert_eq!(cdc_trace.retry_reason.as_deref(), Some("missing-chunk"));
+    assert_eq!(
+        cdc_trace.mode, "x-vg-cdc+zstd",
+        "surgical partial CDC retry must preserve surviving chunk hits"
+    );
+    assert!(
+        cdc_trace.wire_up_bytes < 40_000,
+        "surgical partial CDC retry wire bytes ({}) must avoid re-uploading 180 KiB full body",
+        cdc_trace.wire_up_bytes
+    );
+
+    // 3. `decode_client_encoding = true`: client sends gzipped Turn 1 & Turn 2 ->
+    //    Edge inflates safely, strips Content-Encoding, Origin forwards plaintext, Turn 2 hits Delta!
+    let gz_t1 = Bytes::from(format!(
+        "{{\"conversation\":\"{}\",\"turn\":1}}",
+        "client-gzipped-turn-payload-".repeat(900)
+    ));
+    let gz_t2 = Bytes::from(format!(
+        "{{\"conversation\":\"{}\",\"turn\":2,\"msg\":\"follow-up\"}}",
+        "client-gzipped-turn-payload-".repeat(900)
+    ));
+    let gzip_encode = |data: &[u8]| -> Bytes {
+        let mut enc = GzEncoder::new(Vec::new(), Compression::fast());
+        enc.write_all(data).unwrap();
+        Bytes::from(enc.finish().unwrap())
+    };
+
+    for (turn_idx, plain) in [(&gz_t1), (&gz_t2)].into_iter().enumerate() {
+        let compressed = gzip_encode(plain);
+        let req = Request::builder()
+            .method(Method::POST)
+            .uri(format!("http://{edge_addr}/v1/messages"))
+            .header(CONTENT_TYPE, "application/json")
+            .header(CONTENT_ENCODING, "gzip")
+            .header(AUTHORIZATION, "Bearer sk-gzip-client-inflate")
+            .header("x-session-id", "sess-gzip-inflate")
+            .body(boxed_full(compressed))
+            .unwrap();
+        let resp = client.request(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let _ = resp.into_body().collect().await.unwrap();
+        let (seen_ce, seen_body) = recorded.lock().last().unwrap().clone();
+        assert!(
+            seen_ce.is_none(),
+            "Origin must forward inflated plaintext without Content-Encoding (turn {turn_idx})"
+        );
+        assert_eq!(
+            seen_body, *plain,
+            "upstream body must match inflated plaintext"
+        );
+    }
+
+    let gz_t2_trace = edge_state.telemetry.recent_traces(1).pop().unwrap();
+    assert_eq!(
+        gz_t2_trace.mode, "x-vg-delta+zstd",
+        "Turn 2 of client-gzipped session must hit VeloGate Delta after bounded inflation"
+    );
+    assert!(
+        gz_t2_trace.wire_up_bytes < 1_000,
+        "Turn 2 Delta wire bytes ({}) should be < 1 KiB",
+        gz_t2_trace.wire_up_bytes
+    );
+}

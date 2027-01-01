@@ -1,4 +1,4 @@
-use std::io::Write;
+use std::io::{Read, Write};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -27,12 +27,69 @@ pub fn boxed_incoming(incoming: Incoming) -> BoxedBody {
     incoming.map_err(SseError::Hyper).boxed()
 }
 
+const MAX_STREAM_DECODE_CHUNK_BYTES: usize = 16 * 1024 * 1024;
+
+/// Bounded decompression of client-sent `Content-Encoding` (`gzip`, `zstd`, `br`) when
+/// `limits.decode_client_encoding = true` on Edge.
+///
+/// - Returns `Ok(Some(inflated))` when decoded cleanly within `max_bytes`.
+/// - Returns `Ok(None)` for unknown/unsupported/multi-layer encodings so caller can passthrough safely.
+/// - Returns `Err(SseError::Io(InvalidData))` on bomb/limit overflow or corrupt payload.
+pub fn decode_client_body_bounded(
+    encoding: &str,
+    compressed: &[u8],
+    max_bytes: usize,
+) -> Result<Option<Bytes>, SseError> {
+    let alg = encoding.trim().to_ascii_lowercase();
+    let limit = (max_bytes as u64).saturating_add(1);
+    let mut out = Vec::new();
+    match alg.as_str() {
+        "gzip" | "x-gzip" => {
+            let dec = flate2::read::GzDecoder::new(compressed);
+            dec.take(limit).read_to_end(&mut out)?;
+        }
+        "zstd" => {
+            let dec = zstd::stream::read::Decoder::new(compressed)?;
+            dec.take(limit).read_to_end(&mut out)?;
+        }
+        "br" => {
+            let dec = brotli::Decompressor::new(compressed, 4096);
+            dec.take(limit).read_to_end(&mut out)?;
+        }
+        _ => return Ok(None),
+    }
+    if out.len() > max_bytes {
+        return Err(SseError::Io(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("decoded client body exceeds {max_bytes} bytes limit"),
+        )));
+    }
+    Ok(Some(Bytes::from(out)))
+}
+
 #[derive(Clone, Default)]
-struct SharedBuf(Arc<Mutex<Vec<u8>>>);
+struct SharedBuf {
+    inner: Arc<Mutex<Vec<u8>>>,
+    max_bytes: usize,
+}
 
 impl SharedBuf {
+    fn unbounded() -> Self {
+        Self {
+            inner: Arc::new(Mutex::new(Vec::new())),
+            max_bytes: 0,
+        }
+    }
+
+    fn bounded(max_bytes: usize) -> Self {
+        Self {
+            inner: Arc::new(Mutex::new(Vec::new())),
+            max_bytes,
+        }
+    }
+
     fn take_bytes(&self) -> Bytes {
-        let mut guard = self.0.lock();
+        let mut guard = self.inner.lock();
         if guard.is_empty() {
             Bytes::new()
         } else {
@@ -43,7 +100,17 @@ impl SharedBuf {
 
 impl Write for SharedBuf {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().extend_from_slice(buf);
+        let mut guard = self.inner.lock();
+        if self.max_bytes > 0 && guard.len().saturating_add(buf.len()) > self.max_bytes {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!(
+                    "streaming decode chunk output exceeded {} bytes cap",
+                    self.max_bytes
+                ),
+            ));
+        }
+        guard.extend_from_slice(buf);
         Ok(buf.len())
     }
 
@@ -60,7 +127,7 @@ pub struct StreamingGzipEncoder {
 
 impl StreamingGzipEncoder {
     pub fn new(level: u32) -> Self {
-        let buf = SharedBuf::default();
+        let buf = SharedBuf::unbounded();
         let encoder = GzEncoder::new(buf.clone(), Compression::new(level.clamp(1, 9)));
         Self {
             buf,
@@ -92,8 +159,8 @@ pub struct StreamingBrotliEncoder {
 
 impl StreamingBrotliEncoder {
     pub fn new(quality: u32) -> Self {
-        let buf = SharedBuf::default();
-        let encoder = CompressorWriter::new(buf.clone(), 4096, quality.clamp(1, 11), 20);
+        let buf = SharedBuf::unbounded();
+        let encoder = CompressorWriter::new(buf.clone(), 4096, quality.clamp(1, 11), 17);
         Self {
             buf,
             encoder: Some(encoder),
@@ -129,12 +196,13 @@ impl StreamingZstdEncoder {
     }
 
     pub fn new_with_dict(level: i32, dict: Option<&[u8]>) -> Result<Self, SseError> {
-        let buf = SharedBuf::default();
+        let buf = SharedBuf::unbounded();
         let lvl = level.clamp(1, 19);
-        let encoder = match dict {
+        let mut encoder = match dict {
             Some(d) => zstd::stream::write::Encoder::with_dictionary(buf.clone(), lvl, d)?,
             None => zstd::stream::write::Encoder::new(buf.clone(), lvl)?,
         };
+        let _ = encoder.window_log(17);
         Ok(Self {
             buf,
             encoder: Some(encoder),
@@ -170,7 +238,7 @@ impl StreamingZstdDecoder {
     }
 
     pub fn new_with_dict(dict: Option<&[u8]>) -> Result<Self, SseError> {
-        let buf = SharedBuf::default();
+        let buf = SharedBuf::bounded(MAX_STREAM_DECODE_CHUNK_BYTES);
         let decoder = match dict {
             Some(d) => zstd::stream::write::Decoder::with_dictionary(buf.clone(), d)?,
             None => zstd::stream::write::Decoder::new(buf.clone())?,
@@ -335,10 +403,15 @@ impl Body for TrailerCounterBody {
 }
 
 /// Zero-buffering Hyper `Body` adapter that transforms and immediately flushes every chunk.
+///
+/// Guarantees strict HTTP frame ordering: if a trailing metadata frame (e.g. `Frame::trailers`)
+/// arrives before EOF, the transform is finalized and its trailing bytes (such as the gzip CRC32
+/// footer) are emitted strictly BEFORE the trailer frame.
 pub struct TransformBody {
     inner: BoxedBody,
     transform: StreamTransform,
     finished: bool,
+    pending_trailer: Option<Frame<Bytes>>,
 }
 
 impl TransformBody {
@@ -347,6 +420,7 @@ impl TransformBody {
             inner,
             transform,
             finished: false,
+            pending_trailer: None,
         }
         .boxed()
     }
@@ -362,6 +436,9 @@ impl Body for TransformBody {
     ) -> Poll<Option<Result<Frame<Self::Data>, Self::Error>>> {
         let this = self.as_mut().get_mut();
         loop {
+            if let Some(trailer) = this.pending_trailer.take() {
+                return Poll::Ready(Some(Ok(trailer)));
+            }
             if this.finished {
                 return Poll::Ready(None);
             }
@@ -383,7 +460,17 @@ impl Body for TransformBody {
                             }
                         }
                     }
-                    Err(non_data_frame) => return Poll::Ready(Some(Ok(non_data_frame))),
+                    Err(non_data_frame) => {
+                        this.finished = true;
+                        match this.transform.finish() {
+                            Ok(tail) if !tail.is_empty() => {
+                                this.pending_trailer = Some(non_data_frame);
+                                return Poll::Ready(Some(Ok(Frame::data(tail))));
+                            }
+                            Ok(_) => return Poll::Ready(Some(Ok(non_data_frame))),
+                            Err(e) => return Poll::Ready(Some(Err(e))),
+                        }
+                    }
                 },
                 Poll::Ready(Some(Err(e))) => {
                     this.finished = true;
@@ -470,5 +557,122 @@ mod tests {
 
         let expected: Vec<u8> = chunks.concat();
         assert_eq!(total_decoded, expected);
+    }
+
+    #[tokio::test]
+    async fn transform_body_emits_gzip_footer_strictly_before_trailers() {
+        use http_body_util::StreamBody;
+        use tokio::sync::mpsc;
+
+        let (tx, rx) = mpsc::channel(8);
+        let stream = futures_util::stream::unfold(rx, |mut r| async {
+            r.recv().await.map(|item| (item, r))
+        });
+        let raw_body: BoxedBody = StreamBody::new(stream).boxed();
+        let mut transformed = TransformBody::wrap(raw_body, StreamTransform::gzip_encode(1));
+
+        let payload = b"data: {\"delta\":\"hello\"}\n\n";
+        tx.send(Ok(Frame::data(Bytes::from_static(payload))))
+            .await
+            .unwrap();
+        let mut trailer_map = HeaderMap::new();
+        trailer_map.insert(
+            HeaderName::from_static("x-vg-raw-down-bytes"),
+            HeaderValue::from_static("26"),
+        );
+        tx.send(Ok(Frame::trailers(trailer_map))).await.unwrap();
+        drop(tx);
+
+        let mut data_bytes = Vec::new();
+        let mut saw_trailer = false;
+        while let Some(res) = transformed.frame().await {
+            let frame = res.unwrap();
+            if let Some(d) = frame.data_ref() {
+                assert!(
+                    !saw_trailer,
+                    "data frames must NEVER be emitted after trailers"
+                );
+                data_bytes.extend_from_slice(d);
+            } else if let Some(t) = frame.trailers_ref() {
+                assert_eq!(
+                    t.get("x-vg-raw-down-bytes").and_then(|v| v.to_str().ok()),
+                    Some("26")
+                );
+                saw_trailer = true;
+            }
+        }
+        assert!(saw_trailer, "trailer must be preserved");
+        let mut dec = GzDecoder::new(&data_bytes[..]);
+        let mut decoded = Vec::new();
+        dec.read_to_end(&mut decoded).unwrap();
+        assert_eq!(decoded, payload);
+    }
+
+    #[test]
+    fn decode_client_body_bounded_handles_gzip_zstd_br_and_blocks_bomb() {
+        let plain = b"{\"messages\":[{\"role\":\"user\",\"content\":\"hello world!\"}]}".repeat(64);
+
+        // gzip / x-gzip
+        let mut gz = GzEncoder::new(Vec::new(), Compression::fast());
+        gz.write_all(&plain).unwrap();
+        let gz_bytes = gz.finish().unwrap();
+        assert_eq!(
+            decode_client_body_bounded("gzip", &gz_bytes, plain.len() + 16)
+                .unwrap()
+                .unwrap()
+                .as_ref(),
+            plain.as_slice()
+        );
+        assert_eq!(
+            decode_client_body_bounded("X-GZIP", &gz_bytes, plain.len())
+                .unwrap()
+                .unwrap()
+                .as_ref(),
+            plain.as_slice()
+        );
+
+        // zstd
+        let zstd_bytes = zstd::stream::encode_all(&plain[..], 1).unwrap();
+        assert_eq!(
+            decode_client_body_bounded("zstd", &zstd_bytes, plain.len())
+                .unwrap()
+                .unwrap()
+                .as_ref(),
+            plain.as_slice()
+        );
+
+        // brotli
+        let mut br_bytes = Vec::new();
+        {
+            let mut br_enc = CompressorWriter::new(&mut br_bytes, 4096, 4, 20);
+            br_enc.write_all(&plain).unwrap();
+        }
+        assert_eq!(
+            decode_client_body_bounded("br", &br_bytes, plain.len())
+                .unwrap()
+                .unwrap()
+                .as_ref(),
+            plain.as_slice()
+        );
+
+        // Unsupported / multi-layer -> Ok(None) for safe passthrough
+        assert!(
+            decode_client_body_bounded("deflate", &gz_bytes, plain.len())
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            decode_client_body_bounded("gzip, br", &gz_bytes, plain.len())
+                .unwrap()
+                .is_none()
+        );
+
+        // Bomb / size cap exceeded -> Err containing "exceeds"
+        let err = decode_client_body_bounded("gzip", &gz_bytes, plain.len() - 1)
+            .expect_err("must reject decoded body exceeding max_bytes");
+        assert!(
+            err.to_string().contains("exceeds"),
+            "unexpected error: {err}"
+        );
     }
 }

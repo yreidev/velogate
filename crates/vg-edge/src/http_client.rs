@@ -211,6 +211,14 @@ pub struct PlainOrTlsConnector {
 
 impl PlainOrTlsConnector {
     pub fn new(monitor: Option<Arc<SocketMonitor>>) -> Self {
+        Self::new_with_alpn(monitor, vec![b"http/1.1".to_vec()])
+    }
+
+    pub fn new_h2(monitor: Option<Arc<SocketMonitor>>) -> Self {
+        Self::new_with_alpn(monitor, vec![b"h2".to_vec()])
+    }
+
+    fn new_with_alpn(monitor: Option<Arc<SocketMonitor>>, alpn: Vec<Vec<u8>>) -> Self {
         let mut roots = RootCertStore::empty();
         roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
         let mut cfg = ClientConfig::builder_with_provider(Arc::new(
@@ -220,7 +228,7 @@ impl PlainOrTlsConnector {
         .expect("valid default TLS versions")
         .with_root_certificates(roots)
         .with_no_client_auth();
-        cfg.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+        cfg.alpn_protocols = alpn;
         Self {
             tls: TlsConnector::from(Arc::new(cfg)),
             monitor,
@@ -231,6 +239,22 @@ impl PlainOrTlsConnector {
 impl Default for PlainOrTlsConnector {
     fn default() -> Self {
         Self::new(None)
+    }
+}
+
+struct TrackedFdGuard(Option<Arc<TrackedFd>>);
+
+impl TrackedFdGuard {
+    fn take(&mut self) -> Option<Arc<TrackedFd>> {
+        self.0.take()
+    }
+}
+
+impl Drop for TrackedFdGuard {
+    fn drop(&mut self) {
+        if let Some(t) = self.0.take() {
+            t.invalidate();
+        }
     }
 }
 
@@ -255,10 +279,19 @@ impl tower_service::Service<Uri> for PlainOrTlsConnector {
                 })?
                 .to_string();
             let port = dst.port_u16().unwrap_or(if is_https { 443 } else { 80 });
-            let tcp = TcpStream::connect((host.as_str(), port)).await?;
+            let tcp = tokio::time::timeout(
+                Duration::from_secs(10),
+                TcpStream::connect((host.as_str(), port)),
+            )
+            .await
+            .map_err(|_| {
+                std::io::Error::new(std::io::ErrorKind::TimedOut, "origin tcp connect timeout")
+            })??;
             let _ = tcp.set_nodelay(true);
 
-            let tracked = monitor.as_ref().map(|mon| {
+            // Guard ensures `TrackedFd::invalidate()` ALWAYS runs before `tcp` drops if
+            // `ServerName::try_from`, `tls.connect`, or task cancellation aborts handshake.
+            let mut tracked_guard = TrackedFdGuard(monitor.as_ref().map(|mon| {
                 let is_ipv6 = tcp.peer_addr().map(|a| a.is_ipv6()).unwrap_or(false);
                 #[cfg(unix)]
                 let fd = {
@@ -268,20 +301,28 @@ impl tower_service::Service<Uri> for PlainOrTlsConnector {
                 #[cfg(not(unix))]
                 let fd = -1;
                 mon.register_socket(fd, is_ipv6)
-            });
+            }));
 
             if is_https {
                 let server_name = ServerName::try_from(host)
                     .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
-                let tls_stream = tls.connect(server_name, tcp).await?;
+                let tls_stream =
+                    tokio::time::timeout(Duration::from_secs(10), tls.connect(server_name, tcp))
+                        .await
+                        .map_err(|_| {
+                            std::io::Error::new(
+                                std::io::ErrorKind::TimedOut,
+                                "origin tls handshake timeout",
+                            )
+                        })??;
                 Ok(MaybeTlsStream::Tls {
                     io: Box::new(TokioIo::new(tls_stream)),
-                    tracked,
+                    tracked: tracked_guard.take(),
                 })
             } else {
                 Ok(MaybeTlsStream::Plain {
                     io: TokioIo::new(tcp),
-                    tracked,
+                    tracked: tracked_guard.take(),
                 })
             }
         })
@@ -296,21 +337,24 @@ pub fn build_origin_client() -> OriginHttpClient {
 
 pub fn build_monitored_origin_client(monitor: Option<Arc<SocketMonitor>>) -> OriginHttpClient {
     Client::builder(TokioExecutor::new())
+        .pool_timer(TokioTimer::new())
         .pool_idle_timeout(Duration::from_secs(90))
         .pool_max_idle_per_host(128)
         .http1_title_case_headers(false)
         .build(PlainOrTlsConnector::new(monitor))
 }
 
-/// Persistent HTTP/2 (`origin-link` H2) multiplexed client with HPACK header compression
-/// and periodic HTTP/2 PING keepalive frames.
+/// Persistent HTTP/2 (`origin-link` H2) multiplexed client with HPACK header compression,
+/// 256 KiB header-list budget, strict `h2` ALPN, and periodic HTTP/2 PING keepalive frames.
 pub fn build_h2_origin_client(monitor: Option<Arc<SocketMonitor>>) -> OriginHttpClient {
     Client::builder(TokioExecutor::new())
         .timer(TokioTimer::new())
+        .pool_timer(TokioTimer::new())
         .pool_idle_timeout(Duration::from_secs(120))
         .http2_only(true)
+        .http2_max_header_list_size(256 * 1024)
         .http2_keep_alive_interval(Some(Duration::from_secs(15)))
         .http2_keep_alive_timeout(Duration::from_secs(10))
         .http2_keep_alive_while_idle(true)
-        .build(PlainOrTlsConnector::new(monitor))
+        .build(PlainOrTlsConnector::new_h2(monitor))
 }

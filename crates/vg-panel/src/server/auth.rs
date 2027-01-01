@@ -1,18 +1,19 @@
 use std::collections::{HashMap, VecDeque};
+use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use axum::Json;
-use axum::extract::State;
+use axum::extract::{ConnectInfo, Extension, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use hmac::{Hmac, KeyInit, Mac};
-use parking_lot::Mutex;
+use parking_lot::{Mutex, RwLock};
 use serde::Deserialize;
 use sha2::Sha256;
 use subtle::ConstantTimeEq;
-use tracing::info;
+use tracing::{info, warn};
 use vg_proto::PanelConfig;
 
 use crate::db::{PanelDb, now_ms, random_hex};
@@ -69,14 +70,25 @@ impl LoginRateLimiter {
         let now = Instant::now();
         let mut map = self.buckets.lock();
         if map.len() >= 4096 && !map.contains_key(key) {
+            // First drop expired entries while preserving ALL active lockouts.
             map.retain(|_, b| {
                 b.locked_until.is_some_and(|u| u > now)
                     || b.failures
                         .back()
                         .is_some_and(|t| now.duration_since(*t) <= AUTH_FAIL_WINDOW)
             });
+            // If still full, evict unlocked entries first so spoofed floods NEVER wipe active lockouts.
             if map.len() >= 4096 {
-                map.clear();
+                map.retain(|_, b| b.locked_until.is_some_and(|u| u > now));
+            }
+            // If 4,096 distinct IPs are simultaneously locked, evict only the soonest-expiring lockout.
+            if map.len() >= 4096
+                && let Some(evict_key) = map
+                    .iter()
+                    .min_by_key(|(_, b)| b.locked_until)
+                    .map(|(k, _)| k.clone())
+            {
+                map.remove(&evict_key);
             }
         }
         let bucket = map.entry(key.to_string()).or_insert_with(|| AuthBucket {
@@ -105,8 +117,21 @@ pub struct PanelState {
     pub db: Arc<PanelDb>,
     pub hub: Arc<ControlHub>,
     pub config: PanelConfig,
-    pub session_secret: String,
+    secret_path: PathBuf,
+    session_secret: RwLock<String>,
     pub(super) auth_limiter: LoginRateLimiter,
+}
+
+fn write_secret_file(path: &std::path::Path, secret: &str) {
+    if let Err(e) = std::fs::write(path, secret) {
+        warn!(path = %path.display(), error = %e, "Failed persisting panel session secret");
+        return;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+    }
 }
 
 impl PanelState {
@@ -125,13 +150,15 @@ impl PanelState {
             );
         }
 
-        // Persist a stable session HMAC key inside data_dir so browser sessions survive restarts.
+        // Persist a stable 0600 session HMAC key inside data_dir so browser sessions survive restarts.
         let secret_path = data_dir.join(".panel-session-key");
-        let session_secret = if let Ok(s) = std::fs::read_to_string(&secret_path) {
+        let session_secret = if let Ok(s) = std::fs::read_to_string(&secret_path)
+            && !s.trim().is_empty()
+        {
             s.trim().to_string()
         } else {
             let s = random_hex(32);
-            let _ = std::fs::write(&secret_path, &s);
+            write_secret_file(&secret_path, &s);
             s
         };
 
@@ -139,9 +166,18 @@ impl PanelState {
             db,
             hub: ControlHub::new(),
             config,
-            session_secret,
+            secret_path,
+            session_secret: RwLock::new(session_secret),
             auth_limiter: LoginRateLimiter::new(),
         }))
+    }
+
+    /// Rotate the session HMAC key (and persist with 0600 permissions) so all previously
+    /// issued 7-day tokens/cookies are immediately revoked on password change.
+    pub(super) fn rotate_session_secret(&self) {
+        let fresh = random_hex(32);
+        write_secret_file(&self.secret_path, &fresh);
+        *self.session_secret.write() = fresh;
     }
 
     fn is_https_request(&self, headers: &HeaderMap) -> bool {
@@ -174,17 +210,22 @@ impl PanelState {
     fn sign_session_token(&self, username: &str) -> String {
         let exp = now_ms() + SESSION_TTL_MS;
         let payload = format!("{username}:{exp}");
-        let mut mac = HmacSha256::new_from_slice(self.session_secret.as_bytes()).expect("hmac key");
+        let secret = self.session_secret.read();
+        let mut mac = HmacSha256::new_from_slice(secret.as_bytes()).expect("hmac key");
         mac.update(payload.as_bytes());
         let sig = hex::encode(mac.finalize().into_bytes());
         format!("{username}:{exp}:{sig}")
     }
 
     pub(super) fn verify_session_token(&self, token: &str) -> Option<String> {
-        let mut parts = token.trim().splitn(3, ':');
-        let user = parts.next()?;
-        let exp_s = parts.next()?;
+        // Parse from the right (`sig`, `exp`, `username`) so usernames containing `:` work cleanly.
+        let mut parts = token.trim().rsplitn(3, ':');
         let sig_hex = parts.next()?;
+        let exp_s = parts.next()?;
+        let user = parts.next()?;
+        if user.is_empty() {
+            return None;
+        }
         let exp: i64 = exp_s.parse().ok()?;
         if now_ms() > exp {
             return None;
@@ -194,7 +235,8 @@ impl PanelState {
             return None;
         }
         let payload = format!("{user}:{exp}");
-        let mut mac = HmacSha256::new_from_slice(self.session_secret.as_bytes()).expect("hmac key");
+        let secret = self.session_secret.read();
+        let mut mac = HmacSha256::new_from_slice(secret.as_bytes()).expect("hmac key");
         mac.update(payload.as_bytes());
         let expected = mac.finalize().into_bytes();
         if bool::from(provided.ct_eq(expected.as_slice())) {
@@ -231,10 +273,18 @@ impl PanelState {
     }
 }
 
-pub(super) fn client_ip_key(headers: &HeaderMap) -> String {
+/// Derive the rate-limiter client IP key safely:
+/// - For non-loopback direct TCP peers, ALWAYS use the real socket peer IP (ignores all spoofed headers).
+/// - For local reverse-proxy peers (`127.0.0.1` / `::1`), trust `X-Real-IP` or the rightmost
+///   `X-Forwarded-For` hop added by local Nginx; NEVER trust unvalidated `CF-Connecting-IP`.
+pub(super) fn client_ip_key(headers: &HeaderMap, peer_addr: Option<SocketAddr>) -> String {
+    if let Some(addr) = peer_addr
+        && !addr.ip().is_loopback()
+    {
+        return addr.ip().to_string();
+    }
     if let Some(ip) = headers
-        .get("cf-connecting-ip")
-        .or_else(|| headers.get("x-real-ip"))
+        .get("x-real-ip")
         .and_then(|v| v.to_str().ok())
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -244,13 +294,13 @@ pub(super) fn client_ip_key(headers: &HeaderMap) -> String {
     if let Some(xff) = headers
         .get("x-forwarded-for")
         .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.split(',').next())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
+        .and_then(|s| s.rsplit(',').map(str::trim).find(|p| !p.is_empty()))
     {
         return xff.to_string();
     }
-    "direct".into()
+    peer_addr
+        .map(|a| a.ip().to_string())
+        .unwrap_or_else(|| "direct".into())
 }
 
 pub(super) fn rate_limited_response(retry_after_secs: u64) -> Response {
@@ -275,10 +325,12 @@ pub(super) struct LoginReq {
 
 pub(super) async fn api_login(
     State(state): State<Arc<PanelState>>,
+    peer: Option<Extension<ConnectInfo<SocketAddr>>>,
     headers: HeaderMap,
     Json(req): Json<LoginReq>,
 ) -> Response {
-    let ip_key = format!("login:{}", client_ip_key(&headers));
+    let peer_addr = peer.map(|Extension(ConnectInfo(addr))| addr);
+    let ip_key = format!("login:{}", client_ip_key(&headers, peer_addr));
     if let Err(retry_after) = state.auth_limiter.check_allowed(&ip_key) {
         return rate_limited_response(retry_after);
     }
@@ -349,6 +401,8 @@ pub(super) async fn api_change_password(
 
     match res {
         Ok(Ok(())) => {
+            // Immediately revoke all pre-existing 7-day sessions across browsers/devices.
+            state.rotate_session_secret();
             let token = state.sign_session_token(&username);
             let cookie =
                 state.format_session_cookie(&token, 604800, state.is_https_request(&headers));
@@ -375,5 +429,75 @@ pub(super) async fn api_me(State(state): State<Arc<PanelState>>, headers: Header
     match state.require_admin(&headers) {
         Ok(username) => Json(serde_json::json!({ "username": username })).into_response(),
         Err(resp) => resp,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::{IpAddr, Ipv4Addr};
+
+    #[test]
+    fn client_ip_key_ignores_spoofed_cf_header_and_uses_rightmost_xff() {
+        let mut h = HeaderMap::new();
+        h.insert("cf-connecting-ip", HeaderValue::from_static("9.9.9.9"));
+        h.insert(
+            "x-forwarded-for",
+            HeaderValue::from_static("1.1.1.1, 203.0.113.5"),
+        );
+
+        // Behind local loopback Nginx: ignores CF-Connecting-IP and uses rightmost XFF hop.
+        let local_proxy = Some(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 43210));
+        assert_eq!(client_ip_key(&h, local_proxy), "203.0.113.5");
+
+        // When X-Real-IP is set by local Nginx, prefers it over spoofed CF-Connecting-IP.
+        h.insert("x-real-ip", HeaderValue::from_static("198.51.100.7"));
+        assert_eq!(client_ip_key(&h, local_proxy), "198.51.100.7");
+
+        // Direct non-loopback peer: ignores ALL forwarding headers completely.
+        let direct_peer = Some(SocketAddr::new(
+            IpAddr::V4(Ipv4Addr::new(192, 0, 2, 44)),
+            55555,
+        ));
+        assert_eq!(client_ip_key(&h, direct_peer), "192.0.2.44");
+    }
+
+    #[test]
+    fn rate_limiter_preserves_active_lockouts_under_spoof_flood() {
+        let limiter = LoginRateLimiter::new();
+        for _ in 0..AUTH_MAX_FAILURES {
+            limiter.record_failure("login:attacker");
+        }
+        assert!(limiter.check_allowed("login:attacker").is_err());
+
+        // Flood 5,000 unique single-failure keys (previously triggered `map.clear()`!).
+        for i in 0..5_000 {
+            limiter.record_failure(&format!("login:flood-{i}"));
+        }
+        assert!(
+            limiter.check_allowed("login:attacker").is_err(),
+            "flooding unique keys must NEVER clear existing lockouts"
+        );
+    }
+
+    #[test]
+    fn rotating_session_secret_revokes_previous_tokens() {
+        let dir = std::env::temp_dir().join(format!("vg-auth-rot-{}", random_hex(8)));
+        std::fs::create_dir_all(&dir).unwrap();
+        let state = PanelState::new(dir.clone(), PanelConfig::default()).unwrap();
+        let old_tok = state.sign_session_token("admin:ops");
+        assert_eq!(
+            state.verify_session_token(&old_tok).as_deref(),
+            Some("admin:ops")
+        );
+
+        state.rotate_session_secret();
+        assert!(state.verify_session_token(&old_tok).is_none());
+        let new_tok = state.sign_session_token("admin:ops");
+        assert_eq!(
+            state.verify_session_token(&new_tok).as_deref(),
+            Some("admin:ops")
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -363,12 +363,30 @@ async fn e2e_m2_panel_onboarding_live_inspector_hot_kill_switch_and_rollup() {
         .uri(format!("http://{panel_addr}/api/auth/login"))
         .header(CONTENT_TYPE, "application/json")
         .header("x-real-ip", "203.0.113.77")
+        .header("cf-connecting-ip", "9.9.9.9")
         .body(boxed_full(Bytes::from(
             r#"{"username":"admin","password":"test-pass-123"}"#,
         )))
         .unwrap();
     let blocked_resp = client.request(blocked_req).await.unwrap();
-    assert_eq!(blocked_resp.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(
+        blocked_resp.status(),
+        StatusCode::TOO_MANY_REQUESTS,
+        "spoofed CF-Connecting-IP must NOT bypass local reverse-proxy rate limiter"
+    );
+
+    // Malformed non-ASCII `sha256:` key override must return 400 cleanly (zero UTF-8 slice panic).
+    let bad_utf8_req = Request::builder()
+        .method(Method::POST)
+        .uri(format!("http://{panel_addr}/api/policies/key-override"))
+        .header(CONTENT_TYPE, "application/json")
+        .header(AUTHORIZATION, format!("Bearer {admin_token}"))
+        .body(boxed_full(Bytes::from(
+            r#"{"key_input":"sha256:中文测试1234","label":"","force_return_encoding":"off","force_delta":"auto","note":""}"#,
+        )))
+        .unwrap();
+    let bad_utf8_resp = client.request(bad_utf8_req).await.unwrap();
+    assert_eq!(bad_utf8_resp.status(), StatusCode::BAD_REQUEST);
 
     let chg_req = Request::builder()
         .method(Method::POST)
@@ -386,11 +404,42 @@ async fn e2e_m2_panel_onboarding_live_inspector_hot_kill_switch_and_rollup() {
         .headers()
         .get(http::header::SET_COOKIE)
         .and_then(|v| v.to_str().ok())
-        .unwrap_or("");
+        .unwrap_or("")
+        .to_string();
     assert!(
         set_cookie.contains("Secure") && set_cookie.contains("HttpOnly"),
         "HTTPS forwarded login/password-change must set Secure + HttpOnly cookie: {set_cookie}"
     );
+    let chg_body: serde_json::Value =
+        serde_json::from_slice(&chg_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let new_token = chg_body["token"].as_str().unwrap().to_string();
+
+    // Old 7-day token MUST be immediately revoked after password rotation!
+    let old_me = client
+        .request(
+            Request::builder()
+                .method(Method::GET)
+                .uri(format!("http://{panel_addr}/api/auth/me"))
+                .header(AUTHORIZATION, format!("Bearer {admin_token}"))
+                .body(boxed_full(Bytes::new()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(old_me.status(), StatusCode::UNAUTHORIZED);
+
+    let new_me = client
+        .request(
+            Request::builder()
+                .method(Method::GET)
+                .uri(format!("http://{panel_addr}/api/auth/me"))
+                .header(AUTHORIZATION, format!("Bearer {new_token}"))
+                .body(boxed_full(Bytes::new()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(new_me.status(), StatusCode::OK);
 
     let _ = std::fs::remove_dir_all(&tmp_root);
 }

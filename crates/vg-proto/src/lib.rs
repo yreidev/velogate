@@ -8,7 +8,11 @@ pub mod tunnel;
 
 use thiserror::Error;
 
-pub use auth::{sign_auth, sign_server_challenge, verify_auth, verify_server_challenge};
+pub use auth::{
+    TLS_CHANNEL_BINDING_LABEL, sign_auth, sign_auth_bound, sign_server_challenge,
+    sign_server_challenge_bound, verify_auth, verify_auth_bound, verify_server_challenge,
+    verify_server_challenge_bound,
+};
 pub use blobs::{
     BlobSpan, decode_ack_blobs, decode_blob_spans, decode_missing_blobs, encode_ack_blobs,
     encode_blob_spans, encode_missing_blobs,
@@ -26,7 +30,8 @@ pub use control::{
 };
 pub use headers::{
     RespEncoding, RespPref, RetryReason, VgEncoding, compute_sha256, decode_sha256_hex,
-    encode_sha256_hex, strip_vg_headers, tenant_scope_from_headers,
+    encode_sha256_hex, extract_query_api_key, strip_vg_headers, tenant_scope_from_headers,
+    tenant_scope_from_request,
 };
 pub use tunnel::{
     CompactHeader, ControlFrame, HasBlobsHttpReq, HasBlobsHttpResp, HeaderDictDecoder,

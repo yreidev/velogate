@@ -13,19 +13,20 @@ use tracing::error;
 use vg_codec::{BodyStore, BodyWriter, CodecError, InflightBudget};
 use vg_proto::auth::now_unix_secs;
 use vg_proto::headers::{
-    X_VG_ACK_BASE, X_VG_ACK_BLOBS, X_VG_ACK_CHUNKS, X_VG_AUTH, X_VG_BASE_SHA256, X_VG_BLOBS,
-    X_VG_BODY_SHA256, X_VG_MISSING_BLOBS, X_VG_MISSING_CHUNKS, X_VG_NEW_BLOBS, X_VG_NODE_ID,
-    X_VG_REQ_ID, X_VG_RESP_DICT, X_VG_RESP_PREF, X_VG_RETRY, X_VG_SKEL_SHA256,
+    X_VG_ACK_BASE, X_VG_ACK_BLOBS, X_VG_ACK_CHUNKS, X_VG_ACK_CHUNKS_ALL, X_VG_AUTH,
+    X_VG_BASE_SHA256, X_VG_BLOBS, X_VG_BODY_SHA256, X_VG_MISSING_BLOBS, X_VG_MISSING_CHUNKS,
+    X_VG_NEW_BLOBS, X_VG_NODE_ID, X_VG_ORIG_HOST, X_VG_REQ_ID, X_VG_RESP_DICT, X_VG_RESP_PREF,
+    X_VG_RETRY, X_VG_SKEL_SHA256,
 };
 use vg_proto::{
     NegotiatedCaps, OriginTransportMode, RetryReason, TunnelVgMeta, decode_ack_blobs,
     decode_missing_blobs, decode_sha256_hex, encode_blob_spans, encode_sha256_hex, sign_auth,
-    strip_vg_headers, tenant_scope_from_headers,
+    strip_vg_headers, tenant_scope_from_request,
 };
 use vg_sse::{BoxedBody, ReturnDecision, boxed_full, boxed_incoming};
 
 use crate::origin_pool::OriginTarget;
-use crate::quic_client::QuicStatsSnapshot;
+use crate::quic_client::{QuicCallError, QuicStatsSnapshot};
 
 use super::EdgeState;
 use super::compress::EncodedAttempt;
@@ -38,6 +39,7 @@ pub(super) struct OriginResponse {
     pub(super) ack_base: Option<[u8; 32]>,
     pub(super) ack_blobs: Vec<[u8; 32]>,
     pub(super) ack_chunks: Vec<[u8; 32]>,
+    pub(super) ack_chunks_all: bool,
     pub(super) resp_dict: Option<String>,
     pub(super) retry_reason: Option<RetryReason>,
     pub(super) missing_indices: Vec<usize>,
@@ -133,9 +135,13 @@ pub(super) async fn send_vg_request_to_target(
             Ok((rhead, rbody, _wire_sent, stats_before)) => {
                 return Ok(origin_response_from_quic(rhead, rbody, stats_before));
             }
-            Err(e) => {
-                quic.invalidate().await;
-                return Err(OriginCallError::Transport(e.to_string()));
+            Err(QuicCallError::Timeout) => return Err(OriginCallError::Timeout),
+            Err(QuicCallError::StaleConnection { conn_id, message }) => {
+                quic.invalidate_if_id(conn_id).await;
+                return Err(OriginCallError::Transport(message));
+            }
+            Err(QuicCallError::Transport(msg)) => {
+                return Err(OriginCallError::Transport(msg));
             }
         }
     }
@@ -186,8 +192,11 @@ pub(super) async fn send_vg_request_to_target(
     }
 
     if target.transport == OriginTransportMode::OriginLinkH2 {
-        // HTTP/2 carries authority in `:authority`; an explicit mismatched `Host` header is rejected by hyper/h2.
-        headers.remove(HOST);
+        // HTTP/2 carries Origin authority in `:authority`; preserve downstream virtual host in
+        // `X-VG-Orig-Host` so Origin multi-host `[[origin.routes]]` continues to match!
+        if let Some(orig_host) = headers.remove(HOST) {
+            headers.insert(X_VG_ORIG_HOST, orig_host);
+        }
     } else {
         ensure_host_header(&mut headers, &target.uri);
     }
@@ -260,10 +269,12 @@ pub(super) async fn send_passthrough_bytes_to_target(
             Ok((rhead, rbody, _, stats_before)) => {
                 Ok(origin_response_from_quic(rhead, rbody, stats_before))
             }
-            Err(e) => {
-                quic.invalidate().await;
-                Err(OriginCallError::Transport(e.to_string()))
+            Err(QuicCallError::Timeout) => Err(OriginCallError::Timeout),
+            Err(QuicCallError::StaleConnection { conn_id, message }) => {
+                quic.invalidate_if_id(conn_id).await;
+                Err(OriginCallError::Transport(message))
             }
+            Err(QuicCallError::Transport(msg)) => Err(OriginCallError::Transport(msg)),
         };
     }
 
@@ -274,7 +285,11 @@ pub(super) async fn send_passthrough_bytes_to_target(
         inject_vg_common_headers(state, target, &mut parts.headers, req_id, return_decision);
     }
     if target.transport == OriginTransportMode::OriginLinkH2 {
-        parts.headers.remove(HOST);
+        if let Some(orig_host) = parts.headers.remove(HOST)
+            && caps.protocol_compatible
+        {
+            parts.headers.insert(X_VG_ORIG_HOST, orig_host);
+        }
         parts.version = http::Version::HTTP_2;
     } else {
         ensure_host_header(&mut parts.headers, &target.uri);
@@ -300,7 +315,8 @@ pub(super) async fn forward_passthrough_bytes_with_failover(
     req_id: &str,
     mut trace: TraceContext,
 ) -> Response<BoxedBody> {
-    let tenant_scope = tenant_scope_from_headers(&parts.headers);
+    let raw_pq = parts.uri.path_and_query().map_or("/", |p| p.as_str());
+    let tenant_scope = tenant_scope_from_request(&parts.headers, raw_pq);
     let mut last_err = None;
     for (idx, target) in candidates.iter().enumerate() {
         if idx > 0 {
@@ -359,20 +375,31 @@ pub(super) async fn forward_passthrough_with_failover(
     req_id: &str,
     mut trace: TraceContext,
 ) -> Response<BoxedBody> {
-    let tenant_scope = tenant_scope_from_headers(&parts.headers);
+    let raw_pq = parts.uri.path_and_query().map_or("/", |p| p.as_str());
+    let tenant_scope = tenant_scope_from_request(&parts.headers, raw_pq);
     let target = Arc::clone(&candidates[0]);
     let caps = target.caps.current();
 
-    // If using QUIC origin-link, collect streaming passthrough body (typically small or GET)
-    // and dispatch cleanly with multi-origin failover.
+    // If using QUIC origin-link, collect streaming passthrough body with strict byte cap
+    // (never unbounded `body.collect()`, preventing Edge OOM on large gzip/bypass uploads).
     if target.quic_link.is_some()
         || (candidates.len() > 1
             && matches!(parts.method, Method::GET | Method::HEAD | Method::DELETE))
     {
-        let collected = match body.collect().await {
-            Ok(c) => c.to_bytes(),
+        let max_passthrough = if caps.max_decompressed_bytes > 0 {
+            caps.max_decompressed_bytes
+        } else {
+            64 * 1024 * 1024
+        };
+        let collected = match collect_boxed_bounded(body, max_passthrough).await {
+            Ok(b) => b,
+            Err(CodecError::PayloadTooLarge { .. }) => {
+                return simple_response(StatusCode::PAYLOAD_TOO_LARGE, "request body too large");
+            }
             Err(e) => return simple_response(StatusCode::BAD_REQUEST, &e.to_string()),
         };
+        trace.raw_up_bytes = collected.len() as u64;
+        trace.wire_up_bytes = collected.len() as u64;
         return forward_passthrough_bytes_with_failover(
             state,
             candidates,
@@ -394,7 +421,11 @@ pub(super) async fn forward_passthrough_with_failover(
         inject_vg_common_headers(state, &target, &mut parts.headers, req_id, return_decision);
     }
     if target.transport == OriginTransportMode::OriginLinkH2 {
-        parts.headers.remove(HOST);
+        if let Some(orig_host) = parts.headers.remove(HOST)
+            && caps.protocol_compatible
+        {
+            parts.headers.insert(X_VG_ORIG_HOST, orig_host);
+        }
         parts.version = http::Version::HTTP_2;
     } else {
         ensure_host_header(&mut parts.headers, &target.uri);
@@ -449,12 +480,16 @@ fn origin_response_from_http(resp: Response<Incoming>, is_multiplexed: bool) -> 
         .and_then(|v| v.to_str().ok())
         .and_then(|s| decode_ack_blobs(s).ok())
         .unwrap_or_default();
-    let ack_chunks = parts
+    let (ack_chunks, ack_chunks_all) = match parts
         .headers
         .get(X_VG_ACK_CHUNKS)
         .and_then(|v| v.to_str().ok())
-        .and_then(|s| decode_ack_blobs(s).ok())
-        .unwrap_or_default();
+        .map(str::trim)
+    {
+        Some(val) if val.eq_ignore_ascii_case(X_VG_ACK_CHUNKS_ALL) => (Vec::new(), true),
+        Some(val) => (decode_ack_blobs(val).unwrap_or_default(), false),
+        None => (Vec::new(), false),
+    };
     let resp_dict = parts
         .headers
         .get(X_VG_RESP_DICT)
@@ -480,6 +515,7 @@ fn origin_response_from_http(resp: Response<Incoming>, is_multiplexed: bool) -> 
         ack_base,
         ack_blobs,
         ack_chunks,
+        ack_chunks_all,
         resp_dict,
         retry_reason,
         missing_indices,
@@ -515,6 +551,7 @@ fn origin_response_from_quic(
         ack_base: head.ack_base,
         ack_blobs: head.ack_blobs,
         ack_chunks: head.ack_chunks,
+        ack_chunks_all: false,
         resp_dict: head.resp_dict,
         retry_reason,
         missing_indices: head.missing_indices,
@@ -569,6 +606,25 @@ fn ensure_host_header(headers: &mut HeaderMap, origin_uri: &Uri) {
     }
 }
 
+async fn collect_boxed_bounded(mut body: BoxedBody, limit: usize) -> Result<Bytes, CodecError> {
+    let mut buf = Vec::new();
+    while let Some(frame_res) = body.frame().await {
+        let frame = frame_res.map_err(|e| {
+            CodecError::Io(std::io::Error::new(
+                std::io::ErrorKind::BrokenPipe,
+                e.to_string(),
+            ))
+        })?;
+        if let Ok(data) = frame.into_data() {
+            if buf.len().saturating_add(data.len()) > limit {
+                return Err(CodecError::PayloadTooLarge { limit });
+            }
+            buf.extend_from_slice(&data);
+        }
+    }
+    Ok(Bytes::from(buf))
+}
+
 pub(super) async fn read_into_store(
     mut body: Incoming,
     budget: Arc<InflightBudget>,
@@ -592,6 +648,17 @@ pub(super) async fn read_into_store(
 }
 
 pub(super) fn strip_hop_by_hop(headers: &mut HeaderMap) {
+    // RFC 9110 §7.6.1: strip any headers nominated by the `Connection` header before removing it.
+    let nominated: Vec<HeaderName> = headers
+        .get_all(CONNECTION)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|s| s.split(','))
+        .filter_map(|tok| HeaderName::from_bytes(tok.trim().as_bytes()).ok())
+        .collect();
+    for name in nominated {
+        headers.remove(&name);
+    }
     headers.remove(CONNECTION);
     headers.remove(TRANSFER_ENCODING);
     headers.remove(http::header::TRAILER);

@@ -90,7 +90,11 @@ impl PanelServer {
 
         let app = build_router(Arc::clone(&self.state));
         info!(addr = %self.local_addr, "VeloGate Panel listening");
-        axum::serve(self.listener, app).await?;
+        axum::serve(
+            self.listener,
+            app.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await?;
         Ok(())
     }
 }

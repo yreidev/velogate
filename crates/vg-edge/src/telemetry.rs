@@ -1,13 +1,13 @@
 use std::collections::VecDeque;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use parking_lot::Mutex;
 use tokio::sync::mpsc;
 use vg_proto::{
     AnomalyEventPayload, LiveTraceSample, MetricRollupPayload, TcpConnCard, compute_sha256,
-    encode_sha256_hex,
+    encode_sha256_hex, extract_query_api_key,
 };
 
 use crate::quic_client::QuicStatsSnapshot;
@@ -273,38 +273,53 @@ impl OriginSocketObserver {
 
         if let Some(a) = after {
             let hdr_len: u64 = if a.is_ipv6 { 72 } else { 52 };
-            let (tcp_out_bytes, tcp_in_bytes, segs_out, segs_in, data_segs_out, retrans_segs) =
-                match before {
-                    Some(b) if b.socket_id == a.socket_id && a.socket_id != 0 => (
-                        a.bytes_sent.saturating_sub(b.bytes_sent),
-                        a.bytes_received.saturating_sub(b.bytes_received),
-                        a.segs_out.saturating_sub(b.segs_out),
-                        a.segs_in.saturating_sub(b.segs_in),
-                        a.data_segs_out.saturating_sub(b.data_segs_out),
-                        a.total_retrans.saturating_sub(b.total_retrans),
-                    ),
-                    _ => (
-                        a.bytes_sent,
-                        a.bytes_received,
-                        a.segs_out,
-                        a.segs_in,
-                        a.data_segs_out,
-                        a.total_retrans,
-                    ),
+            if let Some(b) = before
+                && b.socket_id == a.socket_id
+                && a.socket_id != 0
+            {
+                let tcp_out_bytes = a.bytes_sent.saturating_sub(b.bytes_sent);
+                let tcp_in_bytes = a.bytes_received.saturating_sub(b.bytes_received);
+                let segs_out = a.segs_out.saturating_sub(b.segs_out);
+                let segs_in = a.segs_in.saturating_sub(b.segs_in);
+                let data_segs_out = a.data_segs_out.saturating_sub(b.data_segs_out);
+                let retrans_segs = a.total_retrans.saturating_sub(b.total_retrans);
+                let pure_ack_est = segs_out.saturating_sub(data_segs_out);
+                let l3_out_est = tcp_out_bytes.saturating_add(segs_out.saturating_mul(hdr_len));
+                return TcpConnCard {
+                    transport: "tcp".into(),
+                    scope,
+                    connection_reused,
+                    tcp_out_bytes,
+                    tcp_in_bytes,
+                    segs_out,
+                    segs_in,
+                    data_segs_out,
+                    pure_ack_est,
+                    retrans_segs,
+                    l3_out_est,
+                    origin_link_up_bytes,
+                    rtt_us: a.rtt_us,
                 };
-            let pure_ack_est = segs_out.saturating_sub(data_segs_out);
-            let l3_out_est = tcp_out_bytes.saturating_add(segs_out.saturating_mul(hdr_len));
+            }
+
+            // Different pooled socket or missing pre-request snapshot: NEVER attribute a socket's
+            // cumulative lifetime bytes/retransmits to a single request; use clean L3 estimate + real RTT.
+            let est_data_segs = origin_link_up_bytes.div_ceil(1448).max(1);
+            let est_acks = wire_down_bytes.div_ceil(2896);
+            let est_segs_out = est_data_segs + est_acks;
+            let l3_out_est =
+                origin_link_up_bytes.saturating_add(est_segs_out.saturating_mul(hdr_len));
             return TcpConnCard {
                 transport: "tcp".into(),
                 scope,
                 connection_reused,
-                tcp_out_bytes,
-                tcp_in_bytes,
-                segs_out,
-                segs_in,
-                data_segs_out,
-                pure_ack_est,
-                retrans_segs,
+                tcp_out_bytes: origin_link_up_bytes,
+                tcp_in_bytes: wire_down_bytes,
+                segs_out: est_segs_out,
+                segs_in: wire_down_bytes.div_ceil(1448),
+                data_segs_out: est_data_segs,
+                pure_ack_est: est_acks,
+                retrans_segs: 0,
                 l3_out_est,
                 origin_link_up_bytes,
                 rtt_us: a.rtt_us,
@@ -344,42 +359,47 @@ impl OriginSocketObserver {
         let _req_seq = self.request_count.fetch_add(1, Ordering::Relaxed) + 1;
         if let Some(a) = after {
             let hdr_len: u64 = if a.is_ipv6 { 48 } else { 28 };
-            let same_conn = a.conn_id == before.conn_id;
-            let (udp_out, udp_in, dgrams_out, dgrams_in, stream_tx, ack_tx, lost_pkts) =
-                if same_conn {
-                    (
-                        a.udp_tx_bytes.saturating_sub(before.udp_tx_bytes),
-                        a.udp_rx_bytes.saturating_sub(before.udp_rx_bytes),
-                        a.udp_tx_datagrams.saturating_sub(before.udp_tx_datagrams),
-                        a.udp_rx_datagrams.saturating_sub(before.udp_rx_datagrams),
-                        a.stream_frames_tx.saturating_sub(before.stream_frames_tx),
-                        a.ack_frames_tx.saturating_sub(before.ack_frames_tx),
-                        a.lost_packets.saturating_sub(before.lost_packets),
-                    )
-                } else {
-                    (
-                        a.udp_tx_bytes,
-                        a.udp_rx_bytes,
-                        a.udp_tx_datagrams,
-                        a.udp_rx_datagrams,
-                        a.stream_frames_tx,
-                        a.ack_frames_tx,
-                        a.lost_packets,
-                    )
+            if a.conn_id == before.conn_id {
+                let udp_out = a.udp_tx_bytes.saturating_sub(before.udp_tx_bytes);
+                let udp_in = a.udp_rx_bytes.saturating_sub(before.udp_rx_bytes);
+                let dgrams_out = a.udp_tx_datagrams.saturating_sub(before.udp_tx_datagrams);
+                let dgrams_in = a.udp_rx_datagrams.saturating_sub(before.udp_rx_datagrams);
+                let stream_tx = a.stream_frames_tx.saturating_sub(before.stream_frames_tx);
+                let ack_tx = a.ack_frames_tx.saturating_sub(before.ack_frames_tx);
+                let lost_pkts = a.lost_packets.saturating_sub(before.lost_packets);
+                let l3_out_est = udp_out.saturating_add(dgrams_out.saturating_mul(hdr_len));
+                return TcpConnCard {
+                    transport: "quic".into(),
+                    scope: "conn_shared".into(),
+                    connection_reused: before.udp_tx_datagrams > 0,
+                    tcp_out_bytes: udp_out,
+                    tcp_in_bytes: udp_in,
+                    segs_out: dgrams_out,
+                    segs_in: dgrams_in,
+                    data_segs_out: stream_tx,
+                    pure_ack_est: ack_tx,
+                    retrans_segs: lost_pkts,
+                    l3_out_est,
+                    origin_link_up_bytes,
+                    rtt_us: a.rtt_us.max(before.rtt_us),
                 };
-            let l3_out_est = udp_out.saturating_add(dgrams_out.saturating_mul(hdr_len));
+            }
+            // Connection rotated mid-request: avoid blaming cumulative lifetime counters on one request.
+            let est_dgrams = origin_link_up_bytes.div_ceil(1200).max(1);
+            let est_acks = wire_down_bytes.div_ceil(2400);
+            let est_out = est_dgrams + est_acks;
             return TcpConnCard {
                 transport: "quic".into(),
                 scope: "conn_shared".into(),
-                connection_reused: same_conn && before.udp_tx_datagrams > 0,
-                tcp_out_bytes: udp_out,
-                tcp_in_bytes: udp_in,
-                segs_out: dgrams_out,
-                segs_in: dgrams_in,
-                data_segs_out: stream_tx,
-                pure_ack_est: ack_tx,
-                retrans_segs: lost_pkts,
-                l3_out_est,
+                connection_reused: false,
+                tcp_out_bytes: origin_link_up_bytes,
+                tcp_in_bytes: wire_down_bytes,
+                segs_out: est_out,
+                segs_in: wire_down_bytes.div_ceil(1200),
+                data_segs_out: est_dgrams,
+                pure_ack_est: est_acks,
+                retrans_segs: 0,
+                l3_out_est: origin_link_up_bytes.saturating_add(est_out.saturating_mul(hdr_len)),
                 origin_link_up_bytes,
                 rtt_us: a.rtt_us.max(before.rtt_us),
             };
@@ -405,6 +425,20 @@ impl OriginSocketObserver {
             rtt_us: before.rtt_us,
         }
     }
+}
+
+/// Mask API key / Authorization header (or Gemini `?key=` query param) into a non-reversible
+/// fingerprint (`k:a1b2c3d4e5`).
+pub fn key_fingerprint_from_request(headers: &http::HeaderMap, raw_uri: &str) -> String {
+    let fp = key_fingerprint_from_headers(headers);
+    if fp != "anon" {
+        return fp;
+    }
+    let Some(qkey) = extract_query_api_key(raw_uri) else {
+        return "anon".into();
+    };
+    let hash = encode_sha256_hex(&compute_sha256(qkey.as_bytes()));
+    format!("k:{}", &hash[..10])
 }
 
 /// Mask API key / Authorization header into a non-reversible fingerprint (`sk-a1b2…9f0e`).
@@ -460,6 +494,7 @@ pub struct EdgeTelemetry {
     live_tx: Mutex<Option<mpsc::Sender<LiveTraceSample>>>,
     anomaly_tx: Mutex<Option<mpsc::Sender<AnomalyEventPayload>>>,
     last_rtt_us: AtomicU64,
+    last_shared_retrans_alert_ms: AtomicI64,
 }
 
 impl EdgeTelemetry {
@@ -475,6 +510,7 @@ impl EdgeTelemetry {
             live_tx: Mutex::new(None),
             anomaly_tx: Mutex::new(None),
             last_rtt_us: AtomicU64::new(0),
+            last_shared_retrans_alert_ms: AtomicI64::new(0),
         })
     }
 
@@ -535,8 +571,24 @@ impl EdgeTelemetry {
                 acc.steady_raw_up_bytes += sample.raw_up_bytes;
                 acc.steady_wire_up_bytes += sample.wire_up_bytes;
             }
-            acc.origin_l3_out_est_bytes += sample.conn_card.l3_out_est;
-            acc.origin_retrans_segs += sample.conn_card.retrans_segs;
+            // Prevent N× concurrency overcounting on shared multiplexed connections:
+            // - QUIC transport L3 bytes & lost packets are injected ONCE per rollup interval
+            //   via monotonic `OriginPool::drain_quic_rollup_deltas()` in `flush_rollup_with_quic_deltas`.
+            // - Shared TCP/H2 connections use per-request L3 estimate instead of summing overlapping
+            //   whole-connection `TCP_INFO` deltas across concurrent requests.
+            if sample.conn_card.transport == "quic" {
+                // Accounted once per rollup interval at the connection level.
+            } else if sample.conn_card.scope == "conn_shared" {
+                let est_data_segs = sample.wire_up_bytes.div_ceil(1448).max(1);
+                let est_acks = sample.wire_down_bytes.div_ceil(2896);
+                let est_l3 = sample
+                    .wire_up_bytes
+                    .saturating_add(est_data_segs.saturating_add(est_acks).saturating_mul(52));
+                acc.origin_l3_out_est_bytes += est_l3;
+            } else {
+                acc.origin_l3_out_est_bytes += sample.conn_card.l3_out_est;
+                acc.origin_retrans_segs += sample.conn_card.retrans_segs;
+            }
             if sample.retry_409 {
                 acc.retry_409_count += 1;
             }
@@ -549,6 +601,8 @@ impl EdgeTelemetry {
         }
 
         // Proactively report anomalies (409 retries, high retransmissions).
+        // Deduplicate shared-connection loss alerts (max 1 per 10s) so 30 concurrent SSE streams
+        // don't emit 30 duplicate `high_retrans` rows for a single packet-loss event.
         if sample.retry_409 {
             self.emit_anomaly(
                 &sample.req_id,
@@ -562,16 +616,29 @@ impl EdgeTelemetry {
                 }),
             );
         } else if sample.conn_card.retrans_segs >= 3 {
-            self.emit_anomaly(
-                &sample.req_id,
-                "high_retrans",
-                &sample.path,
-                &sample.key_fp,
-                serde_json::json!({
-                    "retrans_segs": sample.conn_card.retrans_segs,
-                    "segs_out": sample.conn_card.segs_out,
-                }),
-            );
+            let should_emit = if sample.conn_card.scope == "conn_shared" {
+                let now = now_unix_ms();
+                let prev = self.last_shared_retrans_alert_ms.load(Ordering::Relaxed);
+                now.saturating_sub(prev) >= 10_000
+                    && self
+                        .last_shared_retrans_alert_ms
+                        .compare_exchange(prev, now, Ordering::AcqRel, Ordering::Relaxed)
+                        .is_ok()
+            } else {
+                true
+            };
+            if should_emit {
+                self.emit_anomaly(
+                    &sample.req_id,
+                    "high_retrans",
+                    &sample.path,
+                    &sample.key_fp,
+                    serde_json::json!({
+                        "retrans_segs": sample.conn_card.retrans_segs,
+                        "segs_out": sample.conn_card.segs_out,
+                    }),
+                );
+            }
         }
 
         if self.live_subscribed.load(Ordering::Acquire)
@@ -611,6 +678,17 @@ impl EdgeTelemetry {
 
     /// Snapshot and reset the rolling 60s accumulator + `/proc/net/dev` NIC delta.
     pub fn flush_rollup(&self, bucket_sec: i64) -> MetricRollupPayload {
+        self.flush_rollup_with_quic_deltas(bucket_sec, 0, 0)
+    }
+
+    /// Snapshot and reset the rolling 60s accumulator + `/proc/net/dev` NIC delta, injecting
+    /// exact monotonic connection-level QUIC `(l3_out_bytes, retrans_segs)` once per interval.
+    pub fn flush_rollup_with_quic_deltas(
+        &self,
+        bucket_sec: i64,
+        quic_l3_out_bytes: u64,
+        quic_retrans_segs: u64,
+    ) -> MetricRollupPayload {
         let acc = std::mem::take(&mut *self.rollup.lock());
         let (nic_tx_bytes, nic_rx_bytes) = {
             let mut prev = self.last_nic.lock();
@@ -650,8 +728,10 @@ impl EdgeTelemetry {
             steady_wire_up_bytes: acc.steady_wire_up_bytes,
             nic_tx_bytes,
             nic_rx_bytes,
-            origin_l3_out_est_bytes: acc.origin_l3_out_est_bytes,
-            origin_retrans_segs: acc.origin_retrans_segs,
+            origin_l3_out_est_bytes: acc
+                .origin_l3_out_est_bytes
+                .saturating_add(quic_l3_out_bytes),
+            origin_retrans_segs: acc.origin_retrans_segs.saturating_add(quic_retrans_segs),
             retry_409_count: acc.retry_409_count,
             delta_hits: acc.delta_hits,
             blob_hits: acc.blob_hits,
@@ -734,5 +814,69 @@ mod tests {
         assert_eq!(card.l3_out_est, 4_500 + 6 * 28);
         assert_eq!(card.origin_link_up_bytes, 3_900);
         assert_eq!(card.rtt_us, 125_000);
+    }
+
+    #[test]
+    fn quic_shared_connection_rollup_does_not_multiply_by_concurrency() {
+        let tel = EdgeTelemetry::new("node-1".into(), "lo".into());
+        let (live_tx, _live_rx) = mpsc::channel(64);
+        let (anom_tx, mut anom_rx) = mpsc::channel(64);
+        tel.attach_channels(live_tx, anom_tx);
+
+        // Simulate 20 concurrent SSE requests sharing one QUIC connection where each observes
+        // the same 1 MiB connection delta and 5 lost packets during its lifetime.
+        for i in 0..20 {
+            let sample = LiveTraceSample {
+                req_id: format!("req-{i}"),
+                node_id: "node-1".into(),
+                ts_ms: now_unix_ms(),
+                method: "POST".into(),
+                path: "/v1/responses".into(),
+                status: 200,
+                mode: "x-vg-delta+zstd".into(),
+                return_encoding: "zstd(sse-v1)->gzip".into(),
+                raw_up_bytes: 500_000,
+                blob_saved_bytes: 0,
+                wire_up_bytes: 5_000,
+                raw_down_bytes: 40_000,
+                wire_down_bytes: 4_000,
+                client_out_bytes: 8_000,
+                retry_409: false,
+                retry_reason: None,
+                key_fp: "k:abc".into(),
+                ua: "codex".into(),
+                conn_card: TcpConnCard {
+                    transport: "quic".into(),
+                    scope: "conn_shared".into(),
+                    connection_reused: true,
+                    tcp_out_bytes: 1_000_000,
+                    tcp_in_bytes: 200_000,
+                    segs_out: 1_000,
+                    segs_in: 200,
+                    data_segs_out: 900,
+                    pure_ack_est: 100,
+                    retrans_segs: 5,
+                    l3_out_est: 1_028_000,
+                    origin_link_up_bytes: 5_000,
+                    rtt_us: 60_000,
+                },
+                timings: Default::default(),
+            };
+            tel.record_request(sample, true, false);
+        }
+
+        // Flush with the single monotonic connection-level QUIC delta (1_028_000 B, 5 lost pkts):
+        // must equal 1_028_000 & 5, NOT 20 * 1_028_000 & 100!
+        let rollup = tel.flush_rollup_with_quic_deltas(60, 1_028_000, 5);
+        assert_eq!(rollup.req_count, 20);
+        assert_eq!(rollup.origin_l3_out_est_bytes, 1_028_000);
+        assert_eq!(rollup.origin_retrans_segs, 5);
+
+        // Shared-connection high_retrans anomaly must be deduplicated to 1 (not 20 spam alerts).
+        let mut anom_count = 0;
+        while anom_rx.try_recv().is_ok() {
+            anom_count += 1;
+        }
+        assert_eq!(anom_count, 1);
     }
 }

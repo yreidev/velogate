@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use bytes::Bytes;
@@ -189,8 +190,16 @@ pub(crate) async fn decode_vg_payload(
     let pool = Arc::clone(&state.zstd_pool);
     let chunk_cache = Arc::clone(&state.chunk_cache);
     let max_out = state.max_decompressed_bytes;
+    let should_offload = enc.has_zstd() || wire_bytes.len() >= 64 * 1024;
 
-    type DecodeTaskOutput = (Bytes, Bytes, Vec<([u8; 32], Bytes)>);
+    struct DecodeTaskOutput {
+        full_body: Bytes,
+        new_chunks: Vec<([u8; 32], Bytes)>,
+        valid_new_blobs: Vec<([u8; 32], Bytes)>,
+        canonical_skel: Bytes,
+        canonical_sha: [u8; 32],
+    }
+
     let decode_task = move || -> Result<DecodeTaskOutput, DecodeRejection> {
         let zstd_decoded = if enc.has_zstd() {
             // For CDC packets, the postcard manifest + inline data can slightly exceed raw body
@@ -291,10 +300,51 @@ pub(crate) async fn decode_vg_payload(
             });
         }
 
-        Ok((wire_plain, full_body, new_chunks))
+        // Verify inline new blobs (`X-VG-New-Blobs`) and compute canonical skeleton inside
+        // the blocking worker so large SHA-256 / strip_blobs work never stalls Tokio async threads.
+        let mut valid_new_blobs = Vec::new();
+        let mut valid_new_spans = Vec::new();
+        for span in new_blob_hints {
+            if let Some(end) = span.offset.checked_add(span.len)
+                && end <= full_body.len()
+            {
+                let slice = full_body.slice(span.offset..end);
+                if compute_sha256(&slice) == span.sha256 {
+                    valid_new_blobs.push((span.sha256, slice));
+                    valid_new_spans.push(span);
+                }
+            }
+        }
+
+        let (canonical_skel, canonical_sha) = if valid_new_spans.is_empty() {
+            let h = compute_sha256(&wire_plain);
+            (wire_plain, h)
+        } else {
+            let mut all_spans = stripped_spans;
+            all_spans.extend(valid_new_spans);
+            all_spans.sort_by_key(|s| s.offset);
+            match strip_blobs(&full_body, &all_spans) {
+                Ok(skel) => {
+                    let h = compute_sha256(&skel);
+                    (skel, h)
+                }
+                Err(_) => {
+                    let h = compute_sha256(&wire_plain);
+                    (wire_plain, h)
+                }
+            }
+        };
+
+        Ok(DecodeTaskOutput {
+            full_body,
+            new_chunks,
+            valid_new_blobs,
+            canonical_skel,
+            canonical_sha,
+        })
     };
 
-    let (wire_plain, full_body, new_chunks) = if enc.has_zstd() {
+    let output = if should_offload {
         let _permit = state
             .zstd_pool
             .acquire_decompress_slot()
@@ -313,55 +363,33 @@ pub(crate) async fn decode_vg_payload(
         decode_task()?
     };
 
-    // Persist newly received FastCDC chunks into OriginChunkCache.
-    let mut acked_chunks = Vec::with_capacity(new_chunks.len());
-    for (sha, bytes) in new_chunks {
-        state.chunk_cache.insert(tenant_scope, sha, bytes);
-        acked_chunks.push(sha);
-    }
-
-    // Verify and cache inline new blobs (`X-VG-New-Blobs`), then align canonical skeleton in BaseCache.
-    let mut acked_blobs = Vec::new();
-    let mut valid_new_spans = Vec::new();
-    for span in new_blob_hints {
-        if let Some(end) = span.offset.checked_add(span.len)
-            && end <= full_body.len()
-        {
-            let slice = full_body.slice(span.offset..end);
-            if compute_sha256(&slice) == span.sha256 {
-                state.blob_cache.insert(tenant_scope, span.sha256, slice);
-                acked_blobs.push(span.sha256);
-                valid_new_spans.push(span);
-            }
+    // Persist newly received FastCDC chunks into OriginChunkCache (deduplicated).
+    let mut seen_chunks = HashSet::with_capacity(output.new_chunks.len());
+    let mut acked_chunks = Vec::with_capacity(output.new_chunks.len());
+    for (sha, bytes) in output.new_chunks {
+        if seen_chunks.insert(sha) {
+            state.chunk_cache.insert(tenant_scope, sha, bytes);
+            acked_chunks.push(sha);
         }
     }
 
-    let (canonical_skel, canonical_sha) = if valid_new_spans.is_empty() {
-        let h = compute_sha256(&wire_plain);
-        (wire_plain, h)
-    } else {
-        let mut all_spans = stripped_spans;
-        all_spans.extend(valid_new_spans);
-        all_spans.sort_by_key(|s| s.offset);
-        match strip_blobs(&full_body, &all_spans) {
-            Ok(skel) => {
-                let h = compute_sha256(&skel);
-                (skel, h)
-            }
-            Err(_) => {
-                let h = compute_sha256(&wire_plain);
-                (wire_plain, h)
-            }
+    // Persist verified inline blobs into OriginBlobCache (deduplicated).
+    let mut seen_blobs = HashSet::with_capacity(output.valid_new_blobs.len());
+    let mut acked_blobs = Vec::with_capacity(output.valid_new_blobs.len());
+    for (sha, slice) in output.valid_new_blobs {
+        if seen_blobs.insert(sha) {
+            state.blob_cache.insert(tenant_scope, sha, slice);
+            acked_blobs.push(sha);
         }
-    };
+    }
 
     state
         .base_cache
-        .insert(tenant_scope, canonical_sha, canonical_skel);
+        .insert(tenant_scope, output.canonical_sha, output.canonical_skel);
 
     Ok(DecodedRequest {
-        full_body,
-        acked_base: Some(canonical_sha),
+        full_body: output.full_body,
+        acked_base: Some(output.canonical_sha),
         acked_blobs,
         acked_chunks,
     })

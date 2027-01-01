@@ -28,6 +28,8 @@ pub struct ZstdPool {
     decompress_sem: Arc<Semaphore>,
     cctxs: Mutex<Vec<CCtx<'static>>>,
     dctxs: Mutex<Vec<DCtx<'static>>>,
+    max_c_slots: usize,
+    max_d_slots: usize,
     max_window_log: u32,
     compression_level: i32,
     queue_timeout: Duration,
@@ -57,6 +59,8 @@ impl ZstdPool {
             decompress_sem: Arc::new(Semaphore::new(d_slots)),
             cctxs: Mutex::new(cctxs),
             dctxs: Mutex::new(dctxs),
+            max_c_slots: c_slots,
+            max_d_slots: d_slots,
             max_window_log: max_window_log.clamp(18, 27),
             compression_level: 1,
             queue_timeout: Duration::from_millis(queue_timeout_ms.max(50)),
@@ -98,7 +102,10 @@ impl ZstdPool {
     ) -> Result<CompressOutcome, CodecError> {
         let mut cctx = self.cctxs.lock().pop().unwrap_or_else(CCtx::create);
         let res = self.run_compress(&mut cctx, src, prefix, enforce_negative_guard);
-        self.cctxs.lock().push(cctx);
+        let mut pool = self.cctxs.lock();
+        if pool.len() < self.max_c_slots {
+            pool.push(cctx);
+        }
         res
     }
 
@@ -184,7 +191,10 @@ impl ZstdPool {
         let mut dctx = self.dctxs.lock().pop().unwrap_or_else(DCtx::create);
         let res = run_decompress(&mut dctx, compressed, prefix, pledged);
         let _ = dctx.reset(ResetDirective::SessionAndParameters);
-        self.dctxs.lock().push(dctx);
+        let mut pool = self.dctxs.lock();
+        if pool.len() < self.max_d_slots {
+            pool.push(dctx);
+        }
         res
     }
 }

@@ -9,10 +9,10 @@ use hyper::body::Incoming;
 use tracing::{error, warn};
 use vg_proto::auth::now_unix_secs;
 use vg_proto::capabilities::CAPABILITIES_PATH;
-use vg_proto::headers::{X_VG_AUTH, X_VG_NODE_ID, X_VG_REQ_ID, X_VG_RESP_PREF};
+use vg_proto::headers::{X_VG_AUTH, X_VG_NODE_ID, X_VG_ORIG_HOST, X_VG_REQ_ID, X_VG_RESP_PREF};
 use vg_proto::{
     HasBlobsHttpReq, HasBlobsHttpResp, ORIGIN_LINK_HAS_BLOBS_PATH, RespPref, VgEncoding,
-    decode_sha256_hex, strip_vg_headers, tenant_scope_from_headers, verify_auth,
+    decode_sha256_hex, strip_vg_headers, tenant_scope_from_request, verify_auth,
 };
 use vg_sse::{BoxedBody, boxed_full, boxed_incoming};
 
@@ -130,25 +130,27 @@ pub(super) async fn handle_request(
         .and_then(|s| RespPref::parse(s).ok())
         .unwrap_or_else(RespPref::raw);
 
-    let content_encoding_raw = req
-        .headers()
-        .get(CONTENT_ENCODING)
-        .and_then(|v| v.to_str().ok())
-        .map(str::to_string);
-
-    let vg_encoding = match content_encoding_raw.as_deref() {
-        Some(raw) => match VgEncoding::parse_header_value(raw) {
-            Ok(enc) => enc,
-            Err(e) => {
-                warn!(encoding = %raw, "Fail-Closed 415 on unknown x-vg-* encoding");
-                return simple_response(StatusCode::UNSUPPORTED_MEDIA_TYPE, &e.to_string());
-            }
-        },
-        None => None,
+    let vg_encoding = match VgEncoding::parse_headers(req.headers()) {
+        Ok(enc) => enc,
+        Err(e) => {
+            warn!(error = %e, "Fail-Closed 415 on unknown/split x-vg-* encoding");
+            return simple_response(StatusCode::UNSUPPORTED_MEDIA_TYPE, &e.to_string());
+        }
     };
 
     let (mut parts, incoming_body) = req.into_parts();
-    let tenant_scope = tenant_scope_from_headers(&parts.headers);
+    // Capture `X-VG-Orig-Host` BEFORE stripping `X-VG-*` so `origin_link_h2` preserves virtual host routing!
+    let orig_host_hint = parts
+        .headers
+        .get(X_VG_ORIG_HOST)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
+    let raw_pq = parts
+        .uri
+        .path_and_query()
+        .map(|pq| pq.as_str())
+        .unwrap_or("/");
+    let tenant_scope = tenant_scope_from_request(&parts.headers, raw_pq);
     let mut acked_base: Option<[u8; 32]> = None;
     let mut acked_blobs: Vec<[u8; 32]> = Vec::new();
     let mut acked_chunks: Vec<[u8; 32]> = Vec::new();
@@ -181,11 +183,16 @@ pub(super) async fn handle_request(
     };
 
     // Route to matching local AI gateway and rewrite Host if configured.
-    let incoming_host = parts
-        .headers
-        .get(HOST)
-        .and_then(|v| v.to_str().ok())
-        .map(str::to_string);
+    // Prefer `X-VG-Orig-Host` (sent by H2 origin-link) -> `Host` -> HTTP/2 `:authority`.
+    let incoming_host = orig_host_hint
+        .or_else(|| {
+            parts
+                .headers
+                .get(HOST)
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_string)
+        })
+        .or_else(|| parts.uri.authority().map(|a| a.as_str().to_string()));
     let resolved = state.router.resolve(incoming_host.as_deref());
     let target_uri = match OriginRouter::build_target_uri(&resolved.base_url, &parts.uri) {
         Ok(u) => u,
@@ -200,6 +207,11 @@ pub(super) async fn handle_request(
         if let Ok(hv) = HeaderValue::from_str(&rewrite_host) {
             parts.headers.insert(HOST, hv);
         }
+    } else if let Some(ref orig_h) = incoming_host
+        && !parts.headers.contains_key(HOST)
+        && let Ok(hv) = HeaderValue::from_str(orig_h)
+    {
+        parts.headers.insert(HOST, hv);
     } else if !parts.headers.contains_key(HOST)
         && let Some(auth) = resolved.base_url.authority()
         && let Ok(hv) = HeaderValue::from_str(auth.as_str())
@@ -212,6 +224,7 @@ pub(super) async fn handle_request(
         .headers
         .insert(ACCEPT_ENCODING, HeaderValue::from_static("identity"));
 
+    let is_head = parts.method == Method::HEAD;
     let upstream_req = Request::from_parts(parts, upstream_body);
     let timeout = Duration::from_secs(state.config.origin.request_timeout_secs.max(10));
     let upstream_resp =
@@ -231,6 +244,7 @@ pub(super) async fn handle_request(
         &acked_blobs,
         &acked_chunks,
         true,
+        is_head,
     )
     .response
 }

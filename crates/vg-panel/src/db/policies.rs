@@ -120,10 +120,11 @@ impl PanelDb {
         } else {
             snap.key_overrides.push(rule.clone());
         }
+        let short_hash: String = rule.key_hash.chars().take(8).collect();
         let summary = format!(
             "Key override {} ({})",
             if rule.label.is_empty() {
-                &rule.key_hash[..8.min(rule.key_hash.len())]
+                short_hash.as_str()
             } else {
                 &rule.label
             },
@@ -139,7 +140,8 @@ impl PanelDb {
     ) -> anyhow::Result<RuntimePolicySnapshot> {
         let mut snap = self.latest_policy()?;
         snap.key_overrides.retain(|r| r.key_hash != key_hash);
-        let summary = format!("Remove key override {}", &key_hash[..8.min(key_hash.len())]);
+        let short_hash: String = key_hash.chars().take(8).collect();
+        let summary = format!("Remove key override {short_hash}");
         self.save_new_policy(&summary, snap, created_by)
     }
 }

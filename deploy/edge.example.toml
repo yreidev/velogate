@@ -80,6 +80,7 @@ max_window_log = 22
 compress_concurrency = 2
 compress_queue_timeout_ms = 1500
 max_bases_per_session = 4
+# 是否对客户端自带 gzip/zstd/br 请求体做有界解压以解锁跨轮 L1/L2 去重（默认 false 保持透传）
 decode_client_encoding = false
 # M3 FastCDC 混合分块引擎（冷启动公共提示词、超 4MB 上下文与中间编辑自动加速）
 fastcdc_enabled = true
@@ -91,8 +92,8 @@ fastcdc_max_chunk = 16384
 # 以下回程策略均可在 Panel WebUI 实时热更新并秒级全网生效
 gzip_level = 1
 br_level = 4
-# M3 SSE 微批合包（0=关闭；建议线上按需调为 15ms 以大幅降低 SSE 小包 TCP/TLS 头开销）
-sse_batch_max_delay_ms = 15
+# M3 SSE 微批合包（默认 12ms，0=关闭；显著压低 SSE 小包 TCP/TLS 头开销与首包后回程流量）
+sse_batch_max_delay_ms = 12
 sse_batch_max_bytes = 1536
 sse_keepalive_min_interval_secs = 15
 # M3 双向计费回程内置静态 Zstd 字典（单向计费自动忽略）

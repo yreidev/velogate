@@ -6,7 +6,8 @@ use http::{HeaderValue, Response, StatusCode};
 use hyper::body::Incoming;
 use tracing::warn;
 use vg_proto::headers::{
-    X_VG_ACK_BASE, X_VG_ACK_BLOBS, X_VG_ACK_CHUNKS, X_VG_RAW_DOWN_BYTES, X_VG_RESP_DICT,
+    X_VG_ACK_BASE, X_VG_ACK_BLOBS, X_VG_ACK_CHUNKS, X_VG_ACK_CHUNKS_ALL, X_VG_RAW_DOWN_BYTES,
+    X_VG_RESP_DICT,
 };
 use vg_proto::{RespEncoding, RespPref, encode_ack_blobs, encode_sha256_hex, strip_vg_headers};
 use vg_sse::{
@@ -23,6 +24,8 @@ pub(crate) struct BuiltReturnResponse {
     pub raw_down_in_header: bool,
 }
 
+const MIN_NON_SSE_COMPRESS_BYTES: u64 = 256;
+
 pub(crate) fn build_return_response(
     upstream_resp: Response<Incoming>,
     resp_pref: &RespPref,
@@ -30,6 +33,7 @@ pub(crate) fn build_return_response(
     acked_blobs: &[[u8; 32]],
     acked_chunks: &[[u8; 32]],
     emit_http_trailer: bool,
+    is_head_request: bool,
 ) -> BuiltReturnResponse {
     let (mut parts, incoming) = upstream_resp.into_parts();
     // Upgrade any upstream HTTP/1.0 response to HTTP/1.1 so it cannot force EOF-close teardown
@@ -56,10 +60,16 @@ pub(crate) fn build_return_response(
     {
         parts.headers.insert(X_VG_ACK_BLOBS, hv);
     }
-    if !acked_chunks.is_empty()
-        && let Ok(hv) = HeaderValue::from_str(&encode_ack_blobs(acked_chunks))
-    {
-        parts.headers.insert(X_VG_ACK_CHUNKS, hv);
+    if !acked_chunks.is_empty() {
+        if resp_pref.compact_ack {
+            // Compact 3-byte `X-VG-Ack-Chunks: all` eliminates 16-80 KiB hex lists over HTTP/2!
+            parts.headers.insert(
+                X_VG_ACK_CHUNKS,
+                HeaderValue::from_static(X_VG_ACK_CHUNKS_ALL),
+            );
+        } else if let Ok(hv) = HeaderValue::from_str(&encode_ack_blobs(acked_chunks)) {
+            parts.headers.insert(X_VG_ACK_CHUNKS, hv);
+        }
     }
 
     let already_encoded = parts
@@ -68,7 +78,8 @@ pub(crate) fn build_return_response(
         .and_then(|v| v.to_str().ok())
         .is_some_and(|v| !v.trim().is_empty() && !v.trim().eq_ignore_ascii_case("identity"));
 
-    let status_allows_body = !parts.status.is_informational()
+    let status_allows_body = !is_head_request
+        && !parts.status.is_informational()
         && parts.status != StatusCode::NO_CONTENT
         && parts.status != StatusCode::NOT_MODIFIED;
 
@@ -78,27 +89,37 @@ pub(crate) fn build_return_response(
         .and_then(|v| v.to_str().ok())
         .is_some_and(|ct| ct.to_ascii_lowercase().contains("text/event-stream"));
 
+    // Skip compressing tiny non-SSE responses (< 256 B) where framing headers cause negative ratio.
+    let tiny_non_sse =
+        !is_sse && orig_content_length.is_some_and(|cl| cl < MIN_NON_SSE_COMPRESS_BYTES);
+
     let mut boxed = boxed_incoming(incoming);
     let raw_down_counter = Arc::new(AtomicU64::new(0));
 
     // M3 SSE micro-batching coalescer + heartbeat throttling BEFORE streaming compression.
-    if is_sse
-        && !already_encoded
-        && status_allows_body
-        && let Some((delay_ms, max_bytes)) = resp_pref.batch
-        && delay_ms > 0
-    {
-        boxed = SseCoalescerBody::wrap(
-            boxed,
-            SseCoalesceConfig {
-                max_delay_ms: delay_ms,
-                max_bytes,
-                keepalive_min_interval_secs: 15,
-            },
-        );
+    // Engages whenever either micro-batch delay > 0 OR keepalive throttling (`;ka=<secs>`) is requested.
+    if is_sse && !already_encoded && status_allows_body {
+        let (delay_ms, max_bytes) = resp_pref.batch.unwrap_or((0, 1536));
+        let keepalive_secs = resp_pref
+            .keepalive_secs
+            .unwrap_or(if delay_ms > 0 { 15 } else { 0 });
+        if delay_ms > 0 || keepalive_secs > 0 {
+            boxed = SseCoalescerBody::wrap(
+                boxed,
+                SseCoalesceConfig {
+                    max_delay_ms: delay_ms,
+                    max_bytes,
+                    keepalive_min_interval_secs: keepalive_secs,
+                },
+            );
+        }
     }
 
-    if already_encoded || !status_allows_body || matches!(resp_pref.encoding, RespEncoding::Raw) {
+    if already_encoded
+        || !status_allows_body
+        || tiny_non_sse
+        || matches!(resp_pref.encoding, RespEncoding::Raw)
+    {
         return BuiltReturnResponse {
             response: Response::from_parts(parts, boxed),
             raw_down_counter,

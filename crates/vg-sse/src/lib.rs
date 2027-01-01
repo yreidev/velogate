@@ -13,7 +13,7 @@ pub use policy::{EdgeReturnAction, ReturnDecision, ReturnPolicyEngine};
 pub use stream::{
     BoxedBody, CountingBody, StreamTransform, StreamingBrotliEncoder, StreamingGzipEncoder,
     StreamingZstdDecoder, StreamingZstdEncoder, TrailerCounterBody, TransformBody, boxed_full,
-    boxed_incoming,
+    boxed_incoming, decode_client_body_bounded,
 };
 
 #[derive(Debug, Error)]

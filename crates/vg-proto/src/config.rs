@@ -206,8 +206,8 @@ pub struct ReturnPolicyConfig {
     pub gzip_level: u32,
     #[serde(default = "default_br_level")]
     pub br_level: u32,
-    /// M3 SSE micro-batching window in ms (`0` = disabled, recommended `15`~`20`).
-    #[serde(default)]
+    /// M3 SSE micro-batching window in ms (`0` = disabled, default `12`).
+    #[serde(default = "default_sse_batch_max_delay_ms")]
     pub sse_batch_max_delay_ms: u32,
     /// M3 SSE micro-batching flush threshold in bytes (default `1536`).
     #[serde(default = "default_sse_batch_max_bytes")]
@@ -229,7 +229,7 @@ impl Default for ReturnPolicyConfig {
             kill_switch_keys: Vec::new(),
             gzip_level: default_gzip_level(),
             br_level: default_br_level(),
-            sse_batch_max_delay_ms: 0,
+            sse_batch_max_delay_ms: default_sse_batch_max_delay_ms(),
             sse_batch_max_bytes: default_sse_batch_max_bytes(),
             sse_keepalive_min_interval_secs: default_sse_keepalive_min_secs(),
             resp_dict_id: default_resp_dict_id(),
@@ -481,6 +481,9 @@ fn default_origin_chunk_cache_mb() -> usize {
 fn default_br_level() -> u32 {
     4
 }
+fn default_sse_batch_max_delay_ms() -> u32 {
+    12
+}
 fn default_sse_batch_max_bytes() -> usize {
     1536
 }
@@ -507,7 +510,18 @@ fn default_gzip_ua_whitelist() -> Vec<String> {
         "*anthropic*".into(),
         "*claude*".into(),
         "*codex*".into(),
+        "*cursor*".into(),
+        "*opencode*".into(),
+        "*cline*".into(),
+        "*roo*".into(),
+        "*cherry*".into(),
+        "*continue*".into(),
+        "*litellm*".into(),
+        "*langchain*".into(),
+        "*aisdk*".into(),
+        "*vercel*".into(),
         "*python-httpx*".into(),
+        "*aiohttp*".into(),
         "*axios*".into(),
         "*undici*".into(),
         "*node-fetch*".into(),
@@ -515,5 +529,11 @@ fn default_gzip_ua_whitelist() -> Vec<String> {
         "*go-http-client*".into(),
         "*reqwest*".into(),
         "*curl*".into(),
+        "*bun/*".into(),
+        "*deno/*".into(),
+        "*electron*".into(),
+        "*chrome*".into(),
+        "*firefox*".into(),
+        "*safari*".into(),
     ]
 }

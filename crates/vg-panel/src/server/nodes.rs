@@ -1,8 +1,9 @@
 use std::collections::HashMap;
+use std::net::SocketAddr;
 use std::sync::Arc;
 
 use axum::Json;
-use axum::extract::{Path, Query, State};
+use axum::extract::{ConnectInfo, Extension, Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use serde::{Deserialize, Serialize};
@@ -13,10 +14,12 @@ use super::auth::{client_ip_key, rate_limited_response};
 
 pub(super) async fn api_node_register(
     State(state): State<Arc<PanelState>>,
+    peer: Option<Extension<ConnectInfo<SocketAddr>>>,
     headers: HeaderMap,
     Json(req): Json<RegisterNodeRequest>,
 ) -> Response {
-    let ip_key = format!("reg:{}", client_ip_key(&headers));
+    let peer_addr = peer.map(|Extension(ConnectInfo(addr))| addr);
+    let ip_key = format!("reg:{}", client_ip_key(&headers, peer_addr));
     if let Err(retry_after) = state.auth_limiter.check_allowed(&ip_key) {
         return rate_limited_response(retry_after);
     }
@@ -46,13 +49,28 @@ pub(super) async fn api_overview(
     }
     let range = q.get("range").map(String::as_str).unwrap_or("24h");
     match state.db.query_overview(range) {
-        Ok(res) => Json(res).into_response(),
+        Ok(mut res) => {
+            reconcile_overview_online_state(&state, &mut res);
+            Json(res).into_response()
+        }
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(serde_json::json!({ "error": e.to_string() })),
         )
             .into_response(),
     }
+}
+
+fn reconcile_overview_online_state(state: &PanelState, ov: &mut crate::db::OverviewResponse) {
+    let mut online = 0usize;
+    for row in &mut ov.leaderboard {
+        if !state.hub.is_connected(&row.node_id) {
+            row.status = NodeStatus::Offline;
+        } else if row.status != NodeStatus::Offline {
+            online += 1;
+        }
+    }
+    ov.online_nodes = online;
 }
 
 pub(super) async fn api_nodes_list(
@@ -300,7 +318,8 @@ pub(super) async fn api_prometheus_metrics(
         return r;
     }
     match state.db.query_overview("24h") {
-        Ok(ov) => {
+        Ok(mut ov) => {
+            reconcile_overview_online_state(&state, &mut ov);
             let t = ov.totals;
             let body = format!(
                 "# HELP velogate_panel_nodes_total Total registered VeloGate nodes.\n\

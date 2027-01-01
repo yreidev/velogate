@@ -16,6 +16,7 @@ pub const FEAT_FASTCDC: &str = "fastcdc";
 pub const FEAT_SSE_MICROBATCH: &str = "sse_microbatch";
 pub const FEAT_ORIGIN_LINK: &str = "origin_link";
 pub const FEAT_RESP_DICT: &str = "resp_dict";
+pub const FEAT_COMPACT_CHUNK_ACK: &str = "compact_chunk_ack";
 pub const RESP_DICT_SSE_V1: &str = "sse-v1";
 
 /// Payload returned by Origin at `GET /__vg/capabilities`.
@@ -50,6 +51,7 @@ impl Capabilities {
                 FEAT_SSE_MICROBATCH.to_string(),
                 FEAT_ORIGIN_LINK.to_string(),
                 FEAT_RESP_DICT.to_string(),
+                FEAT_COMPACT_CHUNK_ACK.to_string(),
             ],
             resp_dicts: vec![RESP_DICT_SSE_V1.to_string()],
             max_decompressed_bytes,
@@ -78,6 +80,7 @@ pub struct NegotiatedCaps {
     pub fastcdc: bool,
     pub sse_microbatch: bool,
     pub origin_link: bool,
+    pub compact_chunk_ack: bool,
     pub resp_dicts: Vec<String>,
     pub max_decompressed_bytes: usize,
 }
@@ -95,6 +98,7 @@ impl NegotiatedCaps {
             fastcdc: false,
             sse_microbatch: false,
             origin_link: false,
+            compact_chunk_ack: false,
             resp_dicts: Vec::new(),
             max_decompressed_bytes: 0,
         }
@@ -117,6 +121,7 @@ impl NegotiatedCaps {
                 && encodings.contains(&VgEncoding::XvgCdcZstd),
             sse_microbatch: origin.has_feature(FEAT_SSE_MICROBATCH),
             origin_link: origin.has_feature(FEAT_ORIGIN_LINK),
+            compact_chunk_ack: origin.has_feature(FEAT_COMPACT_CHUNK_ACK),
             resp_dicts: origin.resp_dicts.clone(),
             encodings,
             blob_dedup: origin.has_feature(FEAT_BLOB_DEDUP),

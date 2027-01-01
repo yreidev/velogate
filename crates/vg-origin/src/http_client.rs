@@ -7,7 +7,7 @@ use std::time::Duration;
 use http::Uri;
 use hyper_util::client::legacy::Client;
 use hyper_util::client::legacy::connect::{Connected, Connection};
-use hyper_util::rt::{TokioExecutor, TokioIo};
+use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
@@ -156,12 +156,27 @@ impl tower_service::Service<Uri> for PlainOrTlsConnector {
                 })?
                 .to_string();
             let port = dst.port_u16().unwrap_or(if is_https { 443 } else { 80 });
-            let tcp = TcpStream::connect((host.as_str(), port)).await?;
+            let tcp = tokio::time::timeout(
+                Duration::from_secs(10),
+                TcpStream::connect((host.as_str(), port)),
+            )
+            .await
+            .map_err(|_| {
+                std::io::Error::new(std::io::ErrorKind::TimedOut, "upstream tcp connect timeout")
+            })??;
             let _ = tcp.set_nodelay(true);
             if is_https {
                 let server_name = ServerName::try_from(host)
                     .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
-                let tls_stream = tls.connect(server_name, tcp).await?;
+                let tls_stream =
+                    tokio::time::timeout(Duration::from_secs(10), tls.connect(server_name, tcp))
+                        .await
+                        .map_err(|_| {
+                            std::io::Error::new(
+                                std::io::ErrorKind::TimedOut,
+                                "upstream tls handshake timeout",
+                            )
+                        })??;
                 Ok(MaybeTlsStream::Tls(Box::new(TokioIo::new(tls_stream))))
             } else {
                 Ok(MaybeTlsStream::Plain(TokioIo::new(tcp)))
@@ -174,6 +189,7 @@ pub type UpstreamHttpClient = Client<PlainOrTlsConnector, BoxedBody>;
 
 pub fn build_upstream_client() -> UpstreamHttpClient {
     Client::builder(TokioExecutor::new())
+        .pool_timer(TokioTimer::new())
         .pool_idle_timeout(Duration::from_secs(90))
         .pool_max_idle_per_host(128)
         .http1_title_case_headers(false)

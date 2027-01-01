@@ -172,21 +172,32 @@ impl OriginServer {
                 });
 
                 let mut builder = hyper_auto::Builder::new(TokioExecutor::new());
-                builder.http1().keep_alive(true);
+                builder
+                    .http1()
+                    .keep_alive(true)
+                    .timer(TokioTimer::new())
+                    .header_read_timeout(Duration::from_secs(30));
                 builder
                     .http2()
                     .timer(TokioTimer::new())
+                    .max_header_list_size(256 * 1024)
                     .keep_alive_interval(Some(Duration::from_secs(15)));
 
                 let res = if let Some(acceptor) = tls {
-                    match acceptor.accept(stream).await {
-                        Ok(tls_stream) => {
+                    match tokio::time::timeout(Duration::from_secs(10), acceptor.accept(stream))
+                        .await
+                    {
+                        Ok(Ok(tls_stream)) => {
                             builder
                                 .serve_connection(TokioIo::new(tls_stream), svc)
                                 .await
                         }
-                        Err(e) => {
+                        Ok(Err(e)) => {
                             warn!(%peer, error = %e, "Origin TLS handshake failed");
+                            return;
+                        }
+                        Err(_) => {
+                            warn!(%peer, "Origin TLS handshake timed out");
                             return;
                         }
                     }
@@ -225,8 +236,20 @@ pub async fn run_origin(config: OriginConfig) -> anyhow::Result<()> {
 }
 
 pub(crate) fn strip_hop_by_hop(headers: &mut HeaderMap) {
+    // RFC 9110 §7.6.1: strip any headers nominated by the `Connection` header before removing it.
+    let nominated: Vec<http::HeaderName> = headers
+        .get_all(CONNECTION)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|s| s.split(','))
+        .filter_map(|tok| http::HeaderName::from_bytes(tok.trim().as_bytes()).ok())
+        .collect();
+    for name in nominated {
+        headers.remove(&name);
+    }
     headers.remove(CONNECTION);
     headers.remove(TRANSFER_ENCODING);
+    headers.remove(http::header::TRAILER);
     headers.remove("keep-alive");
     headers.remove("proxy-authenticate");
     headers.remove("proxy-authorization");

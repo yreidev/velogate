@@ -13,9 +13,10 @@ use tracing::{debug, info, warn};
 use vg_proto::auth::now_unix_secs;
 use vg_proto::headers::{X_VG_ACK_BASE, X_VG_ACK_BLOBS, X_VG_ACK_CHUNKS, X_VG_RESP_DICT};
 use vg_proto::{
-    ControlFrame, HeaderDictDecoder, RespPref, TunnelRequestHead, TunnelResponseHead, VgEncoding,
-    decode_payload, encode_framed, sign_server_challenge, strip_vg_headers,
-    tenant_scope_from_headers, verify_auth,
+    ControlFrame, HeaderDictDecoder, RespPref, TLS_CHANNEL_BINDING_LABEL, TunnelRequestHead,
+    TunnelResponseHead, VgEncoding, decode_payload, encode_framed, sign_server_challenge,
+    sign_server_challenge_bound, strip_vg_headers, tenant_scope_from_request, verify_auth,
+    verify_auth_bound,
 };
 use vg_sse::{BoxedBody, boxed_full};
 
@@ -129,13 +130,46 @@ async fn handle_quic_connection(
 ) -> anyhow::Result<()> {
     let remote = conn.remote_address();
 
-    // Stream 0: Mandatory authenticated control channel
-    let (mut ctrl_send, mut ctrl_recv) = conn
-        .accept_bi()
-        .await
-        .context("failed accepting control stream")?;
-    let hello: ControlFrame = read_framed(&mut ctrl_recv, MAX_CONTROL_FRAME_BYTES).await?;
-    let (node_id, server_sig_opt) = match hello {
+    // Stream 0: Mandatory authenticated control channel with strict 5s handshake timeout
+    // to prevent unauthenticated QUIC Slowloris connection pinning.
+    let (mut ctrl_send, mut ctrl_recv) =
+        match tokio::time::timeout(Duration::from_secs(5), conn.accept_bi()).await {
+            Ok(Ok(pair)) => pair,
+            Ok(Err(e)) => anyhow::bail!("failed accepting control stream: {e}"),
+            Err(_) => {
+                conn.close(1u32.into(), b"auth-timeout");
+                anyhow::bail!("QUIC control stream accept timed out");
+            }
+        };
+    let hello: ControlFrame = match tokio::time::timeout(
+        Duration::from_secs(5),
+        read_framed(&mut ctrl_recv, MAX_CONTROL_FRAME_BYTES),
+    )
+    .await
+    {
+        Ok(Ok(frame)) => frame,
+        Ok(Err(e)) => {
+            conn.close(1u32.into(), b"auth-read-err");
+            return Err(e);
+        }
+        Err(_) => {
+            conn.close(1u32.into(), b"auth-timeout");
+            anyhow::bail!("QUIC AuthHello timed out");
+        }
+    };
+    let mut tls_ekm = [0u8; 32];
+    conn.export_keying_material(&mut tls_ekm, TLS_CHANNEL_BINDING_LABEL, b"")
+        .map_err(|_| {
+            anyhow::anyhow!("failed exporting QUIC TLS 1.3 channel binding keying material")
+        })?;
+
+    enum AuthReplyMode {
+        V1,
+        V2([u8; 32]),
+        V3([u8; 32]),
+    }
+
+    let (node_id, reply_mode) = match hello {
         ControlFrame::AuthHello {
             node_id,
             req_id,
@@ -161,7 +195,7 @@ async fn handle_quic_connection(
                 let _ = ctrl_send.finish();
                 anyhow::bail!("QUIC origin-link auth failed: {e}");
             }
-            (node_id, None)
+            (node_id, AuthReplyMode::V1)
         }
         ControlFrame::AuthHelloV2 {
             node_id,
@@ -195,7 +229,43 @@ async fn handle_quic_connection(
                 &req_id,
                 &client_nonce,
             );
-            (node_id, Some(sig))
+            (node_id, AuthReplyMode::V2(sig))
+        }
+        ControlFrame::AuthHelloV3 {
+            node_id,
+            req_id,
+            auth_token,
+            client_nonce,
+        } => {
+            if !state.config.origin.shared_secret.is_empty()
+                && let Err(e) = verify_auth_bound(
+                    &state.config.origin.shared_secret,
+                    &node_id,
+                    &req_id,
+                    &auth_token,
+                    &tls_ekm,
+                    now_unix_secs(),
+                    state.config.origin.auth_max_skew_secs,
+                )
+            {
+                let _ = write_framed(
+                    &mut ctrl_send,
+                    &ControlFrame::AuthErr {
+                        reason: e.to_string(),
+                    },
+                )
+                .await;
+                let _ = ctrl_send.finish();
+                anyhow::bail!("QUIC origin-link TLS-bound mutual auth failed: {e}");
+            }
+            let sig = sign_server_challenge_bound(
+                &state.config.origin.shared_secret,
+                &node_id,
+                &req_id,
+                &client_nonce,
+                &tls_ekm,
+            );
+            (node_id, AuthReplyMode::V3(sig))
         }
         _ => {
             let _ = write_framed(
@@ -210,20 +280,37 @@ async fn handle_quic_connection(
         }
     };
 
-    let ok_frame = match server_sig_opt {
-        Some(server_sig) => ControlFrame::AuthOkV2 {
-            capabilities: state.capabilities.clone(),
-            server_sig,
-        },
-        None => ControlFrame::AuthOk {
-            capabilities: state.capabilities.clone(),
-        },
+    let (ok_frame, mutual_auth, tls_bound) = match reply_mode {
+        AuthReplyMode::V3(server_sig) => (
+            ControlFrame::AuthOkV3 {
+                capabilities: state.capabilities.clone(),
+                server_sig,
+            },
+            true,
+            true,
+        ),
+        AuthReplyMode::V2(server_sig) => (
+            ControlFrame::AuthOkV2 {
+                capabilities: state.capabilities.clone(),
+                server_sig,
+            },
+            true,
+            false,
+        ),
+        AuthReplyMode::V1 => (
+            ControlFrame::AuthOk {
+                capabilities: state.capabilities.clone(),
+            },
+            false,
+            false,
+        ),
     };
     write_framed(&mut ctrl_send, &ok_frame).await?;
     info!(
         node = %node_id,
         %remote,
-        mutual_auth = server_sig_opt.is_some(),
+        mutual_auth,
+        tls_bound,
         "Authenticated Edge QUIC origin-link tunnel"
     );
 
@@ -299,19 +386,22 @@ async fn handle_quic_request_stream(
     mut recv: quinn::RecvStream,
 ) -> anyhow::Result<()> {
     let head: TunnelRequestHead = read_framed(&mut recv, MAX_REQ_HEAD_BYTES).await?;
-    let wire_body = recv
-        .read_to_end(state.max_decompressed_bytes + 2 * 1024 * 1024)
-        .await
-        .context("failed reading QUIC request body")?;
-    let wire_bytes = Bytes::from(wire_body);
 
-    // Reconstruct HTTP headers via connection-scoped dynamic Header Dictionary.
+    // Reconstruct HTTP headers IMMEDIATELY upon receiving TunnelRequestHead (BEFORE reading
+    // potentially multi-MB request bodies) so concurrent small streams never race ahead of a
+    // large stream's header dictionary inserts.
     let raw_headers = {
         let mut guard = header_dict.lock().await;
         guard
             .apply_and_decode(&head.dict_updates, &head.headers)
             .map_err(|e| anyhow::anyhow!(e))?
     };
+
+    let wire_body = recv
+        .read_to_end(state.max_decompressed_bytes + 2 * 1024 * 1024)
+        .await
+        .context("failed reading QUIC request body")?;
+    let wire_bytes = Bytes::from(wire_body);
 
     let mut headers = HeaderMap::new();
     for (k, v) in raw_headers {
@@ -323,7 +413,7 @@ async fn handle_quic_request_stream(
         }
     }
     strip_vg_headers(&mut headers);
-    let tenant_scope = tenant_scope_from_headers(&headers);
+    let tenant_scope = tenant_scope_from_request(&headers, &head.uri);
 
     let resp_pref = RespPref::parse(&head.vg.resp_pref).unwrap_or_else(|_| RespPref::raw());
     let vg_enc = match head.vg.encoding.as_deref() {
@@ -444,6 +534,7 @@ async fn handle_quic_request_stream(
     headers.insert(ACCEPT_ENCODING, HeaderValue::from_static("identity"));
 
     let method = Method::from_bytes(head.method.as_bytes()).unwrap_or(Method::POST);
+    let is_head = method == Method::HEAD;
     let mut req_builder = Request::builder().method(method).uri(target_uri);
     if let Some(h) = req_builder.headers_mut() {
         *h = headers;
@@ -473,6 +564,7 @@ async fn handle_quic_request_stream(
         &acked_blobs,
         &acked_chunks,
         false,
+        is_head,
     );
     let (rparts, mut rbody) = built.response.into_parts();
     let resp_dict = rparts
@@ -506,6 +598,7 @@ async fn handle_quic_request_stream(
     };
     write_framed(&mut send, &resp_head).await?;
 
+    let mut stream_aborted = false;
     while let Some(frame_res) = rbody.frame().await {
         match frame_res {
             Ok(frame) => {
@@ -516,20 +609,23 @@ async fn handle_quic_request_stream(
                 }
             }
             Err(e) => {
-                debug!(error = %e, "QUIC upstream response stream error");
+                warn!(error = %e, "QUIC upstream response stream error; resetting stream");
+                let _ = send.reset(1u32.into());
+                stream_aborted = true;
                 break;
             }
         }
     }
+    if stream_aborted {
+        return Ok(());
+    }
     if built.compressed_by_origin && !built.raw_down_in_header {
         let raw_down_bytes = built.raw_down_counter.load(Ordering::Relaxed);
         if raw_down_bytes > 0 {
-            let _ = ctrl_tx
-                .send(ControlFrame::RespStats {
-                    req_id: head.req_id,
-                    raw_down_bytes,
-                })
-                .await;
+            let _ = ctrl_tx.try_send(ControlFrame::RespStats {
+                req_id: head.req_id,
+                raw_down_bytes,
+            });
         }
     }
     let _ = send.finish();

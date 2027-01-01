@@ -123,6 +123,8 @@ impl ControlHub {
             })
             .clone();
 
+        // Subscribe BEFORE asking Edge for backfill so fast LAN/loopback responses are never dropped.
+        let rx = ch.tx.subscribe();
         ch.viewers.fetch_add(1, Ordering::AcqRel);
         if let Some(node_conn) = self.nodes.get(node_id) {
             let _ = node_conn.tx.try_send(PanelToNodeMsg::SubscribeLive {
@@ -131,7 +133,6 @@ impl ControlHub {
             });
         }
 
-        let rx = ch.tx.subscribe();
         let guard = LiveViewerGuard {
             hub: Arc::clone(self),
             node_id: node_id.to_string(),
@@ -157,16 +158,23 @@ pub struct LiveViewerGuard {
 
 impl Drop for LiveViewerGuard {
     fn drop(&mut self) {
+        let mut should_prune = false;
         if let Some(ch) = self.hub.live_channels.get(&self.node_id) {
             let prev = ch.viewers.fetch_sub(1, Ordering::AcqRel);
-            if prev == 1
-                && let Some(node_conn) = self.hub.nodes.get(&self.node_id)
-            {
-                let _ = node_conn.tx.try_send(PanelToNodeMsg::SubscribeLive {
-                    enabled: false,
-                    backfill: 0,
-                });
+            if prev == 1 {
+                should_prune = true;
+                if let Some(node_conn) = self.hub.nodes.get(&self.node_id) {
+                    let _ = node_conn.tx.try_send(PanelToNodeMsg::SubscribeLive {
+                        enabled: false,
+                        backfill: 0,
+                    });
+                }
             }
+        }
+        if should_prune {
+            self.hub
+                .live_channels
+                .remove_if(&self.node_id, |_, c| c.viewers.load(Ordering::Acquire) == 0);
         }
     }
 }

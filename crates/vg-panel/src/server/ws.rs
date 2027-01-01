@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::io::Read;
 use std::sync::Arc;
 
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
@@ -6,11 +7,39 @@ use axum::extract::{Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use futures_util::{SinkExt, StreamExt};
+use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::mpsc;
 use tracing::{debug, warn};
 use vg_proto::{NodeStatus, NodeToPanelMsg, PanelToNodeMsg};
 
 use super::PanelState;
+
+const MAX_CONTROL_WS_BYTES: usize = 4 * 1024 * 1024;
+const MAX_BROWSER_WS_BYTES: usize = 64 * 1024;
+
+/// Strictly bounded Zstd decompression for control-plane WebSocket binary frames
+/// (blocks decompression bombs from triggering OOM kills).
+fn decode_ws_zstd_bounded(bin: &[u8], max_bytes: usize) -> Option<Vec<u8>> {
+    if let Ok(dec) = zstd::stream::read::Decoder::new(bin) {
+        let mut out = Vec::new();
+        let mut limited = dec.take((max_bytes + 1) as u64);
+        if limited.read_to_end(&mut out).is_ok() {
+            if out.len() > max_bytes {
+                warn!(
+                    limit = max_bytes,
+                    "Rejected oversized decompressed /control/ws frame (decompression bomb guard)"
+                );
+                return None;
+            }
+            return Some(out);
+        }
+    }
+    if bin.len() <= max_bytes {
+        Some(bin.to_vec())
+    } else {
+        None
+    }
+}
 
 pub(super) async fn control_ws_handler(
     ws: WebSocketUpgrade,
@@ -22,7 +51,8 @@ pub(super) async fn control_ws_handler(
     if node_id.is_empty() || !state.db.verify_node_token(&node_id, &token) {
         return (StatusCode::UNAUTHORIZED, "invalid node credentials").into_response();
     }
-    ws.on_upgrade(move |socket| handle_node_control_ws(state, node_id, socket))
+    ws.max_message_size(MAX_CONTROL_WS_BYTES)
+        .on_upgrade(move |socket| handle_node_control_ws(state, node_id, socket))
 }
 
 async fn handle_node_control_ws(state: Arc<PanelState>, node_id: String, socket: WebSocket) {
@@ -47,10 +77,8 @@ async fn handle_node_control_ws(state: Arc<PanelState>, node_id: String, socket:
 
     while let Some(Ok(msg)) = ws_rx.next().await {
         let parsed: Option<NodeToPanelMsg> = match msg {
-            Message::Binary(bin) => {
-                let raw = zstd::decode_all(&bin[..]).unwrap_or_else(|_| bin.to_vec());
-                serde_json::from_slice(&raw).ok()
-            }
+            Message::Binary(bin) => decode_ws_zstd_bounded(&bin, MAX_CONTROL_WS_BYTES)
+                .and_then(|raw| serde_json::from_slice(&raw).ok()),
             Message::Text(txt) => serde_json::from_str(&txt).ok(),
             Message::Close(_) => break,
             _ => None,
@@ -145,7 +173,8 @@ pub(super) async fn live_ws_handler(
         .and_then(|s| s.parse::<usize>().ok())
         .unwrap_or(50)
         .clamp(1, 2000);
-    ws.on_upgrade(move |socket| handle_browser_live_ws(state, node_id, backfill, socket))
+    ws.max_message_size(MAX_BROWSER_WS_BYTES)
+        .on_upgrade(move |socket| handle_browser_live_ws(state, node_id, backfill, socket))
 }
 
 async fn handle_browser_live_ws(
@@ -157,21 +186,60 @@ async fn handle_browser_live_ws(
     let (mut ws_tx, mut ws_rx) = socket.split();
     let (mut rx, _viewer_guard) = state.hub.subscribe_viewer(&node_id, backfill);
 
-    let send_task = tokio::spawn(async move {
-        while let Ok(sample) = rx.recv().await {
-            if let Ok(txt) = serde_json::to_string(&sample)
-                && ws_tx.send(Message::Text(txt.into())).await.is_err()
-            {
-                break;
+    let send_loop = async {
+        loop {
+            match rx.recv().await {
+                Ok(sample) => {
+                    if let Ok(txt) = serde_json::to_string(&sample)
+                        && ws_tx.send(Message::Text(txt.into())).await.is_err()
+                    {
+                        break;
+                    }
+                }
+                Err(RecvError::Lagged(skipped)) => {
+                    debug!(node_id = %node_id, skipped, "Live Inspector viewer lagged; continuing stream");
+                    continue;
+                }
+                Err(RecvError::Closed) => break,
             }
         }
-    });
+    };
 
-    while let Some(Ok(msg)) = ws_rx.next().await {
-        if matches!(msg, Message::Close(_)) {
-            break;
+    let recv_loop = async {
+        while let Some(res) = ws_rx.next().await {
+            match res {
+                Ok(Message::Close(_)) | Err(_) => break,
+                _ => {}
+            }
         }
+    };
+
+    // Exit as soon as EITHER half closes so `_viewer_guard` drops immediately (zero-leak guarantee).
+    tokio::select! {
+        _ = send_loop => {}
+        _ = recv_loop => {}
     }
-    send_task.abort();
-    // Dropping `_viewer_guard` immediately turns off Edge live streaming if this was the last viewer!
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ws_zstd_decoder_rejects_decompression_bomb() {
+        let bomb_plain = vec![0u8; MAX_CONTROL_WS_BYTES + 128 * 1024];
+        let compressed = zstd::encode_all(&bomb_plain[..], 3).unwrap();
+        assert!(compressed.len() < 4096, "bomb should compress tiny");
+        assert!(
+            decode_ws_zstd_bounded(&compressed, MAX_CONTROL_WS_BYTES).is_none(),
+            "decompression bomb exceeding cap must be rejected"
+        );
+
+        let small_plain = br#"{"type":"heartbeat"}"#;
+        let small_zstd = zstd::encode_all(&small_plain[..], 1).unwrap();
+        assert_eq!(
+            decode_ws_zstd_bounded(&small_zstd, MAX_CONTROL_WS_BYTES).as_deref(),
+            Some(&small_plain[..])
+        );
+    }
 }
