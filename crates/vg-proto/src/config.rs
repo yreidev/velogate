@@ -61,6 +61,48 @@ pub struct EdgeConfig {
     pub limits: EdgeLimitsConfig,
     #[serde(default)]
     pub return_policy: ReturnPolicyConfig,
+    /// Optional zero-SSH remote upgrade settings (release source/repo are pinned locally).
+    #[serde(default)]
+    pub upgrade: NodeUpgradeConfig,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct NodeUpgradeConfig {
+    #[serde(default = "default_upgrade_enabled")]
+    pub enabled: bool,
+    /// Pinned release provider (`"github"` or `"cnb"`). Never overridden by remote Panel commands.
+    #[serde(default = "default_release_source")]
+    pub source: String,
+    /// Pinned release repository (`"owner/repo"`). Never overridden by remote Panel commands.
+    #[serde(default = "default_release_repo")]
+    pub repo: String,
+    /// Preferred binary libc variant (`"auto"`, `"gnu"`, or `"musl"`).
+    #[serde(default = "default_libc_mode")]
+    pub libc: String,
+}
+
+impl Default for NodeUpgradeConfig {
+    fn default() -> Self {
+        Self {
+            enabled: default_upgrade_enabled(),
+            source: default_release_source(),
+            repo: default_release_repo(),
+            libc: default_libc_mode(),
+        }
+    }
+}
+
+fn default_upgrade_enabled() -> bool {
+    true
+}
+fn default_release_source() -> String {
+    "github".into()
+}
+fn default_release_repo() -> String {
+    "yreidev/velogate".into()
+}
+fn default_libc_mode() -> String {
+    "auto".into()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -268,6 +310,12 @@ pub struct PanelConfig {
     /// Optional dedicated read-only Bearer token for Prometheus `GET /metrics` scraping.
     #[serde(default)]
     pub metrics_token: Option<String>,
+    /// Release source checked for update notifications and Origin/Panel self-upgrades (`"github"` or `"cnb"`).
+    #[serde(default = "default_release_source")]
+    pub release_source: String,
+    /// Release repository checked for updates (`"owner/repo"`).
+    #[serde(default = "default_release_repo")]
+    pub release_repo: String,
 }
 
 impl Default for PanelConfig {
@@ -281,6 +329,8 @@ impl Default for PanelConfig {
             public_origin_url: None,
             origin_shared_secret: None,
             metrics_token: None,
+            release_source: default_release_source(),
+            release_repo: default_release_repo(),
         }
     }
 }

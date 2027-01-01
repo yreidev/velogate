@@ -2,6 +2,20 @@
 
 本项目变更记录遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 规范。
 
+## [Unreleased]
+
+v0.3.0 第一期：零 SSH 全网远程升级（OTA）与控制台术语通俗化重构。
+
+### Added
+- **零 SSH 远程一键升级与回滚闭环 (`vg-proto`, `vg-edge`, `vg-panel`, `deploy`, `web`)**：
+  - **节点运行态版本遥测**：`RuntimeNodeStats` 新增 `version`、`arch`、`libc`、`listen_port`、`uptime_secs`、`updater_ready` 字段（向后兼容旧节点心跳），面板实时呈现全网节点版本、架构、活跃槽位与运行时长；
+  - **最小权限宿主机升级器 (`deploy/velogate-updater.{sh,service,path}`)**：保持 `velogate` 主进程非特权沙箱（`User=velogate` + `ProtectSystem=strict`），仅由 `systemd.path` 唤醒只读本地 `/etc/velogate/updater.conf` 的受限升级器；严禁外部下发 URL，双端独立校验 `.sha256`、`--version` 预检、自动备份 `/usr/local/bin/velogate.prev`，Edge 节点自动走 `velogate-ab-switch` 零中断切槽，健康检查失败自动回滚；`deploy/install.sh` 自动安装并启用 `velogate-updater.path`；
+  - **控制面版本检查与编排 API (`vg-panel`)**：新增 `GET /api/releases/latest`（10 分钟缓存 + 强制刷新，支持 GitHub / CNB）、`POST /api/nodes/{id}/upgrade`、`POST /api/nodes/{id}/rollback`、`POST /api/system/upgrade`、`POST /api/system/rollback` 以及 `UpgradeProgress` 实时阶段推送；Edge/Panel 均本地固化 `upgrade.{source,repo,libc}` / `release_{source,repo}`。
+- **控制台术语通俗化重构、一键场景预设与费用节省估算 (`web`)**：
+  - 全面统一中英文通俗标准术语（如「去程/回程」→「上行/下行」、「抠图」→「附件去重」、「409 自愈」→「缓存补传」、「旁路/排水」→「直通透传/维护停流」），并在导航栏「节点与升级」自动显示新版本徽标；
+  - 节点管理页新增 **版本与远程升级中心**（查看源站/控制台版本、一键检查更新、单节点升级/回滚、全网批量升级落后节点、实时阶段进度条与原生 `<dialog>` 安全二次确认弹窗）；
+  - 策略页新增 **一键场景预设**（极致省流 / 极速低延迟 / 保守兼容），总览页新增可折叠 **流量费节省估算器**（本地持久化单价）。
+
 ## [0.2.4] - 2027-01-01
 
 运维闭环、控制面进阶安全与 WebUI 体验全面收口版本，补齐生产全量审计的最后 6 项遗留优化。

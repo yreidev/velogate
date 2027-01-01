@@ -103,3 +103,12 @@ br_ua_whitelist = []
 zstd_ua_whitelist = []
 # 应急静态 API Key 熔断列表（推荐直接在 Panel WebUI 秒级热配）
 kill_switch_keys = []
+
+[upgrade]
+# 零 SSH 远程一键升级配置（下载源固定在本地配置文件中，面板无权篡改仓库地址）
+enabled = true
+# 发布源："github"（默认）| "cnb"
+source = "github"
+repo = "yreidev/velogate"
+# 运行时库类型："auto"（按当前二进制自动匹配）| "gnu" | "musl"
+libc = "auto"

@@ -223,6 +223,109 @@ export function PoliciesPage() {
     });
   };
 
+  const MODERN_GZIP_WHITELIST = [
+    '*openai*',
+    '*anthropic*',
+    '*claude*',
+    '*codex*',
+    '*gemini*',
+    '*cursor*',
+    '*opencode*',
+    '*cline*',
+    '*roo*',
+    '*cherry*',
+    '*continue*',
+    '*litellm*',
+    '*langchain*',
+    '*aisdk*',
+    '*vercel*',
+    '*python-httpx*',
+    '*aiohttp*',
+    '*undici*',
+    '*node-fetch*',
+    '*axios*',
+    '*bun/*',
+    '*deno/*',
+    '*go-http-client*',
+    '*okhttp*',
+    '*curl/*',
+    '*electron*',
+    '*chrome*',
+    '*firefox*',
+    '*safari*',
+  ];
+
+  const CONSERVATIVE_GZIP_WHITELIST = [
+    '*openai*',
+    '*anthropic*',
+    '*claude*',
+    '*codex*',
+    '*python-httpx*',
+    '*undici*',
+    '*go-http-client*',
+    '*okhttp*',
+    '*curl/*',
+  ];
+
+  const applyPreset = (preset: 'max_savings' | 'low_latency' | 'compatible') => {
+    if (!draft) return;
+    if (preset === 'max_savings') {
+      setDraft({
+        ...draft,
+        bypass_all: false,
+        fastcdc_enabled: true,
+        resp_dict_enabled: true,
+        sse_batch_max_delay_ms: 12,
+        sse_batch_max_bytes: 1536,
+        sse_keepalive_min_interval_secs: 15,
+        gzip_level: 1,
+      });
+      setUaText(MODERN_GZIP_WHITELIST.join('\n'));
+      setSummary(
+        bi(
+          '套用预设：极致省流（12ms 流式合包 + 全量现代客户端白名单）',
+          'Preset: Max Savings (12ms batch + modern AI clients)',
+        ),
+      );
+    } else if (preset === 'low_latency') {
+      setDraft({
+        ...draft,
+        bypass_all: false,
+        fastcdc_enabled: true,
+        resp_dict_enabled: true,
+        sse_batch_max_delay_ms: 0,
+        sse_keepalive_min_interval_secs: 15,
+        gzip_level: 1,
+      });
+      setUaText(MODERN_GZIP_WHITELIST.join('\n'));
+      setSummary(
+        bi(
+          '套用预设：极速低延迟（关闭流式合包缓冲）',
+          'Preset: Ultra-Low Latency (0ms SSE batching)',
+        ),
+      );
+    } else {
+      setDraft({
+        ...draft,
+        bypass_all: false,
+        fastcdc_enabled: true,
+        resp_dict_enabled: true,
+        sse_batch_max_delay_ms: 0,
+        sse_keepalive_min_interval_secs: 15,
+        gzip_level: 1,
+      });
+      setUaText(CONSERVATIVE_GZIP_WHITELIST.join('\n'));
+      setBrUaText('');
+      setZstdUaText('');
+      setSummary(
+        bi(
+          '套用预设：保守兼容（仅核心 SDK 压缩响应）',
+          'Preset: Safe Compatibility (core SDKs only)',
+        ),
+      );
+    }
+  };
+
   const current = data?.current;
   const history = data?.history ?? [];
 
@@ -234,27 +337,22 @@ export function PoliciesPage() {
         </div>
       ) : null}
 
-      {/* API Key Kill-Switch Card */}
+      {/* API Key Per-Tenant Rules Card */}
       <Card className="rounded-2xl border border-danger/25">
         <Card.Header>
           <Card.Title className="flex items-center gap-2 text-base">
             <Flame className="size-4 text-danger" />
-            {bi(
-              'API Key 秒级熔断中心（最高优先级）',
-              'Instant API Key Kill-Switch (Highest Priority)',
-            )}
+            {bi('API Key 独立规则（最高优先级）', 'Per-API-Key Override Rules (Highest Priority)')}
           </Card.Title>
           <Card.Description>
             {bi(
-              '输入明文 Key（后端仅落盘 SHA-256 哈希，不存明文）或 ',
-              'Enter a raw key (stored strictly as SHA-256 hash, never plaintext) or ',
+              '输入明文 Key（仅保存 SHA-256 哈希，不存明文）或 ',
+              'Enter a raw key (stored strictly as SHA-256 hash) or ',
             )}
             <code>sha256:&lt;hex&gt;</code>
-            {bi('，秒级推送全网 Edge 强制回程明文 ', ' to immediately push plaintext return ')}
-            <code>identity</code>
             {bi(
-              ' 或关闭去程 Delta，专治伪造官方 SDK UA 却不解压的二级中转。',
-              ' or disable outbound Delta across all Edge nodes—ideal for relays spoofing official SDK User-Agents without decompressing.',
+              '，可立即对指定租户强制返回明文响应或关闭上行增量压缩，快速兼容不支持流式解压的下游中转。',
+              ' to force plaintext responses or disable upload delta for a specific tenant immediately.',
             )}
           </Card.Description>
         </Card.Header>
@@ -270,13 +368,13 @@ export function PoliciesPage() {
               <Input fullWidth placeholder={bi('sk-... 或 sha256:...', 'sk-... or sha256:...')} />
             </TextField>
             <TextField name="key-label" value={keyLabel} onChange={setKeyLabel}>
-              <Label>{bi('租户标签', 'Tenant Label')}</Label>
-              <Input fullWidth placeholder={bi('例如：某二级中转', 'e.g. downstream-relay')} />
+              <Label>{bi('租户名称', 'Tenant Label')}</Label>
+              <Input fullWidth placeholder={bi('例如：某下游客户端', 'e.g. downstream-relay')} />
             </TextField>
             <div className="flex flex-col gap-1.5">
-              <Label>{bi('回程压缩', 'Return Compression')}</Label>
+              <Label>{bi('下行响应压缩', 'Response Compression')}</Label>
               <Segment
-                aria-label={bi('回程压缩策略', 'Return compression override')}
+                aria-label={bi('下行响应压缩策略', 'Response compression override')}
                 selectedKey={forceRet}
                 size="sm"
                 onSelectionChange={(k) => setForceRet(String(k) as OverrideMode)}
@@ -286,15 +384,15 @@ export function PoliciesPage() {
               </Segment>
             </div>
             <div className="flex flex-col gap-1.5">
-              <Label>{bi('去程 Delta', 'Outbound Delta')}</Label>
+              <Label>{bi('上行增量压缩', 'Upload Delta')}</Label>
               <Segment
-                aria-label={bi('去程 Delta 策略', 'Outbound Delta override')}
+                aria-label={bi('上行增量压缩策略', 'Upload Delta override')}
                 selectedKey={forceDelta}
                 size="sm"
                 onSelectionChange={(k) => setForceDelta(String(k) as OverrideMode)}
               >
                 <Segment.Item id="auto">{bi('正常开启', 'Auto')}</Segment.Item>
-                <Segment.Item id="off">{bi('禁用 Delta', 'Disable')}</Segment.Item>
+                <Segment.Item id="off">{bi('关闭增量', 'Disable')}</Segment.Item>
               </Segment>
             </div>
           </div>
@@ -309,8 +407,8 @@ export function PoliciesPage() {
               <Input
                 fullWidth
                 placeholder={bi(
-                  '备注原因（可选，如：下游中转 SSE 解压异常）',
-                  'Reason note (optional, e.g. downstream relay fails SSE gzip)',
+                  '备注原因（可选，如：该客户端不支持流式 Gzip 解压）',
+                  'Reason note (optional, e.g. client fails streaming gzip)',
                 )}
               />
             </TextField>
@@ -322,8 +420,8 @@ export function PoliciesPage() {
             >
               <ShieldBan className="size-4" />
               {addKeyMut.isPending
-                ? bi('推送中…', 'Pushing…')
-                : bi('立即熔断并推送全网', 'Apply Override & Push Fleet')}
+                ? bi('下发中…', 'Pushing…')
+                : bi('保存并立即生效', 'Apply & Push Fleet')}
             </Button>
           </div>
 
@@ -332,10 +430,10 @@ export function PoliciesPage() {
               <table className="w-full text-left text-xs">
                 <thead>
                   <tr className="border-b border-border text-muted">
-                    <th className="py-2 pr-3">{bi('标签', 'Label')}</th>
+                    <th className="py-2 pr-3">{bi('租户名称', 'Label')}</th>
                     <th className="py-2 pr-3">Key SHA-256</th>
-                    <th className="py-2 pr-3">{bi('回程压缩', 'Return')}</th>
-                    <th className="py-2 pr-3">{bi('去程 Delta', 'Outbound Delta')}</th>
+                    <th className="py-2 pr-3">{bi('下行响应', 'Response')}</th>
+                    <th className="py-2 pr-3">{bi('上行增量', 'Upload Delta')}</th>
                     <th className="py-2 pr-3">{bi('备注', 'Note')}</th>
                     <th className="py-2 text-right">{bi('操作', 'Action')}</th>
                   </tr>
@@ -398,17 +496,17 @@ export function PoliciesPage() {
       {/* Global Policy Editor + Version History */}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
         <Card className="rounded-2xl lg:col-span-2">
-          <Card.Header className="flex-row items-center justify-between">
+          <Card.Header className="flex-row flex-wrap items-center justify-between gap-2">
             <div>
               <Card.Title className="text-base">
-                {bi('全局去程 / 回程热策略（当前', 'Global Hot-Reload Policy (current')} v
+                {bi('全局压缩与传输策略（当前', 'Global Compression & Transport Policy (current')} v
                 {current?.version ?? 1}
                 {bi('）', ')')}
               </Card.Title>
               <Card.Description>
                 {bi(
-                  '保存后自动生成新版本号并经 WSS 推送全网在线 Edge，无需 reload Nginx。',
-                  'Saving publishes a new version over WSS to all online Edge nodes with zero Nginx reloads.',
+                  '保存后秒级推送到所有在线节点并立即生效（包含窗口大小与并发槽位），无需重启服务或重载 Nginx。',
+                  'Pushes immediately to all online nodes including window size and concurrency—no restarts or Nginx reloads needed.',
                 )}
               </Card.Description>
             </div>
@@ -420,20 +518,45 @@ export function PoliciesPage() {
                 <Switch.Control>
                   <Switch.Thumb />
                 </Switch.Control>
-                <span className="text-xs font-medium">{bi('全局旁路保底', 'Global Bypass')}</span>
+                <span className="text-xs font-medium">{bi('全局直通透传', 'Global Bypass')}</span>
               </Switch>
             ) : null}
           </Card.Header>
           <Card.Content className="space-y-5">
             {draft ? (
               <>
+                {/* One-click Scenario Presets */}
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-accent/25 bg-accent/5 px-3.5 py-2.5 text-xs">
+                  <span className="font-medium text-foreground">
+                    {bi(
+                      '快捷场景预设（一键填充参数，再点下方保存即可生效）：',
+                      'Quick Presets (fills parameters below—click Save to deploy):',
+                    )}
+                  </span>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <Button size="sm" variant="primary" onPress={() => applyPreset('max_savings')}>
+                      {bi('极致省流（推荐）', 'Max Savings (Recommended)')}
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onPress={() => applyPreset('low_latency')}
+                    >
+                      {bi('极速低延迟', 'Ultra-Low Latency')}
+                    </Button>
+                    <Button size="sm" variant="tertiary" onPress={() => applyPreset('compatible')}>
+                      {bi('保守兼容', 'Safe Compatibility')}
+                    </Button>
+                  </div>
+                </div>
+
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
                   <TextField
                     name="min-compress"
                     value={String(draft.min_compress_bytes)}
                     onChange={(v) => setDraft({ ...draft, min_compress_bytes: Number(v) || 0 })}
                   >
-                    <Label>{bi('去程压缩阈值 (B)', 'Min Compress Bytes')}</Label>
+                    <Label>{bi('最小压缩阈值 (字节)', 'Min Compress Size (B)')}</Label>
                     <Input fullWidth type="number" />
                   </TextField>
                   <TextField
@@ -441,7 +564,7 @@ export function PoliciesPage() {
                     value={String(draft.max_window_log)}
                     onChange={(v) => setDraft({ ...draft, max_window_log: Number(v) || 22 })}
                   >
-                    <Label>Zstd max_window_log</Label>
+                    <Label>{bi('压缩上下文窗口 (2^N)', 'Context Window (2^N)')}</Label>
                     <Input fullWidth type="number" />
                   </TextField>
                   <TextField
@@ -449,7 +572,7 @@ export function PoliciesPage() {
                     value={String(draft.compress_concurrency)}
                     onChange={(v) => setDraft({ ...draft, compress_concurrency: Number(v) || 2 })}
                   >
-                    <Label>{bi('压缩并发槽位', 'Compress Concurrency')}</Label>
+                    <Label>{bi('并发压缩数', 'Compress Concurrency')}</Label>
                     <Input fullWidth type="number" />
                   </TextField>
                   <TextField
@@ -457,19 +580,19 @@ export function PoliciesPage() {
                     value={String(draft.gzip_level)}
                     onChange={(v) => setDraft({ ...draft, gzip_level: Number(v) || 1 })}
                   >
-                    <Label>{bi('SSE Gzip 压缩级别', 'SSE Gzip Level')}</Label>
+                    <Label>{bi('响应流 Gzip 级别', 'Stream Gzip Level')}</Label>
                     <Input fullWidth type="number" />
                   </TextField>
                 </div>
 
-                {/* M3 Extreme Optimization Section */}
+                {/* Advanced Bandwidth Optimization Section */}
                 <div className="space-y-3 rounded-xl border border-border/80 bg-surface-secondary/30 p-3.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
                       <Sparkles className="size-3.5 text-accent" />
                       {bi(
-                        'M3 极致省流：FastCDC 混合分块 · SSE 微批合包 · 静态字典 sse-v1',
-                        'M3 Extreme Optimization: FastCDC Hybrid Chunking · SSE Micro-Batching · sse-v1 Static Dict',
+                        '深度省流引擎：超长上下文分块去重 · 流式响应合包 · 响应字典加速',
+                        'Deep Optimization: Long-Context Chunk Dedup · Stream Batching · Response Dict',
                       )}
                     </div>
                     <div className="flex flex-wrap items-center gap-4">
@@ -481,7 +604,7 @@ export function PoliciesPage() {
                           <Switch.Thumb />
                         </Switch.Control>
                         <span className="text-xs">
-                          {bi('FastCDC 混合分块', 'FastCDC Chunking')}
+                          {bi('超长上下文分块去重', 'Chunk Dedup (FastCDC)')}
                         </span>
                       </Switch>
                       <Switch
@@ -492,7 +615,7 @@ export function PoliciesPage() {
                           <Switch.Thumb />
                         </Switch.Control>
                         <span className="text-xs">
-                          {bi('回程静态字典 sse-v1', 'Return Static Dict sse-v1')}
+                          {bi('响应流字典加速 (sse-v1)', 'Response Dict (sse-v1)')}
                         </span>
                       </Switch>
                     </div>
@@ -507,7 +630,7 @@ export function PoliciesPage() {
                       }
                     >
                       <Label>
-                        {bi('SSE 微批延迟窗 (ms，0=关闭)', 'SSE Batch Max Delay (ms, 0=off)')}
+                        {bi('流式合包最大延迟 (ms，0=关闭)', 'Stream Batch Delay (ms, 0=off)')}
                       </Label>
                       <Input fullWidth type="number" />
                     </TextField>
@@ -518,7 +641,7 @@ export function PoliciesPage() {
                         setDraft({ ...draft, sse_batch_max_bytes: Number(v) || 1536 })
                       }
                     >
-                      <Label>{bi('SSE 微批字节阈值 (B)', 'SSE Batch Max Bytes')}</Label>
+                      <Label>{bi('流式合包触发阈值 (字节)', 'Stream Batch Threshold (B)')}</Label>
                       <Input fullWidth type="number" />
                     </TextField>
                     <TextField
@@ -531,7 +654,7 @@ export function PoliciesPage() {
                         })
                       }
                     >
-                      <Label>{bi('SSE 心跳降频间隔 (s)', 'SSE Keepalive Interval (s)')}</Label>
+                      <Label>{bi('空心跳包降频间隔 (秒)', 'Keepalive Throttle (s)')}</Label>
                       <Input fullWidth type="number" />
                     </TextField>
                   </div>
@@ -540,8 +663,8 @@ export function PoliciesPage() {
                 <TextField name="ua-whitelist" value={uaText} onChange={setUaText}>
                   <Label>
                     {bi(
-                      '回程安全流式 Gzip UA 白名单（每行一条 Glob 规则）',
-                      'Safe Streaming Gzip Return UA Whitelist (one glob per line)',
+                      '下行流式 Gzip 客户端白名单（按 User-Agent 匹配，每行一条通配符）',
+                      'Streaming Gzip Client Whitelist (User-Agent globs, one per line)',
                     )}
                   </Label>
                   <TextArea fullWidth className="min-h-24 font-mono text-xs" />
@@ -551,8 +674,8 @@ export function PoliciesPage() {
                   <TextField name="br-ua-whitelist" value={brUaText} onChange={setBrUaText}>
                     <Label>
                       {bi(
-                        '独立实测流式 Brotli (br) UA 白名单（默认留空更稳妥）',
-                        'Verified Streaming Brotli (br) UA Whitelist (leave empty unless tested)',
+                        '流式 Brotli (br) 白名单（仅建议填已实测客户端）',
+                        'Streaming Brotli (br) Whitelist (verified clients only)',
                       )}
                     </Label>
                     <TextArea
@@ -564,8 +687,8 @@ export function PoliciesPage() {
                   <TextField name="zstd-ua-whitelist" value={zstdUaText} onChange={setZstdUaText}>
                     <Label>
                       {bi(
-                        '独立实测流式 Zstd UA 白名单（默认留空更稳妥）',
-                        'Verified Streaming Zstd UA Whitelist (leave empty unless tested)',
+                        '流式 Zstd 白名单（仅建议填已实测客户端）',
+                        'Streaming Zstd Whitelist (verified clients only)',
                       )}
                     </Label>
                     <TextArea
@@ -576,18 +699,18 @@ export function PoliciesPage() {
                   </TextField>
                 </div>
 
-                {/* Multi-Origin Pool & origin-link */}
+                {/* Multi-Origin Pool */}
                 <div className="space-y-3 rounded-xl border border-border/80 bg-surface-secondary/30 p-3.5">
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
                       <Network className="size-3.5 text-accent" />
                       {bi(
-                        '多源站一致性哈希池 & origin-link 复用长隧道（留空沿用各 Edge 本地配置）',
-                        'Multi-Origin HRW Pool & origin-link Tunnel (empty keeps local Edge config)',
+                        '多源站负载均衡池（留空则沿用各节点本地配置文件）',
+                        'Multi-Origin Load-Balancing Pool (empty keeps local node config)',
                       )}
                     </div>
                     <Chip color="accent" size="sm" variant="soft">
-                      {bi('HRW 一致性哈希 + 故障自动摘除', 'HRW Hashing + Auto Ejection')}
+                      {bi('一致性哈希 + 故障自动摘除', 'Consistent Hashing + Auto Failover')}
                     </Chip>
                   </div>
 

@@ -14,7 +14,7 @@ import {
 import { useCallback, useEffect, useState } from 'react';
 import { LoginView } from './components/LoginView';
 import { AppLayout, Navbar, Sidebar } from './components/ui';
-import { api, formatBytes, formatRatio } from './lib/api';
+import { api, compareSemver, formatBytes, formatRatio } from './lib/api';
 import { useI18n } from './lib/i18n';
 import { LiveInspectorPage } from './pages/LiveInspectorPage';
 import { NodesPage } from './pages/NodesPage';
@@ -37,26 +37,32 @@ export default function App() {
   }> = [
     {
       href: '/',
-      label: bi('省流账单总览', 'Billing Overview'),
-      subtitle: bi('Overview & Real Billing', '4-Leg Traffic & Real NIC Telemetry'),
+      label: bi('流量与节省总览', 'Traffic & Savings'),
+      subtitle: bi('流量压缩对比、节省占比与成本估算', 'Compression Savings, Ratio & Billing'),
       icon: BarChart3,
     },
     {
       href: '/nodes',
-      label: bi('节点管理', 'Nodes'),
-      subtitle: bi('Nodes & Onboarding', 'Fleet Watermarks & Onboarding'),
+      label: bi('节点与升级', 'Nodes & Updates'),
+      subtitle: bi(
+        '节点健康状态、版本检查与一键远程升级',
+        'Fleet Health, Versions & Zero-SSH Updates',
+      ),
       icon: Server,
     },
     {
       href: '/live',
-      label: bi('实时诊断', 'Live Inspector'),
-      subtitle: bi('Live TCP_INFO Inspector', 'On-Demand Request & QUIC/TCP Waterfall'),
+      label: bi('实时请求日志', 'Live Requests'),
+      subtitle: bi('按需查看实时请求明细与耗时分布', 'On-Demand Request Stream & Latency'),
       icon: Activity,
     },
     {
       href: '/policies',
-      label: bi('策略与熔断', 'Policies & Kill-Switch'),
-      subtitle: bi('Policies & Kill-Switch', 'Hot-Reload Config & Key Overrides'),
+      label: bi('加速策略与规则', 'Policies & Rules'),
+      subtitle: bi(
+        '压缩预设、热更新参数与 API Key 独立规则',
+        'Presets, Hot-Reload & API Key Rules',
+      ),
       icon: ShieldCheck,
     },
   ];
@@ -90,6 +96,31 @@ export default function App() {
     enabled: Boolean(me),
     refetchInterval: 15_000,
   });
+
+  // Cached release check (10 min server cache) to badge "Nodes & Updates" when an upgrade is available
+  const { data: releaseInfo } = useQuery({
+    queryKey: ['releases-latest'],
+    queryFn: () => api.releasesLatest(false),
+    enabled: Boolean(me),
+    staleTime: 5 * 60_000,
+  });
+  const { data: fleetNodes } = useQuery({
+    queryKey: ['nodes'],
+    queryFn: api.nodes,
+    enabled: Boolean(me),
+    refetchInterval: 15_000,
+  });
+  const latestVer = releaseInfo?.latest?.latest_version ?? '';
+  const hasUpdateAvailable = Boolean(
+    latestVer &&
+      ((releaseInfo?.panel_version && compareSemver(releaseInfo.panel_version, latestVer) < 0) ||
+        (fleetNodes?.nodes ?? []).some(
+          (n) =>
+            n.status !== 'offline' &&
+            n.runtime_stats.version &&
+            compareSemver(n.runtime_stats.version, latestVer) < 0,
+        )),
+  );
 
   const navigate = useCallback((href: string) => {
     const valid: PageId[] = ['/', '/nodes', '/live', '/policies'];
@@ -131,7 +162,7 @@ export default function App() {
               VeloGate
             </span>
             <span className="truncate text-[11px] leading-tight text-muted">
-              {bi('AI 省流传输控制台', 'AI Bandwidth Control Plane')}
+              {bi('AI 流量加速控制台', 'AI Traffic Control Plane')}
             </span>
           </div>
         </div>
@@ -158,7 +189,13 @@ export default function App() {
                   {item.href === '/live' ? (
                     <Sidebar.MenuChip>
                       <Chip color="success" size="sm" variant="soft">
-                        {bi('按需', 'Live')}
+                        {bi('实时', 'Live')}
+                      </Chip>
+                    </Sidebar.MenuChip>
+                  ) : item.href === '/nodes' && hasUpdateAvailable ? (
+                    <Sidebar.MenuChip>
+                      <Chip color="warning" size="sm" variant="soft">
+                        {bi('有新版', 'Update')}
                       </Chip>
                     </Sidebar.MenuChip>
                   ) : null}
@@ -216,7 +253,7 @@ export default function App() {
           {healthOverview ? (
             <button
               className="hidden items-center gap-2.5 rounded-full border border-border/80 bg-surface-secondary/60 px-3 py-1 text-xs tabular-nums transition-colors hover:bg-surface-secondary md:flex"
-              title={bi('点击前往实时诊断', 'Open Live Inspector')}
+              title={bi('点击查看实时请求日志', 'Open Live Requests')}
               type="button"
               onClick={() => setRoute(route === '/live' ? '/' : '/live')}
             >
@@ -239,7 +276,7 @@ export default function App() {
               </span>
               <span className="text-border">|</span>
               <span className="text-muted">
-                {hHasSteady ? bi('稳态 ', 'Steady ') : bi('去程 ', 'Up ')}
+                {hHasSteady ? bi('稳态 ', 'Steady ') : bi('上行 ', 'Upload ')}
                 <span className="font-semibold text-foreground">
                   {hHasSteady
                     ? formatRatio(ht?.steady_raw_up_bytes ?? 0, ht?.steady_wire_up_bytes ?? 0)
@@ -252,7 +289,7 @@ export default function App() {
                   h409 > 0 || hRetrans > 5 ? 'font-medium text-warning' : 'text-muted'
                 }`}
               >
-                409 {h409} · {bi('重传', 'Retrans')} {hRetrans}
+                {bi('补传', 'Retries')} {h409} · {bi('重传', 'Retrans')} {hRetrans}
               </span>
             </button>
           ) : null}

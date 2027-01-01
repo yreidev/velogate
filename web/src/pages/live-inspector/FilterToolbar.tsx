@@ -105,12 +105,12 @@ export function FilterToolbar({
             size="sm"
             onSelectionChange={(k) => onViewModeChange(String(k) as 'live' | 'anomalies')}
           >
-            <Segment.Item id="live">{bi('按需实时请求流', 'Live Stream')}</Segment.Item>
-            <Segment.Item id="anomalies">{bi('历史异常事件', 'Anomalies')}</Segment.Item>
+            <Segment.Item id="live">{bi('实时请求流', 'Live Stream')}</Segment.Item>
+            <Segment.Item id="anomalies">{bi('异常事件', 'Anomalies')}</Segment.Item>
           </Segment>
 
           <select
-            aria-label={bi('选择目标前置节点', 'Select target Edge node')}
+            aria-label={bi('选择目标边缘节点', 'Select target edge node')}
             className="h-8 rounded-lg border border-border bg-surface px-2.5 text-xs text-foreground"
             value={effectiveNodeId}
             onChange={(e) => onSelectNode(e.target.value)}
@@ -132,23 +132,23 @@ export function FilterToolbar({
                 aria-label={bi('按需拉取历史条数', 'On-demand replay count')}
                 className="h-8 rounded-lg border border-border bg-surface px-2.5 text-xs text-foreground"
                 title={bi(
-                  '从 Edge 本地 5,000 条环形缓冲按需回放，离页自动停推零偷流',
-                  'Replays on demand from Edge local 5,000-entry ring buffer; stops streaming immediately when closed',
+                  '从边缘节点本地 5,000 条环形缓冲按需回放，离开页面自动停止推送不消耗额外流量',
+                  'Replays on demand from the edge node local 5,000-entry ring buffer; stops streaming immediately when closed',
                 )}
                 value={backfillLimit}
                 onChange={(e) => onBackfillChange(Number(e.target.value))}
               >
-                <option value={50}>{bi('缓冲回放 50 条', 'Replay 50')}</option>
-                <option value={200}>{bi('缓冲回放 200 条', 'Replay 200')}</option>
-                <option value={500}>{bi('缓冲回放 500 条', 'Replay 500')}</option>
-                <option value={2000}>{bi('缓冲回放 2000 条', 'Replay 2000')}</option>
+                <option value={50}>{bi('回放最近 50 条', 'Replay 50')}</option>
+                <option value={200}>{bi('回放最近 200 条', 'Replay 200')}</option>
+                <option value={500}>{bi('回放最近 500 条', 'Replay 500')}</option>
+                <option value={2000}>{bi('回放最近 2000 条', 'Replay 2000')}</option>
               </select>
 
               <Chip color={wsConnected ? 'success' : 'default'} size="sm" variant="soft">
                 <Radio className="size-3" />
                 {wsConnected
-                  ? bi('按需拉流中 · 零偷流', 'Streaming · Zero-Leak')
-                  : bi('未订阅', 'Disconnected')}
+                  ? bi('实时接收中 · 离页自动停推', 'Live · Auto-Stop')
+                  : bi('未连接', 'Disconnected')}
               </Chip>
             </>
           ) : null}
@@ -178,7 +178,7 @@ export function FilterToolbar({
             >
               <option value="newest">{bi('最新优先', 'Newest')}</option>
               <option value="slowest">{bi('耗时最慢', 'Slowest')}</option>
-              <option value="largest">{bi('原包最大', 'Largest Raw')}</option>
+              <option value="largest">{bi('请求体积最大', 'Largest Request')}</option>
               <option value="ratio">{bi('压缩比最高', 'Highest Ratio')}</option>
             </select>
 

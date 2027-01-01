@@ -2,6 +2,7 @@ use std::collections::{HashMap, VecDeque};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use axum::Json;
@@ -14,10 +15,11 @@ use serde::Deserialize;
 use sha2::Sha256;
 use subtle::ConstantTimeEq;
 use tracing::{info, warn};
-use vg_proto::{PanelConfig, compute_sha256};
+use vg_proto::{PanelConfig, UpgradeStatusPayload, compute_sha256};
 
 use crate::db::{PanelDb, now_ms, random_hex};
 use crate::hub::ControlHub;
+use crate::upgrade::{ReleaseInfo, consume_host_upgrade_result};
 
 type HmacSha256 = Hmac<Sha256>;
 const SESSION_COOKIE: &str = "vg_session";
@@ -117,10 +119,14 @@ pub struct PanelState {
     pub db: Arc<PanelDb>,
     pub hub: Arc<ControlHub>,
     pub config: PanelConfig,
+    pub data_dir: PathBuf,
     secret_path: PathBuf,
     session_secret: RwLock<String>,
     /// Explicitly logged-out session tokens (`SHA-256(token) -> exp_ms`) blocked prior to TTL expiry.
     revoked_sessions: Mutex<HashMap<[u8; 32], i64>>,
+    pub(super) release_cache: RwLock<Option<ReleaseInfo>>,
+    pub(super) host_upgrade_status: Arc<RwLock<Option<UpgradeStatusPayload>>>,
+    pub(super) host_upgrade_in_progress: Arc<AtomicBool>,
     pub(super) auth_limiter: LoginRateLimiter,
 }
 
@@ -164,13 +170,18 @@ impl PanelState {
             s
         };
 
+        let initial_host_upgrade = consume_host_upgrade_result(&data_dir);
         Ok(Arc::new(Self {
             db,
             hub: ControlHub::new(),
             config,
+            data_dir,
             secret_path,
             session_secret: RwLock::new(session_secret),
             revoked_sessions: Mutex::new(HashMap::new()),
+            release_cache: RwLock::new(None),
+            host_upgrade_status: Arc::new(RwLock::new(initial_host_upgrade)),
+            host_upgrade_in_progress: Arc::new(AtomicBool::new(false)),
             auth_limiter: LoginRateLimiter::new(),
         }))
     }

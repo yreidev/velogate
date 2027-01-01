@@ -63,7 +63,7 @@ mkdir -p "${PKG_DIR}/deploy" "${OUT_DIR}"
 
 install -m 0755 "${BIN_PATH}" "${PKG_DIR}/velogate"
 cp -a deploy/. "${PKG_DIR}/deploy/"
-chmod +x "${PKG_DIR}/deploy/ab-switch.sh" "${PKG_DIR}/deploy/install.sh"
+chmod +x "${PKG_DIR}/deploy/ab-switch.sh" "${PKG_DIR}/deploy/install.sh" "${PKG_DIR}/deploy/velogate-updater.sh"
 for doc in README.md CHANGELOG.md SECURITY.md; do
   [[ -f "${doc}" ]] && cp "${doc}" "${PKG_DIR}/"
 done

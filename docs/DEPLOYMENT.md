@@ -60,6 +60,7 @@ flowchart LR
 | `deploy/velogate-panel.service` | 独立主控机 | 可选：将 Panel 拆机独立部署时的 `systemd` 单元 |
 | `deploy/99-velogate.conf` | 双端 VPS | 内核网络栈调优（`bbr` + `fq` + `tcp_timestamps=1` + `16 MiB` 收发缓冲） |
 | `deploy/ab-switch.sh` | Edge VPS | `18080 <-> 18081` 零中断热切换升级脚本（安装为 `/usr/local/bin/velogate-ab-switch`，自动同步 `systemd enable/disable` 防宿主机重启错槽） |
+| `deploy/velogate-updater.{sh,service,path}` | Origin / Edge / Panel | 最小权限零 SSH 远程升级器（由 `systemd.path` 触发，本地固化 `/etc/velogate/updater.conf`，双端校验 SHA-256 + 预检 + 自动 `.prev` 备份与故障回滚） |
 
 ---
 
@@ -150,7 +151,21 @@ flowchart LR
 
 ---
 
-## 5. A/B 双端口零中断热升级流程
+## 5. 零 SSH 远程一键升级（WebUI OTA）与手动 A/B 热升级
+
+### 5.1 控制台零 SSH 一键升级（推荐，`v0.3.0+`）
+
+使用 `v0.3.0+` 版 `install.sh` 安装或更新一次节点后，会自动在宿主机配置最小权限升级器：
+- `/usr/local/bin/velogate-updater` + `velogate-updater.{service,path}`（由 `systemd.path` 监听 `upgrade/request.json`）；
+- `/etc/velogate/updater.conf`（`root` 只读配置，记录 `ROLE`、`STATE_DIR` 与前置机 `EDGE_NGINX_CONF`）。
+
+升级安全边界：
+1. `velogate` 主进程继续以非特权 `velogate` 用户与 `ProtectSystem=strict` 沙箱运行；
+2. 面板只下发经过严格校验的语义化版本号（`vX.Y.Z`），严禁下发自定义 URL 或任意 Shell 命令；发布源与仓库固定在本地 `edge.toml`（`[upgrade]`）与 `origin.toml`/`panel.toml`（`release_source` / `release_repo`）；
+3. 节点下载后与 `velogate-updater` 执行双重 SHA-256 校验及 `velogate --version` 预检，自动备份 `/usr/local/bin/velogate.prev`；
+4. Edge 自动调用 `velogate-ab-switch` 零中断切换 `18080 <-> 18081` 槽位（单槽环境自动优雅重启），Origin/Panel 优雅排水重启；任意健康检查失败即自动回滚至 `.prev`，也可在 WebUI「**节点与升级**」页一键手动回滚。
+
+### 5.2 手动 A/B 双端口零中断热升级流程
 
 升级前置机二进制时无需中断任何正在输出的长 SSE 对话：
 

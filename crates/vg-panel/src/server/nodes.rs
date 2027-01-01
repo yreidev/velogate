@@ -1,13 +1,24 @@
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use axum::Json;
 use axum::extract::{ConnectInfo, Extension, Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use serde::{Deserialize, Serialize};
-use vg_proto::{BillingMode, NodeStatus, RegisterNodeRequest};
+use ulid::Ulid;
+use vg_proto::{
+    BillingMode, NodeStatus, RegisterNodeRequest, UpgradePhase, UpgradeStatusPayload,
+    is_valid_release_version,
+};
+
+use crate::db::{NodeRecord, now_ms};
+use crate::upgrade::{
+    consume_host_upgrade_result, current_arch, current_libc, execute_host_rollback,
+    execute_host_upgrade, fetch_latest_release, is_host_updater_ready,
+};
 
 use super::PanelState;
 use super::auth::{client_ip_key, rate_limited_response};
@@ -73,6 +84,13 @@ fn reconcile_overview_online_state(state: &PanelState, ov: &mut crate::db::Overv
     ov.online_nodes = online;
 }
 
+#[derive(Serialize)]
+struct NodeWithUpgrade {
+    #[serde(flatten)]
+    node: NodeRecord,
+    upgrade_status: Option<UpgradeStatusPayload>,
+}
+
 pub(super) async fn api_nodes_list(
     State(state): State<Arc<PanelState>>,
     headers: HeaderMap,
@@ -81,13 +99,21 @@ pub(super) async fn api_nodes_list(
         return r;
     }
     match state.db.list_nodes() {
-        Ok(mut list) => {
-            for n in &mut list {
-                if !state.hub.is_connected(&n.id) {
-                    n.status = NodeStatus::Offline;
-                }
-            }
-            Json(serde_json::json!({ "nodes": list })).into_response()
+        Ok(list) => {
+            let enriched: Vec<NodeWithUpgrade> = list
+                .into_iter()
+                .map(|mut n| {
+                    if !state.hub.is_connected(&n.id) {
+                        n.status = NodeStatus::Offline;
+                    }
+                    let upgrade_status = state.hub.get_upgrade_status(&n.id);
+                    NodeWithUpgrade {
+                        node: n,
+                        upgrade_status,
+                    }
+                })
+                .collect();
+            Json(serde_json::json!({ "nodes": enriched })).into_response()
         }
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -282,6 +308,205 @@ pub(super) async fn api_node_action(
         let _ = state.db.set_node_status(&id, st);
     }
     Json(serde_json::json!({ "ok": delivered, "action": req.action })).into_response()
+}
+
+#[derive(Deserialize)]
+pub(super) struct TriggerUpgradeReq {
+    target_version: String,
+}
+
+pub(super) async fn api_releases_latest(
+    State(state): State<Arc<PanelState>>,
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    if let Err(r) = state.require_admin(&headers) {
+        return r;
+    }
+    if let Some(res) = consume_host_upgrade_result(&state.data_dir) {
+        *state.host_upgrade_status.write() = Some(res);
+    }
+
+    let force = q
+        .get("force")
+        .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+    let now = now_ms();
+    let cached = state.release_cache.read().clone();
+    let cache_fresh = cached
+        .as_ref()
+        .is_some_and(|c| now.saturating_sub(c.checked_at_ms) < 10 * 60 * 1000);
+
+    let (latest, check_error) = if !force && cache_fresh {
+        (cached, None)
+    } else {
+        match fetch_latest_release(&state.config.release_source, &state.config.release_repo).await {
+            Ok(info) => {
+                *state.release_cache.write() = Some(info.clone());
+                (Some(info), None)
+            }
+            Err(e) => (cached, Some(e.to_string())),
+        }
+    };
+
+    Json(serde_json::json!({
+        "panel_version": env!("CARGO_PKG_VERSION"),
+        "panel_arch": current_arch(),
+        "panel_libc": current_libc(),
+        "panel_updater_ready": is_host_updater_ready(),
+        "panel_upgrade_status": state.host_upgrade_status.read().clone(),
+        "release_source": state.config.release_source,
+        "release_repo": state.config.release_repo,
+        "latest": latest,
+        "check_error": check_error,
+    }))
+    .into_response()
+}
+
+pub(super) async fn api_node_upgrade(
+    State(state): State<Arc<PanelState>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(req): Json<TriggerUpgradeReq>,
+) -> Response {
+    if let Err(r) = state.require_admin(&headers) {
+        return r;
+    }
+    let version = req.target_version.trim().to_string();
+    if !is_valid_release_version(&version) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "invalid target_version; expected vX.Y.Z" })),
+        )
+            .into_response();
+    }
+    let job_id = Ulid::generate().to_string();
+    if !state
+        .hub
+        .send_node_upgrade(&id, job_id.clone(), version.clone())
+    {
+        return (
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({ "error": "node is offline or unreachable" })),
+        )
+            .into_response();
+    }
+    let status = UpgradeStatusPayload {
+        job_id: job_id.clone(),
+        target_version: version,
+        phase: UpgradePhase::Downloading,
+        message: "已下发远程升级指令，等待节点开始下载…".into(),
+        ts_ms: now_ms(),
+    };
+    state.hub.set_upgrade_status(&id, status.clone());
+    Json(serde_json::json!({ "ok": true, "job_id": job_id, "status": status })).into_response()
+}
+
+pub(super) async fn api_node_rollback(
+    State(state): State<Arc<PanelState>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    if let Err(r) = state.require_admin(&headers) {
+        return r;
+    }
+    let job_id = Ulid::generate().to_string();
+    if !state.hub.send_node_rollback(&id, job_id.clone()) {
+        return (
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({ "error": "node is offline or unreachable" })),
+        )
+            .into_response();
+    }
+    let status = UpgradeStatusPayload {
+        job_id: job_id.clone(),
+        target_version: "prev".into(),
+        phase: UpgradePhase::Switching,
+        message: "已下发回滚指令，正在切回上一版本…".into(),
+        ts_ms: now_ms(),
+    };
+    state.hub.set_upgrade_status(&id, status.clone());
+    Json(serde_json::json!({ "ok": true, "job_id": job_id, "status": status })).into_response()
+}
+
+struct HostUpgradeGuard(Arc<std::sync::atomic::AtomicBool>);
+impl Drop for HostUpgradeGuard {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+pub(super) async fn api_system_upgrade(
+    State(state): State<Arc<PanelState>>,
+    headers: HeaderMap,
+    Json(req): Json<TriggerUpgradeReq>,
+) -> Response {
+    if let Err(r) = state.require_admin(&headers) {
+        return r;
+    }
+    let version = req.target_version.trim().to_string();
+    if !is_valid_release_version(&version) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "invalid target_version; expected vX.Y.Z" })),
+        )
+            .into_response();
+    }
+    if !is_host_updater_ready() {
+        return (
+            StatusCode::PRECONDITION_FAILED,
+            Json(serde_json::json!({ "error": "velogate-updater is not installed on this Origin/Panel host" })),
+        )
+            .into_response();
+    }
+    if state
+        .host_upgrade_in_progress
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return (
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({ "error": "an Origin/Panel upgrade is already in progress" })),
+        )
+            .into_response();
+    }
+
+    let job_id = Ulid::generate().to_string();
+    let data_dir = state.data_dir.clone();
+    let source = state.config.release_source.clone();
+    let repo = state.config.release_repo.clone();
+    let slot = Arc::clone(&state.host_upgrade_status);
+    let flag = Arc::clone(&state.host_upgrade_in_progress);
+    let job_for_task = job_id.clone();
+    let ver_for_task = version.clone();
+    tokio::spawn(async move {
+        let _guard = HostUpgradeGuard(flag);
+        execute_host_upgrade(data_dir, source, repo, job_for_task, ver_for_task, slot).await;
+    });
+
+    Json(serde_json::json!({
+        "ok": true,
+        "job_id": job_id,
+        "target_version": version,
+    }))
+    .into_response()
+}
+
+pub(super) async fn api_system_rollback(
+    State(state): State<Arc<PanelState>>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(r) = state.require_admin(&headers) {
+        return r;
+    }
+    let job_id = Ulid::generate().to_string();
+    match execute_host_rollback(&state.data_dir, &job_id, &state.host_upgrade_status) {
+        Ok(()) => Json(serde_json::json!({ "ok": true, "job_id": job_id })).into_response(),
+        Err(e) => (
+            StatusCode::PRECONDITION_FAILED,
+            Json(serde_json::json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
 }
 
 pub(super) async fn api_anomalies(

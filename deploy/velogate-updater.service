@@ -1,0 +1,10 @@
+[Unit]
+Description=VeloGate Minimal-Privilege Host Updater (One-Shot)
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/velogate-updater
+StandardOutput=journal
+StandardError=journal
+TimeoutStartSec=180

@@ -53,8 +53,8 @@ export function LoginView({ onSuccess }: LoginViewProps) {
             </h1>
             <p className="text-sm text-muted">
               {bi(
-                'AI API 网关双端省流与账单级观测控制台',
-                'Lossless Dual-End AI Bandwidth & Billing Control Plane',
+                'AI API 网关无损压缩与流量管理控制台',
+                'Lossless AI API Bandwidth & Fleet Control Console',
               )}
             </p>
           </div>
@@ -68,8 +68,8 @@ export function LoginView({ onSuccess }: LoginViewProps) {
             </Card.Title>
             <Card.Description>
               {bi(
-                '使用 Argon2 保护的控制面凭据登录，支持管理多台单/双向计费前置节点。',
-                'Sign in with Argon2id-protected credentials to manage unidirectional and bidirectional edge nodes.',
+                '登录以查看流量节省统计、热更新加速策略并远程升级前置与源站节点。',
+                'Sign in to view traffic savings, hot-reload policies, and remotely upgrade edge and origin nodes.',
               )}
             </Card.Description>
           </Card.Header>

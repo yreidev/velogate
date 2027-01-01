@@ -103,6 +103,7 @@ async fn e2e_m2_panel_onboarding_live_inspector_hot_kill_switch_and_rollup() {
         public_origin_url: Some(format!("http://{origin_addr}")),
         origin_shared_secret: Some("m2-secret".into()),
         metrics_token: None,
+        ..Default::default()
     };
     let panel = PanelServer::bind(panel_dir, panel_cfg).await.unwrap();
     let panel_addr = panel.local_addr;
@@ -183,6 +184,7 @@ async fn e2e_m2_panel_onboarding_live_inspector_hot_kill_switch_and_rollup() {
             ..Default::default()
         },
         return_policy: ReturnPolicyConfig::default(),
+        upgrade: Default::default(),
     };
     let edge = EdgeServer::bind(edge_cfg).await.unwrap();
     let edge_addr = edge.local_addr;
@@ -193,6 +195,7 @@ async fn e2e_m2_panel_onboarding_live_inspector_hot_kill_switch_and_rollup() {
 
     // Wait for Edge to register & connect WSS to Panel
     let mut node_id = String::new();
+    let mut reported_version = String::new();
     for _ in 0..40 {
         tokio::time::sleep(Duration::from_millis(100)).await;
         let nodes_req = Request::builder()
@@ -207,12 +210,49 @@ async fn e2e_m2_panel_onboarding_live_inspector_hot_kill_switch_and_rollup() {
         if let Some(arr) = nj["nodes"].as_array()
             && let Some(first) = arr.first()
             && first["status"] == "online"
+            && first["runtime_stats"]["version"]
+                .as_str()
+                .is_some_and(|v| !v.is_empty())
         {
             node_id = first["id"].as_str().unwrap().to_string();
+            reported_version = first["runtime_stats"]["version"]
+                .as_str()
+                .unwrap()
+                .to_string();
             break;
         }
     }
     assert!(!node_id.is_empty(), "Edge failed to register & connect WSS");
+    assert_eq!(
+        reported_version,
+        env!("CARGO_PKG_VERSION"),
+        "Edge heartbeat must report running version for OTA fleet management"
+    );
+
+    // 5b. Verify remote upgrade input validation & offline node rejection
+    let bad_ver_req = Request::builder()
+        .method(Method::POST)
+        .uri(format!("http://{panel_addr}/api/nodes/{node_id}/upgrade"))
+        .header(CONTENT_TYPE, "application/json")
+        .header(AUTHORIZATION, format!("Bearer {admin_token}"))
+        .body(boxed_full(Bytes::from(
+            r#"{"target_version":"../evil;rm -rf /"}"#,
+        )))
+        .unwrap();
+    let bad_ver_resp = client.request(bad_ver_req).await.unwrap();
+    assert_eq!(bad_ver_resp.status(), StatusCode::BAD_REQUEST);
+
+    let offline_upg_req = Request::builder()
+        .method(Method::POST)
+        .uri(format!(
+            "http://{panel_addr}/api/nodes/nonexistent-node/upgrade"
+        ))
+        .header(CONTENT_TYPE, "application/json")
+        .header(AUTHORIZATION, format!("Bearer {admin_token}"))
+        .body(boxed_full(Bytes::from(r#"{"target_version":"v0.3.0"}"#)))
+        .unwrap();
+    let offline_upg_resp = client.request(offline_upg_req).await.unwrap();
+    assert_eq!(offline_upg_resp.status(), StatusCode::CONFLICT);
     assert!(
         !edge_state.telemetry.is_live_subscribed(),
         "Live Inspector must stay OFF when no viewer is connected (zero idle OUT)"

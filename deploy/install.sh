@@ -474,7 +474,9 @@ install -m 0755 "${BIN_PATH}" /usr/local/bin/velogate
 if ! id -u velogate >/dev/null 2>&1; then
   useradd --system --no-create-home --shell /usr/sbin/nologin velogate
 fi
-install -d -m 0750 -o velogate -g velogate /etc/velogate /var/lib/velogate /var/lib/velogate-hub
+install -d -m 0750 -o velogate -g velogate \
+  /etc/velogate /var/lib/velogate /var/lib/velogate/upgrade /var/lib/velogate/upgrade/staging \
+  /var/lib/velogate-hub /var/lib/velogate-hub/upgrade /var/lib/velogate-hub/upgrade/staging
 
 echo "[5/7] Installing systemd units & example configs (preserving existing configs)..."
 if [[ -n "${DEPLOY_DIR}" ]]; then
@@ -505,6 +507,32 @@ if [[ -n "${DEPLOY_DIR}" ]]; then
       ;;
   esac
 
+  # Install minimal-privilege OTA host updater (enables 1-click WebUI upgrades without SSH)
+  if [[ -f "${DEPLOY_DIR}/velogate-updater.sh" ]]; then
+    install -m 0755 "${DEPLOY_DIR}/velogate-updater.sh" /usr/local/bin/velogate-updater
+  fi
+  if [[ -f "${DEPLOY_DIR}/velogate-updater.service" && -f "${DEPLOY_DIR}/velogate-updater.path" ]]; then
+    install -m 0644 "${DEPLOY_DIR}/velogate-updater.service" /etc/systemd/system/velogate-updater.service
+    install -m 0644 "${DEPLOY_DIR}/velogate-updater.path" /etc/systemd/system/velogate-updater.path
+  fi
+  if [[ ! -f /etc/velogate/updater.conf ]]; then
+    UPD_STATE_DIR="/var/lib/velogate"
+    UPD_NGINX_CONF=""
+    if [[ "${ROLE}" == "origin" || "${ROLE}" == "panel" ]]; then
+      UPD_STATE_DIR="/var/lib/velogate-hub"
+    else
+      UPD_NGINX_CONF="$(grep -rlE 'server[[:space:]]+127\.0\.0\.1:(18080|18081)\b' /etc/nginx/conf.d /etc/nginx/sites-enabled /etc/nginx/sites-available 2>/dev/null | head -n 1 || true)"
+    fi
+    cat > /etc/velogate/updater.conf <<UPDEOF
+# VeloGate host updater config (root-owned; node process cannot modify)
+ROLE="${ROLE}"
+STATE_DIR="${UPD_STATE_DIR}"
+EDGE_NGINX_CONF="${UPD_NGINX_CONF}"
+UPDEOF
+    chmod 0644 /etc/velogate/updater.conf
+    echo "      Created /etc/velogate/updater.conf (ROLE=${ROLE}${UPD_NGINX_CONF:+, EDGE_NGINX_CONF=${UPD_NGINX_CONF}})"
+  fi
+
   if [[ "${APPLY_SYSCTL}" -eq 1 && -f "${DEPLOY_DIR}/99-velogate.conf" ]]; then
     install -m 0644 "${DEPLOY_DIR}/99-velogate.conf" /etc/sysctl.d/99-velogate.conf
     sysctl --system >/dev/null 2>&1 || true
@@ -516,6 +544,9 @@ fi
 
 if command -v systemctl >/dev/null 2>&1; then
   systemctl daemon-reload
+  if [[ -f /etc/systemd/system/velogate-updater.path ]]; then
+    systemctl enable --now velogate-updater.path >/dev/null 2>&1 || true
+  fi
 fi
 
 echo "[7/7] Running host kernel & network diagnostics (velogate doctor)..."

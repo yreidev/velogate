@@ -152,6 +152,9 @@ async fn handle_node_control_ws(state: Arc<PanelState>, node_id: String, socket:
                     state.hub.publish_live_trace(&node_id, s);
                 }
             }
+            NodeToPanelMsg::UpgradeProgress { status } => {
+                state.hub.set_upgrade_status(&node_id, status);
+            }
         }
     }
 

@@ -62,3 +62,7 @@ public_hub_url = "https://panel.example.com"
 public_origin_url = "https://origin-us.example.com:9443"
 # 留空时默认自动复用上方 [origin].shared_secret
 # origin_shared_secret = "REPLACE_WITH_OPENSSL_RAND_HEX_32"
+
+# 控制台新版本检查与零 SSH 自升级源（支持 "github" 或 "cnb"）
+release_source = "github"
+release_repo = "yreidev/velogate"

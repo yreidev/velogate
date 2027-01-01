@@ -108,6 +108,16 @@
         "sse_keepalive_min_interval_secs": 15,
         "zstd_ua_whitelist": []
       }
+    },
+    "upgrade": {
+      "description": "Optional zero-SSH remote upgrade settings (release source/repo are pinned locally).",
+      "$ref": "#/$defs/NodeUpgradeConfig",
+      "default": {
+        "enabled": true,
+        "libc": "auto",
+        "repo": "yreidev/velogate",
+        "source": "github"
+      }
     }
   },
   "required": [
@@ -378,6 +388,30 @@
       "required": [
         "addr"
       ]
+    },
+    "NodeUpgradeConfig": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "default": true
+        },
+        "libc": {
+          "description": "Preferred binary libc variant (`\"auto\"`, `\"gnu\"`, or `\"musl\"`).",
+          "type": "string",
+          "default": "auto"
+        },
+        "repo": {
+          "description": "Pinned release repository (`\"owner/repo\"`). Never overridden by remote Panel commands.",
+          "type": "string",
+          "default": "yreidev/velogate"
+        },
+        "source": {
+          "description": "Pinned release provider (`\"github\"` or `\"cnb\"`). Never overridden by remote Panel commands.",
+          "type": "string",
+          "default": "github"
+        }
+      }
     },
     "OriginEndpointConfig": {
       "type": "object",

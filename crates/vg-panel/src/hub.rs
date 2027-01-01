@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use dashmap::DashMap;
 use tokio::sync::{broadcast, mpsc};
-use vg_proto::{LiveTraceSample, PanelToNodeMsg, RuntimePolicySnapshot};
+use vg_proto::{LiveTraceSample, PanelToNodeMsg, RuntimePolicySnapshot, UpgradeStatusPayload};
 
 struct LiveChannel {
     tx: broadcast::Sender<LiveTraceSample>,
@@ -25,6 +25,7 @@ pub struct ControlHub {
     next_conn_id: AtomicU64,
     nodes: DashMap<String, NodeConn>,
     live_channels: DashMap<String, Arc<LiveChannel>>,
+    upgrade_statuses: DashMap<String, UpgradeStatusPayload>,
 }
 
 impl ControlHub {
@@ -33,6 +34,7 @@ impl ControlHub {
             next_conn_id: AtomicU64::new(1),
             nodes: DashMap::new(),
             live_channels: DashMap::new(),
+            upgrade_statuses: DashMap::new(),
         })
     }
 
@@ -98,6 +100,37 @@ impl ControlHub {
         }
     }
 
+    pub fn send_node_upgrade(&self, node_id: &str, job_id: String, target_version: String) -> bool {
+        if let Some(conn) = self.nodes.get(node_id) {
+            conn.tx
+                .try_send(PanelToNodeMsg::TriggerUpgrade {
+                    job_id,
+                    target_version,
+                })
+                .is_ok()
+        } else {
+            false
+        }
+    }
+
+    pub fn send_node_rollback(&self, node_id: &str, job_id: String) -> bool {
+        if let Some(conn) = self.nodes.get(node_id) {
+            conn.tx
+                .try_send(PanelToNodeMsg::TriggerRollback { job_id })
+                .is_ok()
+        } else {
+            false
+        }
+    }
+
+    pub fn set_upgrade_status(&self, node_id: &str, status: UpgradeStatusPayload) {
+        self.upgrade_statuses.insert(node_id.to_string(), status);
+    }
+
+    pub fn get_upgrade_status(&self, node_id: &str) -> Option<UpgradeStatusPayload> {
+        self.upgrade_statuses.get(node_id).map(|v| v.clone())
+    }
+
     pub fn publish_live_trace(&self, node_id: &str, sample: LiveTraceSample) {
         if let Some(ch) = self.live_channels.get(node_id) {
             let _ = ch.tx.send(sample);
@@ -147,6 +180,7 @@ impl Default for ControlHub {
             next_conn_id: AtomicU64::new(1),
             nodes: DashMap::new(),
             live_channels: DashMap::new(),
+            upgrade_statuses: DashMap::new(),
         }
     }
 }

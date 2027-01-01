@@ -74,6 +74,7 @@ async fn edge_and_origin_expose_prometheus_metrics_with_auth_boundary() {
         hub: None,
         limits: EdgeLimitsConfig::default(),
         return_policy: ReturnPolicyConfig::default(),
+        upgrade: Default::default(),
     };
 
     let edge = EdgeServer::bind(edge_cfg).await.unwrap();

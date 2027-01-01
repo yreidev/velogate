@@ -22,8 +22,9 @@ use crate::db::now_ms;
 
 use self::auth::{api_change_password, api_login, api_logout, api_me};
 use self::nodes::{
-    api_anomalies, api_create_bootstrap, api_node_action, api_node_register, api_nodes_list,
-    api_overview, api_prometheus_metrics,
+    api_anomalies, api_create_bootstrap, api_node_action, api_node_register, api_node_rollback,
+    api_node_upgrade, api_nodes_list, api_overview, api_prometheus_metrics, api_releases_latest,
+    api_system_rollback, api_system_upgrade,
 };
 use self::policies::{
     api_delete_key_override, api_get_policies, api_put_policies, api_rollback_policy,
@@ -151,6 +152,11 @@ pub fn build_router(state: Arc<PanelState>) -> Router {
         .route("/api/nodes", get(api_nodes_list))
         .route("/api/nodes/bootstrap-token", post(api_create_bootstrap))
         .route("/api/nodes/{id}/action", post(api_node_action))
+        .route("/api/nodes/{id}/upgrade", post(api_node_upgrade))
+        .route("/api/nodes/{id}/rollback", post(api_node_rollback))
+        .route("/api/releases/latest", get(api_releases_latest))
+        .route("/api/system/upgrade", post(api_system_upgrade))
+        .route("/api/system/rollback", post(api_system_rollback))
         .route("/api/anomalies", get(api_anomalies))
         .route("/api/live/ws", get(live_ws_handler))
         .route("/api/policies", get(api_get_policies).put(api_put_policies))

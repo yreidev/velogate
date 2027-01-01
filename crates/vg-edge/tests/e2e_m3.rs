@@ -213,6 +213,7 @@ async fn e2e_m3_fastcdc_cold_start_shared_prompt_and_missing_chunk_409() {
             ..Default::default()
         },
         return_policy: ReturnPolicyConfig::default(),
+        upgrade: Default::default(),
     };
     let edge = EdgeServer::bind(edge_cfg).await.unwrap();
     let edge_addr = edge.local_addr;
@@ -323,6 +324,7 @@ async fn e2e_m3_sse_microbatch_brotli_and_static_zstd_dict() {
             sse_keepalive_min_interval_secs: 15,
             ..Default::default()
         },
+        upgrade: Default::default(),
     };
     let edge = EdgeServer::bind(edge_cfg).await.unwrap();
     let edge_addr = edge.local_addr;
@@ -431,6 +433,7 @@ async fn e2e_m3_origin_link_quic_and_h2_tunnels() {
             ..Default::default()
         },
         return_policy: ReturnPolicyConfig::default(),
+        upgrade: Default::default(),
     };
     let q_edge = EdgeServer::bind(quic_edge_cfg).await.unwrap();
     let q_addr = q_edge.local_addr;
@@ -507,6 +510,7 @@ async fn e2e_m3_origin_link_quic_and_h2_tunnels() {
             ..Default::default()
         },
         return_policy: ReturnPolicyConfig::default(),
+        upgrade: Default::default(),
     };
     let h2_edge = EdgeServer::bind(h2_edge_cfg).await.unwrap();
     let h2_addr = h2_edge.local_addr;
@@ -643,6 +647,7 @@ async fn e2e_m3_multi_origin_consistent_hash_and_automatic_failover() {
             ..Default::default()
         },
         return_policy: ReturnPolicyConfig::default(),
+        upgrade: Default::default(),
     };
 
     let edge = EdgeServer::bind(edge_cfg).await.unwrap();
@@ -785,6 +790,7 @@ async fn e2e_m3_bidirectional_zstd_to_gzip_transcode_and_passthrough_raw_down_by
             resp_dict_id: Some("sse-v1".into()),
             ..Default::default()
         },
+        upgrade: Default::default(),
     };
     let bi_edge = EdgeServer::bind(bi_edge_cfg).await.unwrap();
     let bi_addr = bi_edge.local_addr;
@@ -888,6 +894,7 @@ async fn e2e_m3_bidirectional_zstd_to_gzip_transcode_and_passthrough_raw_down_by
             sse_batch_max_bytes: 1536,
             ..Default::default()
         },
+        upgrade: Default::default(),
     };
     let out_edge = EdgeServer::bind(out_edge_cfg).await.unwrap();
     let out_addr = out_edge.local_addr;
@@ -1001,6 +1008,7 @@ async fn e2e_m3_quic_origin_restart_zero_502_auto_reconnect() {
             ..Default::default()
         },
         return_policy: ReturnPolicyConfig::default(),
+        upgrade: Default::default(),
     };
     let edge = EdgeServer::bind(edge_cfg).await.unwrap();
     let edge_addr = edge.local_addr;
@@ -1190,6 +1198,7 @@ async fn e2e_m3_v022_hardening_quic_concurrent_dict_head_tiny_and_upstream_415()
             ..Default::default()
         },
         return_policy: ReturnPolicyConfig::default(),
+        upgrade: Default::default(),
     };
     let edge = EdgeServer::bind(edge_cfg).await.unwrap();
     let edge_addr = edge.local_addr;
@@ -1419,6 +1428,7 @@ async fn e2e_m3_v023_h2_multi_host_routing_compact_chunk_ack_and_gemini_tenant()
             ..Default::default()
         },
         return_policy: ReturnPolicyConfig::default(),
+        upgrade: Default::default(),
     };
     let edge = EdgeServer::bind(edge_cfg).await.unwrap();
     let edge_addr = edge.local_addr;
@@ -1696,6 +1706,7 @@ async fn e2e_m3_v023_surgical_409_skel_base_cdc_chunk_and_client_gzip_inflate() 
             ..Default::default()
         },
         return_policy: ReturnPolicyConfig::default(),
+        upgrade: Default::default(),
     };
     let edge = EdgeServer::bind(edge_cfg).await.unwrap();
     let edge_addr = edge.local_addr;

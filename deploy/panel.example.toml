@@ -23,3 +23,7 @@ origin_shared_secret = "REPLACE_WITH_ORIGIN_SHARED_SECRET"
 
 # 可选：Prometheus `GET /metrics` 专用只读 Bearer Token（配置后无需复用管理员会话 Cookie）
 # metrics_token = "REPLACE_WITH_OPENSSL_RAND_HEX_24"
+
+# 控制台新版本检查与零 SSH 自升级源（支持 "github" 或 "cnb"）
+release_source = "github"
+release_repo = "yreidev/velogate"

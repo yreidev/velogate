@@ -128,6 +128,48 @@ pub struct RuntimeNodeStats {
     pub protocol_compatible: bool,
     pub queue_bypasses: u64,
     pub rtt_ms: f64,
+    /// Running VeloGate semantic version (e.g. `"0.3.0"`).
+    #[serde(default)]
+    pub version: String,
+    /// Normalized CPU architecture (`"amd64"` / `"arm64"`).
+    #[serde(default)]
+    pub arch: String,
+    /// Build C library (`"gnu"` / `"musl"`).
+    #[serde(default)]
+    pub libc: String,
+    /// Active local listener port (e.g. `18080` / `18081` for Edge A/B slot, `9443` for Origin).
+    #[serde(default)]
+    pub listen_port: u16,
+    /// Process uptime in seconds.
+    #[serde(default)]
+    pub uptime_secs: u64,
+    /// Whether the minimal-privilege host updater helper (`velogate-updater`) is installed & armed.
+    #[serde(default)]
+    pub updater_ready: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UpgradePhase {
+    #[default]
+    Idle,
+    Downloading,
+    Verifying,
+    Staging,
+    Switching,
+    Completed,
+    RolledBack,
+    Failed,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpgradeStatusPayload {
+    pub job_id: String,
+    pub target_version: String,
+    pub phase: UpgradePhase,
+    #[serde(default)]
+    pub message: String,
+    pub ts_ms: i64,
 }
 
 fn default_transport_label() -> String {
@@ -276,6 +318,9 @@ pub enum NodeToPanelMsg {
     LiveBackfill {
         samples: Vec<LiveTraceSample>,
     },
+    UpgradeProgress {
+        status: UpgradeStatusPayload,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -292,4 +337,116 @@ pub enum PanelToNodeMsg {
         #[serde(default)]
         backfill: usize,
     },
+    TriggerUpgrade {
+        job_id: String,
+        target_version: String,
+    },
+    TriggerRollback {
+        job_id: String,
+    },
+}
+
+/// Strictly validate a release tag (`vMAJOR.MINOR.PATCH` with optional prerelease suffix).
+/// Blocks path traversal, query injection, and shell metacharacters.
+pub fn is_valid_release_version(v: &str) -> bool {
+    let s = v.trim();
+    if s.len() < 6 || s.len() > 32 || !s.starts_with('v') {
+        return false;
+    }
+    let body = &s[1..];
+    let (core, pre) = match body.split_once('-') {
+        Some((c, p)) => (c, Some(p)),
+        None => (body, None),
+    };
+    let mut parts = core.split('.');
+    let (Some(maj), Some(min), Some(pat), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return false;
+    };
+    let valid_num =
+        |p: &str| !p.is_empty() && p.len() <= 5 && p.bytes().all(|b| b.is_ascii_digit());
+    if !valid_num(maj) || !valid_num(min) || !valid_num(pat) {
+        return false;
+    }
+    if let Some(p) = pre
+        && (p.is_empty()
+            || !p
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-'))
+    {
+        return false;
+    }
+    true
+}
+
+/// Strictly validate a repository slug (`owner/repo`).
+pub fn is_valid_release_repo(repo: &str) -> bool {
+    let s = repo.trim();
+    if s.len() < 3 || s.len() > 100 || s.contains("..") {
+        return false;
+    }
+    let Some((owner, name)) = s.split_once('/') else {
+        return false;
+    };
+    if owner.is_empty() || name.is_empty() || name.contains('/') {
+        return false;
+    }
+    let ok_char = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.');
+    owner.bytes().all(ok_char) && name.bytes().all(ok_char)
+}
+
+/// Strictly allow only supported release providers (`"github"` or `"cnb"`).
+pub fn is_valid_release_source(source: &str) -> bool {
+    matches!(source.trim(), "github" | "cnb")
+}
+
+/// Compare two semantic versions (`"0.2.4"` vs `"v0.3.0"`).
+pub fn compare_semver(a: &str, b: &str) -> std::cmp::Ordering {
+    fn parse_triplet(s: &str) -> (u32, u32, u32, bool) {
+        let trimmed = s.trim().trim_start_matches('v');
+        let (core, is_pre) = match trimmed.split_once('-') {
+            Some((c, _)) => (c, true),
+            None => (trimmed, false),
+        };
+        let mut it = core.split('.');
+        let maj = it.next().and_then(|x| x.parse().ok()).unwrap_or(0);
+        let min = it.next().and_then(|x| x.parse().ok()).unwrap_or(0);
+        let pat = it.next().and_then(|x| x.parse().ok()).unwrap_or(0);
+        (maj, min, pat, is_pre)
+    }
+    let (a1, a2, a3, a_pre) = parse_triplet(a);
+    let (b1, b2, b3, b_pre) = parse_triplet(b);
+    (a1, a2, a3, !a_pre).cmp(&(b1, b2, b3, !b_pre))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cmp::Ordering;
+
+    #[test]
+    fn release_version_and_repo_validators_block_injection() {
+        assert!(is_valid_release_version("v0.3.0"));
+        assert!(is_valid_release_version("v1.12.3-rc.1"));
+        assert!(!is_valid_release_version("0.3.0"));
+        assert!(!is_valid_release_version("v0.3.0;rm -rf /"));
+        assert!(!is_valid_release_version("v0.3.0/../../etc"));
+        assert!(!is_valid_release_version("v0.3"));
+
+        assert!(is_valid_release_repo("yreidev/velogate"));
+        assert!(is_valid_release_repo("June-Ink/velogate"));
+        assert!(!is_valid_release_repo("yreidev/../evil"));
+        assert!(!is_valid_release_repo("https://evil.com/x"));
+        assert!(!is_valid_release_repo("a/b/c"));
+
+        assert!(is_valid_release_source("github"));
+        assert!(is_valid_release_source("cnb"));
+        assert!(!is_valid_release_source("http"));
+
+        assert_eq!(compare_semver("0.2.4", "v0.3.0"), Ordering::Less);
+        assert_eq!(compare_semver("v0.3.0", "0.3.0"), Ordering::Equal);
+        assert_eq!(compare_semver("v0.3.0-rc.1", "v0.3.0"), Ordering::Less);
+        assert_eq!(compare_semver("v0.10.0", "v0.3.9"), Ordering::Greater);
+    }
 }

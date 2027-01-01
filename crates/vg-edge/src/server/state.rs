@@ -1,6 +1,7 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::Instant;
 
 use arc_swap::ArcSwap;
 use http::HeaderMap;
@@ -150,6 +151,8 @@ pub struct EdgeState {
     pub local_bypass_override: AtomicBool,
     pub local_draining_override: AtomicBool,
     pushed_origins_active: AtomicBool,
+    pub upgrade_in_progress: AtomicBool,
+    started_at: Instant,
     pub shutdown_flush: Arc<tokio::sync::Notify>,
     pub flush_done: Arc<tokio::sync::Notify>,
     /// Primary Origin capability tracker (kept for backward compatibility with M1/M2 inspection).
@@ -237,6 +240,8 @@ impl EdgeState {
             local_bypass_override: AtomicBool::new(false),
             local_draining_override: AtomicBool::new(false),
             pushed_origins_active: AtomicBool::new(pushed_origins_active),
+            upgrade_in_progress: AtomicBool::new(false),
+            started_at: Instant::now(),
             shutdown_flush: Arc::new(tokio::sync::Notify::new()),
             flush_done: Arc::new(tokio::sync::Notify::new()),
             caps,
@@ -350,6 +355,13 @@ impl EdgeState {
 
     pub fn runtime_stats(&self) -> RuntimeNodeStats {
         let pool = self.pool.load();
+        let listen_port = self
+            .config
+            .listen
+            .addr
+            .rsplit_once(':')
+            .and_then(|(_, p)| p.parse::<u16>().ok())
+            .unwrap_or(0);
         RuntimeNodeStats {
             rss_bytes: read_self_rss_bytes(),
             base_cache_bytes: self.base_cache.weighted_size(),
@@ -361,6 +373,12 @@ impl EdgeState {
             protocol_compatible: pool.any_compatible(),
             queue_bypasses: self.metrics.queue_bypass_total.load(Ordering::Relaxed),
             rtt_ms: self.telemetry.last_rtt_ms(),
+            version: env!("CARGO_PKG_VERSION").to_string(),
+            arch: crate::upgrade::current_arch().to_string(),
+            libc: crate::upgrade::current_libc().to_string(),
+            listen_port,
+            uptime_secs: self.started_at.elapsed().as_secs(),
+            updater_ready: crate::upgrade::is_updater_ready(),
         }
     }
 }
@@ -409,6 +427,7 @@ mod tests {
                 ..Default::default()
             },
             return_policy: ReturnPolicyConfig::default(),
+            upgrade: Default::default(),
         };
 
         let state = EdgeState::new(cfg).unwrap();

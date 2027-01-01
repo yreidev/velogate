@@ -178,6 +178,7 @@ async fn main() {
                 ..Default::default()
             },
             return_policy: ReturnPolicyConfig::default(),
+            upgrade: Default::default(),
         };
         let edge = EdgeServer::bind(edge_cfg).await.unwrap();
         let edge_addr = edge.local_addr;
@@ -259,6 +260,7 @@ async fn main() {
                 sse_batch_max_bytes: 1536,
                 ..Default::default()
             },
+            upgrade: Default::default(),
         };
         let edge = EdgeServer::bind(edge_cfg).await.unwrap();
         let edge_addr = edge.local_addr;

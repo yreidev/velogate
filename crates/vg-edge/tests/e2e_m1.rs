@@ -190,6 +190,7 @@ fn edge_config_for(
             kill_switch_keys,
             ..Default::default()
         },
+        upgrade: Default::default(),
     }
 }
 

@@ -19,7 +19,9 @@
         "metrics_token": null,
         "origin_shared_secret": null,
         "public_hub_url": null,
-        "public_origin_url": null
+        "public_origin_url": null,
+        "release_repo": "yreidev/velogate",
+        "release_source": "github"
       }
     }
   },
@@ -210,6 +212,16 @@
             "null"
           ],
           "default": null
+        },
+        "release_repo": {
+          "description": "Release repository checked for updates (`\"owner/repo\"`).",
+          "type": "string",
+          "default": "yreidev/velogate"
+        },
+        "release_source": {
+          "description": "Release source checked for update notifications and Origin/Panel self-upgrades (`\"github\"` or `\"cnb\"`).",
+          "type": "string",
+          "default": "github"
         }
       }
     }

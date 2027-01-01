@@ -19,14 +19,16 @@ pub use blobs::{
 };
 pub use capabilities::{Capabilities, NegotiatedCaps, PROTOCOL_VERSION, RESP_DICT_SSE_V1};
 pub use config::{
-    BillingMode, EdgeConfig, EdgeHubConfig, EdgeRole, OriginConfig, OriginEndpointConfig,
-    OriginRoute, OriginTransportMode, PanelConfig, PanelStandaloneConfig, edge_config_schema_json,
-    origin_config_schema_json, panel_config_schema_json,
+    BillingMode, EdgeConfig, EdgeHubConfig, EdgeRole, NodeUpgradeConfig, OriginConfig,
+    OriginEndpointConfig, OriginRoute, OriginTransportMode, PanelConfig, PanelStandaloneConfig,
+    edge_config_schema_json, origin_config_schema_json, panel_config_schema_json,
 };
 pub use control::{
     AnomalyEventPayload, KeyOverrideRule, LiveTraceSample, MetricRollupPayload, NodeRole,
     NodeStatus, NodeToPanelMsg, OverrideMode, PanelToNodeMsg, RegisterNodeRequest,
     RegisterNodeResponse, RuntimeNodeStats, RuntimePolicySnapshot, SixStageTimings, TcpConnCard,
+    UpgradePhase, UpgradeStatusPayload, compare_semver, is_valid_release_repo,
+    is_valid_release_source, is_valid_release_version,
 };
 pub use headers::{
     RespEncoding, RespPref, RetryReason, VgEncoding, compute_sha256, decode_sha256_hex,

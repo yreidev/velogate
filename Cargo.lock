@@ -2872,6 +2872,7 @@ dependencies = [
  "sha2",
  "subtle",
  "tokio",
+ "tokio-rustls",
  "tokio-tungstenite 0.30.0",
  "tracing",
  "ulid",
@@ -2879,6 +2880,7 @@ dependencies = [
  "vg-origin",
  "vg-proto",
  "vg-sse",
+ "webpki-roots 1.0.12",
  "zstd",
 ]
 

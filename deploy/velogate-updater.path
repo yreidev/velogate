@@ -1,0 +1,10 @@
+[Unit]
+Description=Watch VeloGate Remote Upgrade Request File
+
+[Path]
+PathExists=/var/lib/velogate/upgrade/request.json
+PathExists=/var/lib/velogate-hub/upgrade/request.json
+Unit=velogate-updater.service
+
+[Install]
+WantedBy=multi-user.target

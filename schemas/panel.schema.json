@@ -69,6 +69,16 @@
             "null"
           ],
           "default": null
+        },
+        "release_repo": {
+          "description": "Release repository checked for updates (`\"owner/repo\"`).",
+          "type": "string",
+          "default": "yreidev/velogate"
+        },
+        "release_source": {
+          "description": "Release source checked for update notifications and Origin/Panel self-upgrades (`\"github\"` or `\"cnb\"`).",
+          "type": "string",
+          "default": "github"
         }
       }
     }

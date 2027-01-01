@@ -22,8 +22,13 @@ export const QUICK_PILLS: Array<{
   labelEn: string;
   match: (s: LiveTraceSample) => boolean;
 }> = [
-  { id: 'failed', label: '非 200 失败', labelEn: 'HTTP >= 400', match: (s) => s.status >= 400 },
-  { id: 'retry409', label: '409 自愈', labelEn: '409 Recovered', match: (s) => s.retry_409 },
+  { id: 'failed', label: '失败请求', labelEn: 'HTTP >= 400', match: (s) => s.status >= 400 },
+  {
+    id: 'retry409',
+    label: '缓存补传',
+    labelEn: 'Auto-Recovered',
+    match: (s) => s.retry_409,
+  },
   {
     id: 'slow',
     label: '慢请求 (>3s)',
@@ -32,21 +37,21 @@ export const QUICK_PILLS: Array<{
   },
   {
     id: 'delta',
-    label: 'Delta 命中',
+    label: '增量命中',
     labelEn: 'Delta Hit',
     match: (s) => s.mode.includes('delta'),
   },
-  { id: 'cdc', label: 'FastCDC', labelEn: 'FastCDC', match: (s) => s.mode.includes('cdc') },
-  { id: 'blob', label: '抠图命中', labelEn: 'Blob Dedup', match: (s) => s.blob_saved_bytes > 0 },
+  { id: 'cdc', label: '分块去重', labelEn: 'Chunk Dedup', match: (s) => s.mode.includes('cdc') },
+  { id: 'blob', label: '附件去重', labelEn: 'Asset Dedup', match: (s) => s.blob_saved_bytes > 0 },
   {
     id: 'transcode',
-    label: '回程转码',
-    labelEn: 'Return Transcode',
+    label: '下行转码',
+    labelEn: 'Downstream Transcode',
     match: (s) => s.return_encoding.includes('->'),
   },
   {
     id: 'retrans',
-    label: '有丢包重传',
+    label: '网络重传',
     labelEn: 'Retransmits',
     match: (s) => s.conn_card.retrans_segs > 0,
   },
@@ -55,31 +60,31 @@ export const QUICK_PILLS: Array<{
 export const ALL_COLUMNS = [
   { id: 'time', label: '时间', labelEn: 'Time' },
   { id: 'status', label: '状态', labelEn: 'Status' },
-  { id: 'path', label: '路径与模式', labelEn: 'Path & Mode' },
-  { id: 'client', label: '客户端 / Key', labelEn: 'Client / Key' },
-  { id: 'up', label: '去程流量', labelEn: 'Outbound' },
-  { id: 'down', label: '回程流量', labelEn: 'Return' },
-  { id: 'perf', label: '性能', labelEn: 'Latency' },
-  { id: 'transport', label: '传输链路', labelEn: 'Transport' },
+  { id: 'path', label: '接口与压缩', labelEn: 'Endpoint & Mode' },
+  { id: 'client', label: '客户端 / 凭证', labelEn: 'Client / Key' },
+  { id: 'up', label: '上行流量', labelEn: 'Upload' },
+  { id: 'down', label: '下行流量', labelEn: 'Download' },
+  { id: 'perf', label: '响应耗时', labelEn: 'Latency' },
+  { id: 'transport', label: '传输协议', labelEn: 'Transport' },
 ] as const;
 
 export type ColumnId = (typeof ALL_COLUMNS)[number]['id'];
 
 export const FIELD_FILTER_LABELS: Record<keyof FieldFilters, string> = {
-  path: '路径',
-  mode: '去程模式',
-  return_encoding: '回程编码',
-  key_fp: 'Key',
-  ua: 'UA',
-  transport: '传输',
+  path: '接口路径',
+  mode: '上行压缩',
+  return_encoding: '下行压缩',
+  key_fp: '凭证指纹',
+  ua: '客户端',
+  transport: '传输协议',
 };
 
 export const FIELD_FILTER_LABELS_EN: Record<keyof FieldFilters, string> = {
-  path: 'Path',
-  mode: 'Outbound Mode',
-  return_encoding: 'Return Encoding',
+  path: 'Endpoint',
+  mode: 'Upload Mode',
+  return_encoding: 'Download Compression',
   key_fp: 'Key',
-  ua: 'UA',
+  ua: 'Client',
   transport: 'Transport',
 };
 
@@ -92,54 +97,54 @@ export function formatDuration(ms: number): string {
 export function describeUpMode(s: LiveTraceSample, lang: Locale = 'zh'): string {
   if (s.mode.includes('delta')) {
     return lang === 'en'
-      ? `Matched multi-base Zstd Prefix Delta: ${formatBytes(s.raw_up_bytes)} compressed to ${formatBytes(
+      ? `Matched multi-turn Zstd Prefix Delta: upload ${formatBytes(s.raw_up_bytes)} compressed to ${formatBytes(
           s.wire_up_bytes,
         )} (${formatRatio(s.raw_up_bytes, s.wire_up_bytes)}).`
-      : `命中多基准 Zstd Prefix Delta，去程 ${formatBytes(
+      : `命中历史增量压缩（Zstd Prefix Delta），上行 ${formatBytes(
           s.raw_up_bytes,
         )} 压缩至 ${formatBytes(s.wire_up_bytes)}（${formatRatio(s.raw_up_bytes, s.wire_up_bytes)}）`;
   }
   if (s.mode.includes('cdc')) {
     return lang === 'en'
-      ? `Triggered FastCDC hybrid content-defined chunking (cold-start shared prompt / >4 MiB window / mid-prompt edits), compressed to ${formatBytes(
+      ? `Triggered FastCDC content-defined chunk deduplication (shared system prompts / >4 MiB context / mid-prompt edits), compressed to ${formatBytes(
           s.wire_up_bytes,
         )}.`
-      : `触发 FastCDC 内容寻址分块混合引擎（冷启动共享提示词 / 超 4M 窗口 / 中段编辑），压缩至 ${formatBytes(
+      : `触发智能分块去重（FastCDC，适用于共享系统提示词、超 4 MiB 长上下文或中段改写），压缩至 ${formatBytes(
           s.wire_up_bytes,
         )}`;
   }
   if (s.mode.includes('zstd')) {
     return lang === 'en'
-      ? `First-turn or full-payload Zstd compression persisted as a dual-end base, compressed to ${formatBytes(
+      ? `First-turn or full-payload Zstd compression stored as a dual-end baseline, compressed to ${formatBytes(
           s.wire_up_bytes,
         )}.`
       : `首轮或整包 Zstd 压缩并写入双端缓存基准，压缩至 ${formatBytes(s.wire_up_bytes)}`;
   }
   if (s.mode === 'passthrough') {
     return lang === 'en'
-      ? 'Payload below compression threshold or non-mutating method; forwarded on zero-overhead passthrough.'
-      : '请求体小于压缩阈值或非写方法，走零开销直通路径';
+      ? 'Payload below compression threshold or read-only request; forwarded on zero-overhead passthrough.'
+      : '请求体小于压缩阈值或为只读请求，走零开销直通路径';
   }
-  return lang === 'en' ? `Encoding mode: ${s.mode}` : `编码模式：${s.mode}`;
+  return lang === 'en' ? `Compression mode: ${s.mode}` : `压缩模式：${s.mode}`;
 }
 
 export function describeReturnMode(enc: string, lang: Locale = 'zh'): string {
   if (enc.includes('zstd') && enc.includes('->gzip')) {
     return lang === 'en'
-      ? 'Bidirectional mode: Origin compresses with static sse-v1 zstd dict to save return IN; Edge streams gzip (Z_SYNC_FLUSH) to save return OUT.'
-      : '双向计费模式：Origin 用静态字典 zstd(sse-v1) 省回程 IN，Edge 实时流式转码 gzip (Z_SYNC_FLUSH) 省回程 OUT';
+      ? 'Bidirectional billing mode: Origin compresses with static sse-v1 zstd dict to save inbound traffic; Edge streams gzip (Z_SYNC_FLUSH) to save outbound traffic.'
+      : '双向计费模式：源站用静态字典 zstd(sse-v1) 压缩省节点入站，边缘节点实时转码 gzip (Z_SYNC_FLUSH) 省出站流量';
   }
   if (enc.includes('zstd') && enc.includes('->raw')) {
     return lang === 'en'
-      ? 'Bidirectional mode: Origin compresses return stream with zstd(sse-v1) to save IN; Edge decompresses to plaintext for non-whitelisted clients.'
-      : '双向计费模式：Origin 用 zstd(sse-v1) 压缩回程省 IN，Edge 实时解压为明文兼容未加白名单客户端';
+      ? 'Bidirectional billing mode: Origin compresses downstream with zstd(sse-v1) to save inbound traffic; Edge decompresses to plaintext for standard clients.'
+      : '双向计费模式：源站用 zstd(sse-v1) 压缩省节点入站，边缘节点实时解压为明文兼容普通客户端';
   }
   if (enc === 'gzip' || enc === 'br' || enc === 'zstd') {
     return lang === 'en'
-      ? `Passthrough streaming ${enc} return compression; plaintext bytes accounted via Trailer/RespStats.`
-      : `回程直通 ${enc} 流式压缩，客户端原生支持并已通过 Trailer/RespStats 精确核算压缩前明文字节`;
+      ? `Passthrough streaming ${enc} downstream compression; raw plaintext bytes accounted accurately.`
+      : `下行直通 ${enc} 流式压缩，客户端原生支持并已精确统计压缩前原始体积`;
   }
-  return lang === 'en' ? `Return stream passed through (${enc}).` : `回程原样透传（${enc}）`;
+  return lang === 'en' ? `Downstream passed through (${enc}).` : `下行原样透传（${enc}）`;
 }
 
 /**

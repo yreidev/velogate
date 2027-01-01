@@ -92,11 +92,11 @@ describe('LiveInspector helpers', () => {
   it('describes outbound and return modes cleanly in zh and en', () => {
     const s = makeSample();
     expect(describeUpMode(s)).toContain('Prefix Delta');
-    expect(describeUpMode(s, 'en')).toContain('Matched multi-base Zstd Prefix Delta');
+    expect(describeUpMode(s, 'en')).toContain('Matched multi-turn Zstd Prefix Delta');
     expect(describeUpMode(makeSample({ mode: 'x-vg-cdc+zstd' }))).toContain('FastCDC');
-    expect(describeUpMode(makeSample({ mode: 'x-vg-cdc+zstd' }), 'en')).toContain('FastCDC hybrid');
+    expect(describeUpMode(makeSample({ mode: 'x-vg-cdc+zstd' }), 'en')).toContain('FastCDC');
     expect(describeReturnMode('zstd(sse-v1)->gzip')).toContain('Z_SYNC_FLUSH');
-    expect(describeReturnMode('zstd(sse-v1)->gzip', 'en')).toContain('Bidirectional mode');
+    expect(describeReturnMode('zstd(sse-v1)->gzip', 'en')).toContain('Bidirectional billing mode');
     expect(describeReturnMode('zstd(sse-v1)->raw')).toContain('明文');
     expect(describeReturnMode('zstd(sse-v1)->raw', 'en')).toContain('plaintext');
   });

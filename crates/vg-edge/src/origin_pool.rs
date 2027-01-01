@@ -425,6 +425,7 @@ mod tests {
             hub: None,
             limits: Default::default(),
             return_policy: Default::default(),
+            upgrade: Default::default(),
         };
 
         let pool = OriginPool::from_config(&cfg, base_cache, blob_index, chunk_index).unwrap();

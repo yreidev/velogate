@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { formatBytes, formatRatio, formatSavedPct } from '../api';
+import { compareSemver, formatBytes, formatRatio, formatSavedPct, formatUptime } from '../api';
 import { resolveInitialLocale } from '../i18n';
 
 describe('formatBytes', () => {
@@ -37,5 +37,28 @@ describe('resolveInitialLocale', () => {
     expect(resolveInitialLocale(null, 'en-US')).toBe('en');
     expect(resolveInitialLocale(null, 'zh-CN')).toBe('zh');
     expect(resolveInitialLocale(null, undefined)).toBe('zh');
+  });
+});
+
+describe('compareSemver', () => {
+  it('compares v-prefixed and plain semantic versions accurately', () => {
+    expect(compareSemver('0.2.4', 'v0.3.0')).toBeLessThan(0);
+    expect(compareSemver('v0.3.0', '0.2.4')).toBeGreaterThan(0);
+    expect(compareSemver('v0.3.0', '0.3.0')).toBe(0);
+    expect(compareSemver('0.3.0-rc.1', '0.3.0')).toBeLessThan(0);
+    expect(compareSemver('0.3.0', '0.3.0-beta.1')).toBeGreaterThan(0);
+    expect(compareSemver('0.3.0-alpha.1', '0.3.0-beta.1')).toBeLessThan(0);
+  });
+});
+
+describe('formatUptime', () => {
+  it('formats short and multi-day uptimes in zh and en', () => {
+    expect(formatUptime(0, 'zh')).toBe('—');
+    expect(formatUptime(45, 'zh')).toBe('1分钟');
+    expect(formatUptime(45, 'en')).toBe('1m');
+    expect(formatUptime(3 * 3600 + 12 * 60, 'zh')).toBe('3小时12分');
+    expect(formatUptime(3 * 3600 + 12 * 60, 'en')).toBe('3h 12m');
+    expect(formatUptime(2 * 86400 + 5 * 3600, 'zh')).toBe('2天5小时');
+    expect(formatUptime(2 * 86400 + 5 * 3600, 'en')).toBe('2d 5h');
   });
 });

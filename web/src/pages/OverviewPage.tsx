@@ -1,15 +1,34 @@
-import { Button, Card, Chip } from '@heroui/react';
+import { Button, Card, Chip, Input } from '@heroui/react';
 import { useQuery } from '@tanstack/react-query';
-import { Activity, ArrowDownUp, Gauge, Network, RefreshCw, Server } from 'lucide-react';
+import { Activity, ArrowDownUp, Coins, Gauge, Network, RefreshCw, Server } from 'lucide-react';
 import { useState } from 'react';
 import { AreaChart, BarChart, EmptyState, KPI, Segment, TrendChip } from '../components/ui';
 import { api, formatBytes, formatRatio, formatSavedPct, formatTimeShort } from '../lib/api';
 import { useI18n } from '../lib/i18n';
 
+const PRICE_STORAGE_KEY = 'vg_unit_price_per_gib';
+
 export function OverviewPage() {
   const { bi } = useI18n();
   const [range, setRange] = useState<'1h' | '24h' | '7d' | '30d'>('24h');
   const [showHostNic, setShowHostNic] = useState(false);
+  const [showPriceCalc, setShowPriceCalc] = useState(false);
+  const [unitPrice, setUnitPrice] = useState<string>(() => {
+    try {
+      return localStorage.getItem(PRICE_STORAGE_KEY) ?? '';
+    } catch {
+      return '';
+    }
+  });
+  const handlePriceChange = (val: string) => {
+    setUnitPrice(val);
+    try {
+      if (val.trim()) localStorage.setItem(PRICE_STORAGE_KEY, val.trim());
+      else localStorage.removeItem(PRICE_STORAGE_KEY);
+    } catch {
+      // ignore storage errors
+    }
+  };
   const { data, isLoading, isFetching, refetch } = useQuery({
     queryKey: ['overview', range],
     queryFn: () => api.overview(range),
@@ -51,30 +70,35 @@ export function OverviewPage() {
   const breakdownSegments = [
     {
       id: 'delta',
-      label: bi('去程 Delta / FastCDC 省流', 'Outbound Delta / FastCDC Saved'),
+      label: bi('多轮对话增量压缩', 'Context Delta / Chunk Dedup'),
       bytes: deltaSaved,
       color: 'var(--chart-1)',
     },
     {
       id: 'blob',
-      label: bi('L1 附件抠图省流', 'L1 Blob Dedup Saved'),
+      label: bi('重复附件去重', 'Attachment Dedup'),
       bytes: blobSaved,
       color: 'var(--chart-4)',
     },
     {
       id: 'down',
-      label: bi('回程字典压缩省流', 'Return Dict Saved'),
+      label: bi('下行响应流压缩', 'Response Stream Compression'),
       bytes: downSaved,
       color: 'var(--chart-2)',
     },
     {
       id: 'wire',
-      label: bi('实际线上传输', 'Actual Wire Traffic'),
+      label: bi('实际网络传输', 'Actual Network Traffic'),
       bytes: totalWire,
       color: 'var(--chart-3)',
     },
   ].filter((s) => s.bytes > 0);
   const breakdownSum = breakdownSegments.reduce((acc, s) => acc + s.bytes, 0);
+  const parsedPrice = Number.parseFloat(unitPrice);
+  const estimatedMoneySaved =
+    Number.isFinite(parsedPrice) && parsedPrice > 0
+      ? (savedBytes / (1024 * 1024 * 1024)) * parsedPrice
+      : null;
 
   const lbChartData = (data?.leaderboard ?? []).slice(0, 8).map((n) => ({
     name: n.name,
@@ -88,8 +112,8 @@ export function OverviewPage() {
         <div>
           <p className="text-sm text-muted">
             {bi(
-              '结合应用层 4 段双向计费、回源 TCP_INFO / quinn 实测与外网网卡 /proc/net/dev，区分 VeloGate 流量与同机其它服务。',
-              'Combines 4-leg application accounting, origin TCP_INFO / quinn stats, and host /proc/net/dev NIC counters to isolate VeloGate from co-hosted traffic.',
+              '对比压缩前后原始流量、实际网络传输与外网网卡出口，清晰核算 VeloGate 节省的真实带宽与费用。',
+              'Compare raw payload traffic, compressed transfer, and measured network egress to track exact bandwidth and cost savings.',
             )}
           </p>
         </div>
@@ -133,8 +157,8 @@ export function OverviewPage() {
             <MiniSparkline color="var(--chart-1)" values={sparkRaw} />
           </KPI.Content>
           <KPI.Footer className="text-xs text-muted tabular-nums">
-            {bi('去程', 'Up')} {formatBytes(totals?.raw_up_bytes ?? 0)} · {bi('回程', 'Down')}{' '}
-            {formatBytes(totals?.raw_down_bytes ?? 0)}
+            {bi('上行请求', 'Upload')} {formatBytes(totals?.raw_up_bytes ?? 0)} ·{' '}
+            {bi('下行响应', 'Download')} {formatBytes(totals?.raw_down_bytes ?? 0)}
           </KPI.Footer>
         </KPI>
 
@@ -142,7 +166,7 @@ export function OverviewPage() {
           <KPI.Header>
             <KPI.Title className="flex items-center gap-1.5">
               <Gauge className="size-3.5 text-muted" />
-              {bi('实际回源线上传输', 'Actual Origin Wire Traffic')}
+              {bi('压缩后实际传输', 'Actual Compressed Transfer')}
             </KPI.Title>
           </KPI.Header>
           <KPI.Content className="flex-col items-stretch gap-2">
@@ -157,10 +181,10 @@ export function OverviewPage() {
             <MiniSparkline color="var(--chart-2)" values={sparkWire} />
           </KPI.Content>
           <KPI.Footer className="text-xs text-muted tabular-nums">
-            {bi('Delta 命中', 'Delta hits')} {totals?.delta_hits ?? 0} · {bi('抠图省', 'Blobs')}{' '}
-            {formatBytes(totals?.blob_saved_bytes ?? 0)}
+            {bi('增量命中', 'Delta hits')} {totals?.delta_hits ?? 0} ·{' '}
+            {bi('附件去重', 'Attachments')} {formatBytes(totals?.blob_saved_bytes ?? 0)}
             {(totals?.client_out_bytes ?? 0) > 0
-              ? ` · ${bi('回程客端', 'Client OUT')} ${formatBytes(totals?.client_out_bytes ?? 0)}`
+              ? ` · ${bi('返客户端', 'To Client')} ${formatBytes(totals?.client_out_bytes ?? 0)}`
               : ''}
           </KPI.Footer>
         </KPI>
@@ -169,7 +193,7 @@ export function OverviewPage() {
           <KPI.Header>
             <KPI.Title className="flex items-center gap-1.5">
               <Activity className="size-3.5 text-muted" />
-              {bi('去程压缩比（综合 / 稳态）', 'Outbound Ratio (Overall / Steady)')}
+              {bi('上行压缩比（综合 / 稳态）', 'Upload Ratio (Overall / Steady)')}
             </KPI.Title>
           </KPI.Header>
           <KPI.Content className="flex-col items-stretch gap-2">
@@ -189,7 +213,8 @@ export function OverviewPage() {
             <MiniSparkline color="var(--chart-4)" values={sparkRatio} />
           </KPI.Content>
           <KPI.Footer className="text-xs text-muted tabular-nums">
-            {bi('已省', 'Saved')} {formatBytes(savedBytes)} · {bi('回源 L3 出站', 'Origin L3 OUT')}{' '}
+            {bi('累计节省', 'Saved')} {formatBytes(savedBytes)} ·{' '}
+            {bi('实测回源出站', 'Origin Egress')}{' '}
             {formatBytes(totals?.origin_l3_out_est_bytes ?? 0)}
           </KPI.Footer>
         </KPI>
@@ -198,7 +223,7 @@ export function OverviewPage() {
           <KPI.Header>
             <KPI.Title className="flex items-center gap-1.5">
               <Network className="size-3.5 text-muted" />
-              {bi('VeloGate 出站 vs 整机网卡', 'VeloGate OUT vs Host NIC')}
+              {bi('VeloGate 出口 vs 整机网卡', 'VeloGate Egress vs Host NIC')}
             </KPI.Title>
           </KPI.Header>
           <KPI.Content className="flex-col items-stretch gap-2">
@@ -217,25 +242,42 @@ export function OverviewPage() {
             <MiniSparkline color="var(--chart-3)" values={sparkVgOut} />
           </KPI.Content>
           <KPI.Footer className="text-xs text-muted tabular-nums">
-            {bi('整机 TX', 'Host TX')} {formatBytes(nicTxTotal)}
-            {nicTxTotal > 0 ? ` (VG ${vgNicSharePct.toFixed(1)}%)` : ''} · 409{' '}
-            {totals?.retry_409_count ?? 0} · {bi('重传', 'Retrans')}{' '}
+            {bi('整机出站', 'Host TX')} {formatBytes(nicTxTotal)}
+            {nicTxTotal > 0 ? ` (${bi('占比', 'Share')} ${vgNicSharePct.toFixed(1)}%)` : ''} ·{' '}
+            {bi('缓存补传', 'Retries')} {totals?.retry_409_count ?? 0} · {bi('重传', 'Retrans')}{' '}
             {totals?.origin_retrans_segs ?? 0}
           </KPI.Footer>
         </KPI>
       </div>
 
-      {/* Savings Contribution Breakdown Bar (CCHP-style proportional strip) */}
+      {/* Savings Contribution Breakdown Bar + Optional Cost Estimator */}
       {breakdownSum > 0 ? (
         <Card className="rounded-2xl">
           <Card.Content className="space-y-2.5 py-3.5">
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-              <span className="font-medium text-foreground">
-                {bi('省流贡献构成（总原始流量', 'Savings Breakdown (Raw')}{' '}
-                {formatBytes(breakdownSum)} · {bi('累计节省', 'Saved')}{' '}
-                <span className="text-success">{formatBytes(savedBytes)}</span>
-                {bi('）', ')')}
-              </span>
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-medium text-foreground">
+                  {bi('流量节省构成（总原始流量', 'Savings Breakdown (Raw')}{' '}
+                  {formatBytes(breakdownSum)} · {bi('累计节省', 'Saved')}{' '}
+                  <span className="text-success">{formatBytes(savedBytes)}</span>
+                  {bi('）', ')')}
+                </span>
+                {estimatedMoneySaved !== null ? (
+                  <Chip color="success" size="sm" variant="soft">
+                    <Coins className="size-3" />
+                    {bi(
+                      `预估省 ¥${estimatedMoneySaved.toFixed(2)}`,
+                      `Est. saved $${estimatedMoneySaved.toFixed(2)}`,
+                    )}
+                  </Chip>
+                ) : null}
+                <Button size="sm" variant="ghost" onPress={() => setShowPriceCalc((v) => !v)}>
+                  <Coins className="size-3" />
+                  {showPriceCalc
+                    ? bi('收起单价', 'Hide Price')
+                    : bi('设置流量单价', 'Set Unit Price')}
+                </Button>
+              </div>
               <div className="flex flex-wrap items-center gap-3 text-muted tabular-nums">
                 {breakdownSegments.map((seg) => {
                   const pct = (seg.bytes / breakdownSum) * 100;
@@ -254,6 +296,34 @@ export function OverviewPage() {
                 })}
               </div>
             </div>
+            {showPriceCalc ? (
+              <div className="flex flex-wrap items-center gap-2 rounded-xl bg-surface-secondary/40 px-3 py-2 text-xs">
+                <span className="text-muted">
+                  {bi(
+                    '线路流量单价（元/GiB，仅保存在本地浏览器）：',
+                    'Unit price per GiB (saved locally):',
+                  )}
+                </span>
+                <Input
+                  aria-label={bi('每 GiB 流量单价', 'Traffic unit price per GiB')}
+                  className="h-7 w-28"
+                  min="0"
+                  placeholder={bi('如 0.80', 'e.g. 0.09')}
+                  step="0.01"
+                  type="number"
+                  value={unitPrice}
+                  onChange={(e) => handlePriceChange(e.target.value)}
+                />
+                {estimatedMoneySaved !== null ? (
+                  <span className="font-medium text-success">
+                    {bi(
+                      `按当前时间窗节省 ${(savedBytes / (1024 * 1024 * 1024)).toFixed(2)} GiB 计算，约节省 ¥${estimatedMoneySaved.toFixed(2)}`,
+                      `Saved ${(savedBytes / (1024 * 1024 * 1024)).toFixed(2)} GiB ≈ $${estimatedMoneySaved.toFixed(2)} in this window`,
+                    )}
+                  </span>
+                ) : null}
+              </div>
+            ) : null}
             <div className="flex h-2.5 w-full overflow-hidden rounded-full bg-surface-secondary">
               {breakdownSegments.map((seg) => {
                 const pct = (seg.bytes / breakdownSum) * 100;
@@ -281,23 +351,23 @@ export function OverviewPage() {
             <div>
               <Card.Title className="text-base">
                 {bi(
-                  '原始去程 vs 应用层压缩后 vs VeloGate L3 出站（KiB）',
-                  'Raw Outbound vs Compressed Wire vs VeloGate L3 OUT (KiB)',
+                  '上行流量对比：压缩前 vs 压缩后 vs 实测出口（KiB）',
+                  'Upload Trend: Raw vs Compressed vs Measured Egress (KiB)',
                 )}
               </Card.Title>
               <Card.Description>
                 {bi(
-                  '60s 预聚合 Zstd 上报，零监控偷流；默认剔除同机其它服务噪声，可一键叠加整机网卡 TX。',
-                  '60s pre-aggregated Zstd rollups with zero telemetry overhead; isolates VeloGate from co-hosted traffic with optional host NIC TX overlay.',
+                  '按时间窗自动采样（1h 按分钟 / 24h 按 5 分钟 / 7d·30d 按小时），可叠加整机网卡出口对照。',
+                  'Uniformly resampled per range (1h: 1m, 24h: 5m, 7d/30d: 1h) with optional host NIC egress overlay.',
                 )}
               </Card.Description>
             </div>
             <div className="flex flex-wrap items-center gap-3 text-xs text-muted">
-              <LegendDot color="var(--chart-1)" label={bi('原始去程', 'Raw Up')} />
-              <LegendDot color="var(--chart-2)" label={bi('压缩后应用层', 'Compressed Wire')} />
-              <LegendDot color="var(--chart-3)" label={bi('VeloGate L3 出站', 'VeloGate L3 OUT')} />
+              <LegendDot color="var(--chart-1)" label={bi('压缩前上行', 'Raw Upload')} />
+              <LegendDot color="var(--chart-2)" label={bi('压缩后传输', 'Compressed')} />
+              <LegendDot color="var(--chart-3)" label={bi('实测网络出口', 'Measured Egress')} />
               {showHostNic ? (
-                <LegendDot color="var(--chart-4)" label={bi('整机网卡 TX', 'Host NIC TX')} />
+                <LegendDot color="var(--chart-4)" label={bi('整机网卡出口', 'Host NIC TX')} />
               ) : null}
               <Button
                 size="sm"
@@ -305,8 +375,8 @@ export function OverviewPage() {
                 onPress={() => setShowHostNic((v) => !v)}
               >
                 {showHostNic
-                  ? bi('隐藏整机 TX', 'Hide Host TX')
-                  : bi('叠加整机 TX', 'Overlay Host TX')}
+                  ? bi('隐藏整机网卡', 'Hide Host NIC')
+                  : bi('对照整机网卡', 'Overlay Host NIC')}
               </Button>
             </div>
           </Card.Header>
@@ -336,7 +406,7 @@ export function OverviewPage() {
                   dataKey="rawUpKiB"
                   fill="var(--chart-1)"
                   fillOpacity={0.14}
-                  name={bi('原始去程 (KiB)', 'Raw Up (KiB)')}
+                  name={bi('压缩前上行 (KiB)', 'Raw Upload (KiB)')}
                   stroke="var(--chart-1)"
                   strokeWidth={2}
                   type="monotone"
@@ -345,7 +415,7 @@ export function OverviewPage() {
                   dataKey="wireUpKiB"
                   fill="var(--chart-2)"
                   fillOpacity={0.22}
-                  name={bi('压缩后应用层 (KiB)', 'Compressed Wire (KiB)')}
+                  name={bi('压缩后传输 (KiB)', 'Compressed (KiB)')}
                   stroke="var(--chart-2)"
                   strokeWidth={2}
                   type="monotone"
@@ -354,7 +424,7 @@ export function OverviewPage() {
                   dataKey="l3EstKiB"
                   fill="var(--chart-3)"
                   fillOpacity={0.12}
-                  name={bi('VeloGate L3 出站 (KiB)', 'VeloGate L3 OUT (KiB)')}
+                  name={bi('实测网络出口 (KiB)', 'Measured Egress (KiB)')}
                   stroke="var(--chart-3)"
                   strokeDasharray="4 4"
                   strokeWidth={1.8}
@@ -365,7 +435,7 @@ export function OverviewPage() {
                     dataKey="nicTxKiB"
                     fill="var(--chart-4)"
                     fillOpacity={0.08}
-                    name={bi('整机网卡 TX (KiB)', 'Host NIC TX (KiB)')}
+                    name={bi('整机网卡出口 (KiB)', 'Host NIC TX (KiB)')}
                     stroke="var(--chart-4)"
                     strokeDasharray="2 3"
                     strokeWidth={1.5}
@@ -381,11 +451,9 @@ export function OverviewPage() {
         <Card className="rounded-2xl">
           <Card.Header>
             <Card.Title className="text-base">
-              {bi('节点去程流量对比（MiB）', 'Node Outbound Comparison (MiB)')}
+              {bi('各节点上行流量对比（MiB）', 'Per-Node Upload Comparison (MiB)')}
             </Card.Title>
-            <Card.Description>
-              {bi('原始去程 vs 线上传输', 'Raw Outbound vs Wire')}
-            </Card.Description>
+            <Card.Description>{bi('压缩前 vs 压缩后', 'Raw vs Compressed')}</Card.Description>
           </Card.Header>
           <Card.Content>
             {lbChartData.length === 0 ? (
@@ -393,7 +461,7 @@ export function OverviewPage() {
                 <EmptyState.Title>{bi('暂无节点排行', 'No nodes reported yet')}</EmptyState.Title>
                 <EmptyState.Description>
                   {bi(
-                    '前往「节点管理」生成一次性 Bootstrap Token 接入节点。',
+                    '前往「节点与升级」生成一次性接入令牌并启动节点。',
                     'Go to Nodes to generate a one-time Bootstrap Token and onboard an Edge node.',
                   )}
                 </EmptyState.Description>
@@ -427,7 +495,7 @@ export function OverviewPage() {
         <Card.Header>
           <Card.Title className="flex items-center gap-2 text-base">
             <Server className="size-4 text-muted" />
-            {bi('单 / 双向计费节点省流效率榜', 'Node Efficiency Leaderboard (OUT / IN+OUT)')}
+            {bi('各节点压缩效率排行', 'Node Compression Efficiency')}
           </Card.Title>
         </Card.Header>
         <Card.Content>
@@ -444,23 +512,23 @@ export function OverviewPage() {
                 <thead>
                   <tr className="border-b border-border text-xs text-muted">
                     <th className="py-2.5 pr-4 font-medium">{bi('节点名称', 'Node')}</th>
-                    <th className="py-2.5 pr-4 font-medium">{bi('计费模式', 'Billing')}</th>
+                    <th className="py-2.5 pr-4 font-medium">{bi('计费方式', 'Billing')}</th>
                     <th className="py-2.5 pr-4 font-medium">{bi('状态', 'Status')}</th>
                     <th className="py-2.5 pr-4 text-right font-medium">{bi('请求数', 'Reqs')}</th>
                     <th className="py-2.5 pr-4 text-right font-medium">
-                      {bi('去程原始 → 线上', 'Outbound Raw → Wire')}
+                      {bi('上行（原始 → 压缩后）', 'Upload (Raw → Wire)')}
                     </th>
                     <th className="py-2.5 pr-4 text-right font-medium">
-                      {bi('去程压缩比 (综合/稳态)', 'Ratio (All / Steady)')}
+                      {bi('压缩比 (综合/稳态)', 'Ratio (All / Steady)')}
                     </th>
                     <th className="py-2.5 pr-4 text-right font-medium">
-                      {bi('回程 (明文 → 客端 OUT)', 'Return (Raw → Client OUT)')}
+                      {bi('下行（原始 → 返客端）', 'Download (Raw → Client)')}
                     </th>
                     <th className="py-2.5 pr-4 text-right font-medium">
-                      {bi('VG L3 / 整机 TX', 'VG L3 / Host TX')}
+                      {bi('实测出口 / 整机网卡', 'Egress / Host TX')}
                     </th>
                     <th className="py-2.5 text-right font-medium">
-                      {bi('409 / 重传', '409 / Retrans')}
+                      {bi('补传 / 重传', 'Retries / Retrans')}
                     </th>
                   </tr>
                 </thead>
@@ -475,8 +543,8 @@ export function OverviewPage() {
                           variant="soft"
                         >
                           {row.billing_mode === 'bidirectional'
-                            ? bi('双向 IN+OUT', 'Bidirectional')
-                            : bi('单向 OUT', 'Out-Only')}
+                            ? bi('双向计费', 'Bidirectional')
+                            : bi('仅出站计费', 'Out-Only')}
                         </Chip>
                       </td>
                       <td className="py-3 pr-4">
@@ -579,8 +647,8 @@ export function StatusChip({ status }: { status: string }) {
     { label: string; color: 'success' | 'warning' | 'danger' | 'default' }
   > = {
     online: { label: bi('在线', 'Online'), color: 'success' },
-    bypass: { label: bi('全量旁路', 'Bypass'), color: 'warning' },
-    draining: { label: bi('排水中', 'Draining'), color: 'warning' },
+    bypass: { label: bi('直通透传', 'Bypass'), color: 'warning' },
+    draining: { label: bi('维护停流', 'Draining'), color: 'warning' },
     offline: { label: bi('离线', 'Offline'), color: 'danger' },
   };
   const cfg = map[status] ?? { label: status, color: 'default' };

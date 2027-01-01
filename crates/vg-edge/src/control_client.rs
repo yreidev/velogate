@@ -2,6 +2,7 @@ use std::collections::VecDeque;
 use std::io::Read;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -17,12 +18,14 @@ use tracing::{debug, info, warn};
 use vg_proto::{
     AnomalyEventPayload, EdgeHubConfig, LiveTraceSample, MetricRollupPayload, NodeRole,
     NodeToPanelMsg, PanelToNodeMsg, RegisterNodeRequest, RegisterNodeResponse,
-    RuntimePolicySnapshot,
+    RuntimePolicySnapshot, UpgradePhase, UpgradeStatusPayload,
 };
 use vg_sse::boxed_full;
 
 use crate::http_client::build_origin_client;
 use crate::server::EdgeState;
+use crate::telemetry::now_unix_ms;
+use crate::upgrade::{consume_upgrade_result, execute_remote_rollback, execute_remote_upgrade};
 
 const MAX_PENDING_ROLLUPS: usize = 15;
 const MAX_WS_DECOMPRESSED_BYTES: usize = 4 * 1024 * 1024;
@@ -86,6 +89,7 @@ pub fn spawn_control_agent(state: Arc<EdgeState>, hub: EdgeHubConfig) {
     ensure_default_rustls_provider();
     let (live_tx, mut live_rx) = mpsc::channel::<LiveTraceSample>(256);
     let (anomaly_tx, mut anomaly_rx) = mpsc::channel::<AnomalyEventPayload>(128);
+    let (upgrade_tx, mut upgrade_rx) = mpsc::channel::<UpgradeStatusPayload>(32);
     state.telemetry.attach_channels(live_tx, anomaly_tx);
 
     tokio::spawn(async move {
@@ -134,6 +138,15 @@ pub fn spawn_control_agent(state: Arc<EdgeState>, hub: EdgeHubConfig) {
                     if send_compressed_msg(&mut write, &hello).await.is_ok() {
                         backoff = Duration::from_secs(2);
 
+                        // Report any completed/rolled-back host upgrade result left by velogate-updater.
+                        if let Some(res) = consume_upgrade_result(&state.config.node.state_dir) {
+                            let _ = send_compressed_msg(
+                                &mut write,
+                                &NodeToPanelMsg::UpgradeProgress { status: res },
+                            )
+                            .await;
+                        }
+
                         // Replay any rollups buffered during transient Panel disconnect.
                         let mut replay_ok = true;
                         while let Some(mut queued) = pending_rollups.pop_front() {
@@ -158,6 +171,13 @@ pub fn spawn_control_agent(state: Arc<EdgeState>, hub: EdgeHubConfig) {
                             loop {
                                 tokio::select! {
                                     _ = hb_tick.tick() => {
+                                        if let Some(res) = consume_upgrade_result(&state.config.node.state_dir) {
+                                            let _ = send_compressed_msg(
+                                                &mut write,
+                                                &NodeToPanelMsg::UpgradeProgress { status: res },
+                                            )
+                                            .await;
+                                        }
                                         let hb = NodeToPanelMsg::Heartbeat {
                                             node_id: cred.node_id.clone(),
                                             status: state.current_node_status(),
@@ -165,6 +185,12 @@ pub fn spawn_control_agent(state: Arc<EdgeState>, hub: EdgeHubConfig) {
                                             stats: state.runtime_stats(),
                                         };
                                         if send_compressed_msg(&mut write, &hb).await.is_err() {
+                                            break;
+                                        }
+                                    }
+                                    Some(status) = upgrade_rx.recv() => {
+                                        let msg = NodeToPanelMsg::UpgradeProgress { status };
+                                        if send_compressed_msg(&mut write, &msg).await.is_err() {
                                             break;
                                         }
                                     }
@@ -221,14 +247,14 @@ pub fn spawn_control_agent(state: Arc<EdgeState>, hub: EdgeHubConfig) {
                                         match incoming {
                                             Some(Ok(Message::Text(txt))) => {
                                                 if let Ok(cmd) = serde_json::from_str::<PanelToNodeMsg>(&txt) {
-                                                    handle_panel_cmd(&state, &mut write, cmd).await;
+                                                    handle_panel_cmd(&state, &mut write, &upgrade_tx, cmd).await;
                                                 }
                                             }
                                             Some(Ok(Message::Binary(bin))) => {
                                                 if let Some(decoded) = decode_ws_zstd_bounded(&bin)
                                                     && let Ok(cmd) = serde_json::from_slice::<PanelToNodeMsg>(&decoded)
                                                 {
-                                                    handle_panel_cmd(&state, &mut write, cmd).await;
+                                                    handle_panel_cmd(&state, &mut write, &upgrade_tx, cmd).await;
                                                 }
                                             }
                                             Some(Ok(Message::Ping(p))) => {
@@ -261,8 +287,19 @@ pub fn spawn_control_agent(state: Arc<EdgeState>, hub: EdgeHubConfig) {
     });
 }
 
-async fn handle_panel_cmd<S>(state: &Arc<EdgeState>, write: &mut S, cmd: PanelToNodeMsg)
-where
+struct UpgradeGuard(Arc<EdgeState>);
+impl Drop for UpgradeGuard {
+    fn drop(&mut self) {
+        self.0.upgrade_in_progress.store(false, Ordering::Release);
+    }
+}
+
+async fn handle_panel_cmd<S>(
+    state: &Arc<EdgeState>,
+    write: &mut S,
+    upgrade_tx: &mpsc::Sender<UpgradeStatusPayload>,
+    cmd: PanelToNodeMsg,
+) where
     S: futures_util::Sink<Message> + Unpin,
 {
     match cmd {
@@ -288,6 +325,53 @@ where
                     let _ = send_compressed_msg(write, &msg).await;
                 }
             }
+        }
+        PanelToNodeMsg::TriggerUpgrade {
+            job_id,
+            target_version,
+        } => {
+            if state
+                .upgrade_in_progress
+                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                .is_err()
+            {
+                let _ = upgrade_tx.try_send(UpgradeStatusPayload {
+                    job_id,
+                    target_version,
+                    phase: UpgradePhase::Failed,
+                    message: "节点已有升级任务正在执行中，请稍候".into(),
+                    ts_ms: now_unix_ms(),
+                });
+                return;
+            }
+            let st = Arc::clone(state);
+            let tx = upgrade_tx.clone();
+            tokio::spawn(async move {
+                let _guard = UpgradeGuard(Arc::clone(&st));
+                execute_remote_upgrade(st, job_id, target_version, tx).await;
+            });
+        }
+        PanelToNodeMsg::TriggerRollback { job_id } => {
+            if state
+                .upgrade_in_progress
+                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                .is_err()
+            {
+                let _ = upgrade_tx.try_send(UpgradeStatusPayload {
+                    job_id,
+                    target_version: "prev".into(),
+                    phase: UpgradePhase::Failed,
+                    message: "节点已有升级或回滚任务正在执行中".into(),
+                    ts_ms: now_unix_ms(),
+                });
+                return;
+            }
+            let st = Arc::clone(state);
+            let tx = upgrade_tx.clone();
+            tokio::spawn(async move {
+                let _guard = UpgradeGuard(Arc::clone(&st));
+                execute_remote_rollback(st, job_id, tx).await;
+            });
         }
     }
 }

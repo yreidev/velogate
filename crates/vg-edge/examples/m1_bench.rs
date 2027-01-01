@@ -136,6 +136,7 @@ async fn start_pair(
             ..Default::default()
         },
         return_policy: ReturnPolicyConfig::default(),
+        upgrade: Default::default(),
     };
     let edge = EdgeServer::bind(edge_cfg).await.unwrap();
     let edge_addr = edge.local_addr;

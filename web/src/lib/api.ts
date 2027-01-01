@@ -23,6 +23,51 @@ export interface RuntimeNodeStats {
   protocol_compatible: boolean;
   queue_bypasses: number;
   rtt_ms: number;
+  version?: string;
+  arch?: string;
+  libc?: string;
+  listen_port?: number;
+  uptime_secs?: number;
+  updater_ready?: boolean;
+}
+
+export type UpgradePhase =
+  | 'idle'
+  | 'downloading'
+  | 'verifying'
+  | 'staging'
+  | 'switching'
+  | 'completed'
+  | 'rolled_back'
+  | 'failed';
+
+export interface UpgradeStatusPayload {
+  job_id: string;
+  target_version: string;
+  phase: UpgradePhase;
+  message: string;
+  ts_ms: number;
+}
+
+export interface ReleaseInfo {
+  latest_version: string;
+  html_url: string;
+  published_at?: string | null;
+  source: string;
+  repo: string;
+  checked_at_ms: number;
+}
+
+export interface ReleasesLatestResponse {
+  panel_version: string;
+  panel_arch: string;
+  panel_libc: string;
+  panel_updater_ready: boolean;
+  panel_upgrade_status?: UpgradeStatusPayload | null;
+  release_source: string;
+  release_repo: string;
+  latest?: ReleaseInfo | null;
+  check_error?: string | null;
 }
 
 export interface NodeRecord {
@@ -34,6 +79,7 @@ export interface NodeRecord {
   synced_version: number;
   last_heartbeat_ms: number;
   runtime_stats: RuntimeNodeStats;
+  upgrade_status?: UpgradeStatusPayload | null;
 }
 
 export interface OverviewTotals {
@@ -283,6 +329,28 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ action }),
     }),
+  releasesLatest: (force = false) =>
+    apiFetch<ReleasesLatestResponse>(`/api/releases/latest${force ? '?force=1' : ''}`),
+  upgradeNode: (id: string, target_version: string) =>
+    apiFetch<{ ok: boolean; job_id: string; status: UpgradeStatusPayload }>(
+      `/api/nodes/${encodeURIComponent(id)}/upgrade`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ target_version }),
+      },
+    ),
+  rollbackNode: (id: string) =>
+    apiFetch<{ ok: boolean; job_id: string; status: UpgradeStatusPayload }>(
+      `/api/nodes/${encodeURIComponent(id)}/rollback`,
+      { method: 'POST' },
+    ),
+  upgradeSystem: (target_version: string) =>
+    apiFetch<{ ok: boolean; job_id: string; target_version: string }>('/api/system/upgrade', {
+      method: 'POST',
+      body: JSON.stringify({ target_version }),
+    }),
+  rollbackSystem: () =>
+    apiFetch<{ ok: boolean; job_id: string }>('/api/system/rollback', { method: 'POST' }),
   anomalies: (nodeId?: string) =>
     apiFetch<{ events: AnomalyEvent[] }>(
       `/api/anomalies${nodeId ? `?node_id=${encodeURIComponent(nodeId)}` : ''}`,
@@ -358,4 +426,41 @@ export function formatTimeShort(tsSecOrMs: number, isMs = false): string {
     second: isMs ? '2-digit' : undefined,
     hour12: false,
   });
+}
+
+/** Compare two semver strings (`"0.2.4"` vs `"v0.3.0"`). Returns -1, 0, or 1. */
+export function compareSemver(a: string, b: string): number {
+  const parse = (s: string) => {
+    const clean = s.trim().replace(/^v/i, '');
+    const dash = clean.indexOf('-');
+    const core = dash >= 0 ? clean.slice(0, dash) : clean;
+    const pre = dash >= 0 ? clean.slice(dash + 1) : '';
+    const [maj = 0, min = 0, pat = 0] = core.split('.').map((n) => Number.parseInt(n, 10) || 0);
+    return { maj, min, pat, pre };
+  };
+  const pa = parse(a);
+  const pb = parse(b);
+  if (pa.maj !== pb.maj) return pa.maj < pb.maj ? -1 : 1;
+  if (pa.min !== pb.min) return pa.min < pb.min ? -1 : 1;
+  if (pa.pat !== pb.pat) return pa.pat < pb.pat ? -1 : 1;
+  const aPre = pa.pre.length > 0;
+  const bPre = pb.pre.length > 0;
+  if (aPre !== bPre) return aPre ? -1 : 1;
+  if (pa.pre !== pb.pre) return pa.pre < pb.pre ? -1 : 1;
+  return 0;
+}
+
+export function formatUptime(secs: number, lang: 'zh' | 'en' = 'zh'): string {
+  if (!Number.isFinite(secs) || secs <= 0) return '—';
+  const days = Math.floor(secs / 86400);
+  const hours = Math.floor((secs % 86400) / 3600);
+  const mins = Math.floor((secs % 3600) / 60);
+  if (lang === 'en') {
+    if (days > 0) return `${days}d ${hours}h`;
+    if (hours > 0) return `${hours}h ${mins}m`;
+    return `${Math.max(1, mins)}m`;
+  }
+  if (days > 0) return `${days}天${hours}小时`;
+  if (hours > 0) return `${hours}小时${mins}分`;
+  return `${Math.max(1, mins)}分钟`;
 }

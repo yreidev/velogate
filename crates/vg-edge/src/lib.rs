@@ -5,6 +5,7 @@ pub mod origin_pool;
 pub mod quic_client;
 pub mod server;
 pub mod telemetry;
+pub mod upgrade;
 
 pub use caps::CapabilityTracker;
 pub use origin_pool::{OriginPool, OriginTarget};

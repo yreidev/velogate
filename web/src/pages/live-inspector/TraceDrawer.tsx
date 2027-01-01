@@ -50,12 +50,12 @@ export function TraceDrawer({
       color: 'var(--chart-1)',
     },
     {
-      label: bi('2. Blob 扫描抠图 (L1)', '2. Blob Scan & Strip (L1)'),
+      label: bi('2. 附件扫描去重 (L1)', '2. Asset Scan & Dedup (L1)'),
       ms: t.blob_scan_ms,
       color: 'var(--chart-4)',
     },
     {
-      label: bi('3. 去程差分压缩 (L2)', '3. Outbound Delta / CDC (L2)'),
+      label: bi('3. 上行增量/分块压缩 (L2)', '3. Upload Delta / Chunk Compress (L2)'),
       ms: t.compress_ms,
       color: 'var(--chart-2)',
     },
@@ -65,12 +65,12 @@ export function TraceDrawer({
       color: 'var(--muted)',
     },
     {
-      label: bi('5. 回源 TTFB (含验真)', '5. Origin TTFB (incl. SHA-256)'),
+      label: bi('5. 源站首字响应 (含完整性校验)', '5. Origin TTFB (incl. SHA-256)'),
       ms: t.origin_ttfb_ms,
       color: 'var(--chart-3)',
     },
     {
-      label: bi('6. 回程流式吐字', '6. Return Streaming'),
+      label: bi('6. 下行流式传输', '6. Downstream Streaming'),
       ms: t.return_stream_ms,
       color: 'var(--chart-5)',
     },
@@ -104,7 +104,7 @@ export function TraceDrawer({
               </span>
               {s.retry_409 ? (
                 <Chip color="warning" size="sm" variant="soft">
-                  {bi('409 自愈', '409 Recovered')} ({s.retry_reason || 'recovered'})
+                  {bi('缓存补传', 'Auto-Recovered')} ({s.retry_reason || 'recovered'})
                 </Chip>
               ) : null}
             </div>
@@ -155,7 +155,7 @@ export function TraceDrawer({
                 </div>
               </div>
               <div className="rounded-xl border border-border/70 bg-surface px-3 py-2">
-                <div className="text-[11px] text-muted">{bi('去程压缩比', 'Outbound Ratio')}</div>
+                <div className="text-[11px] text-muted">{bi('上行压缩比', 'Upload Ratio')}</div>
                 <div className="mt-0.5 text-base font-semibold text-foreground">
                   {formatRatio(s.raw_up_bytes, s.wire_up_bytes)}
                 </div>
@@ -164,9 +164,7 @@ export function TraceDrawer({
                 </div>
               </div>
               <div className="rounded-xl border border-border/70 bg-surface px-3 py-2">
-                <div className="text-[11px] text-muted">
-                  {bi('端到端总耗时', 'End-to-End Latency')}
-                </div>
+                <div className="text-[11px] text-muted">{bi('总耗时', 'Total Latency')}</div>
                 <div className="mt-0.5 text-base font-semibold text-foreground">
                   {formatDuration(t.total_ms)}
                 </div>
@@ -183,18 +181,18 @@ export function TraceDrawer({
               onSelectionChange={(k) => onTabChange(String(k) as DrawerTab)}
             >
               <Segment.Item id="overview">
-                {bi('概览与 4 段计费', 'Overview & 4-Leg Billing')}
+                {bi('概览与流量明细', 'Overview & Traffic')}
               </Segment.Item>
               <Segment.Item id="chain">
                 <span className="inline-flex items-center gap-1">
                   <GitBranch className="size-3" />
-                  {bi('压缩与传输链', 'Pipeline & Link')}
+                  {bi('加速与传输链路', 'Acceleration & Link')}
                 </span>
               </Segment.Item>
               <Segment.Item id="perf">
                 <span className="inline-flex items-center gap-1">
                   <Timer className="size-3" />
-                  {bi('性能瀑布', 'Waterfall')}
+                  {bi('耗时分布', 'Latency')}
                 </span>
               </Segment.Item>
             </Segment>
@@ -221,21 +219,21 @@ export function TraceDrawer({
                     />
                     <FilterableMetaRow
                       copied={copiedKey === 'mode'}
-                      label={bi('去程编码模式', 'Outbound Encoding')}
+                      label={bi('上行压缩模式', 'Upload Compression')}
                       value={s.mode}
                       onCopy={() => onCopy('mode', s.mode)}
                       onFilter={() => onFilterField('mode', s.mode)}
                     />
                     <FilterableMetaRow
                       copied={copiedKey === 'ret'}
-                      label={bi('回程编码策略', 'Return Strategy')}
+                      label={bi('下行压缩策略', 'Download Compression')}
                       value={s.return_encoding}
                       onCopy={() => onCopy('ret', s.return_encoding)}
                       onFilter={() => onFilterField('return_encoding', s.return_encoding)}
                     />
                     <FilterableMetaRow
                       copied={copiedKey === 'key'}
-                      label={bi('脱敏 Key 指纹', 'Key Fingerprint')}
+                      label={bi('脱敏凭证指纹', 'Key Fingerprint')}
                       value={s.key_fp}
                       onCopy={() => onCopy('key', s.key_fp)}
                       onFilter={() => onFilterField('key_fp', s.key_fp)}
@@ -249,7 +247,7 @@ export function TraceDrawer({
                     />
                     <FilterableMetaRow
                       copied={copiedKey === 'trans'}
-                      label={bi('回源传输后端', 'Origin Transport')}
+                      label={bi('回源传输协议', 'Origin Transport')}
                       value={isQuic ? 'QUIC origin-link (quinn)' : 'TCP / HTTP (TCP_INFO)'}
                       onCopy={() => onCopy('trans', s.conn_card.transport || 'tcp')}
                       onFilter={() => onFilterField('transport', s.conn_card.transport || 'tcp')}
@@ -259,28 +257,28 @@ export function TraceDrawer({
 
                 <div className="rounded-2xl border border-border/80 bg-surface p-3.5">
                   <div className="mb-2.5 text-xs font-semibold text-foreground">
-                    {bi('4 段双向计费逐字节拆解', '4-Leg Bidirectional Byte Accounting')}
+                    {bi('四段流量逐字节明细', '4-Segment Byte Accounting')}
                   </div>
                   <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 tabular-nums">
                     <MetricTile
-                      label={bi('1. 客端 → Edge 入站 (明文)', '1. Client → Edge IN (Raw)')}
+                      label={bi('1. 客户端 → 边缘节点 (原始请求)', '1. Client → Edge IN (Raw)')}
                       value={formatBytes(s.raw_up_bytes)}
                     />
                     <MetricTile
-                      label={bi('2. Edge → Origin 去程出站', '2. Edge → Origin Outbound')}
+                      label={bi('2. 边缘节点 → 源站 (压缩上行)', '2. Edge → Origin Upload')}
                       value={`${formatBytes(s.wire_up_bytes)} (${formatRatio(
                         s.raw_up_bytes,
                         s.wire_up_bytes,
-                      )} · ${bi('抠图省', 'Blobs')} ${formatBytes(s.blob_saved_bytes)})`}
+                      )} · ${bi('附件去重省', 'Assets')} ${formatBytes(s.blob_saved_bytes)})`}
                     />
                     <MetricTile
-                      label={bi('3. Origin → Edge 回源入站', '3. Origin → Edge Return IN')}
-                      value={`${formatBytes(s.wire_down_bytes)} / ${bi('明文', 'Raw')} ${formatBytes(
+                      label={bi('3. 源站 → 边缘节点 (源站下行)', '3. Origin → Edge Download')}
+                      value={`${formatBytes(s.wire_down_bytes)} / ${bi('原始', 'Raw')} ${formatBytes(
                         s.raw_down_bytes,
                       )}`}
                     />
                     <MetricTile
-                      label={bi('4. Edge → 客端 回程出站 (OUT)', '4. Edge → Client Return OUT')}
+                      label={bi('4. 边缘节点 → 客户端 (出站响应)', '4. Edge → Client Outbound')}
                       value={
                         s.raw_down_bytes > 0
                           ? `${formatBytes(clientOut)} (${bi('省', 'Saved')} ${formatSavedPct(
@@ -299,32 +297,32 @@ export function TraceDrawer({
               <>
                 <div className="space-y-2.5 rounded-2xl border border-border/80 bg-surface p-3.5">
                   <div className="text-xs font-semibold text-foreground">
-                    {bi('VeloGate 四级瘦身与回程决策链', 'VeloGate L1–L3 Pipeline & Return Chain')}
+                    {bi('智能压缩与传输决策链', 'Acceleration & Downstream Decision Chain')}
                   </div>
                   <div className="space-y-2 text-xs">
                     <ChainStep
                       badge={
                         s.blob_saved_bytes > 0
-                          ? bi('命中抠图', 'Blob Hit')
-                          : bi('无大附件', 'No Large Blobs')
+                          ? bi('命中去重', 'Asset Hit')
+                          : bi('无大附件', 'No Large Assets')
                       }
                       color={s.blob_saved_bytes > 0 ? 'success' : 'default'}
                       detail={
                         s.blob_saved_bytes > 0
                           ? bi(
-                              `L1 内容寻址已切除重复附件，直接省去 ${formatBytes(
+                              `L1 附件内容去重已跳过重复图片/文件，直接省去 ${formatBytes(
                                 s.blob_saved_bytes,
                               )} 上传`,
-                              `L1 content-addressed dedup stripped repeated attachments, saving ${formatBytes(
+                              `L1 content-addressed dedup skipped repeated attachments, saving ${formatBytes(
                                 s.blob_saved_bytes,
                               )} of upload traffic.`,
                             )
                           : bi(
-                              '未检出需切除的已入库 Base64 / Multipart 大附件',
-                              'No previously indexed Base64 / Multipart attachments detected for stripping.',
+                              '未检出已缓存的重复图片或大附件',
+                              'No previously cached Base64 / Multipart attachments detected.',
                             )
                       }
-                      title={bi('L1 附件内容寻址抠图', 'L1 Content-Addressed Blob Dedup')}
+                      title={bi('L1 图片与大附件去重', 'L1 Content-Addressed Asset Dedup')}
                     />
                     <ChainStep
                       badge={s.mode}
@@ -332,37 +330,37 @@ export function TraceDrawer({
                         s.mode.includes('delta') || s.mode.includes('cdc') ? 'accent' : 'default'
                       }
                       detail={describeUpMode(s, lang)}
-                      title={bi('L2 去程差分 / 分块决策', 'L2 Outbound Delta / FastCDC Decision')}
+                      title={bi('L2 上行增量 / 分块压缩', 'L2 Upload Delta / FastCDC Compression')}
                     />
                     <ChainStep
                       badge={
                         s.retry_409
-                          ? bi('409 自愈重发', '409 Auto-Retry')
-                          : bi('首发一次命中', 'First-Try Hit')
+                          ? bi('缓存补传重发', 'Auto-Recovered')
+                          : bi('一次校验通过', 'First-Try Hit')
                       }
                       color={s.retry_409 ? 'warning' : 'success'}
                       detail={
                         s.retry_409
                           ? bi(
-                              `Origin 返回 409 (${
+                              `源站缓存未命中 (${
                                 s.retry_reason || 'cache-miss'
-                              })，Edge 已静默自愈补传，客户端零报错`,
-                              `Origin returned 409 (${
+                              })，边缘节点已自动透明补传，客户端零报错`,
+                              `Origin cache miss (${
                                 s.retry_reason || 'cache-miss'
                               }); Edge transparently retried with zero client error.`,
                             )
                           : bi(
-                              'Origin 全文 SHA-256 逐字节验真通过，零重试',
+                              '源站全文 SHA-256 逐字节完整性校验一次通过，零重试',
                               'Origin verified full-body bit-exact SHA-256 on first attempt with zero retries.',
                             )
                       }
-                      title={bi('L3 验真与 409 自愈状态', 'L3 SHA-256 Verification & 409 Recovery')}
+                      title={bi('L3 完整性校验与缓存补传', 'L3 SHA-256 Integrity & Auto-Recovery')}
                     />
                     <ChainStep
                       badge={s.return_encoding}
                       color={s.return_encoding.includes('->') ? 'accent' : 'success'}
                       detail={describeReturnMode(s.return_encoding, lang)}
-                      title={bi('回程单/双向自适应策略', 'Adaptive Return Stream Policy')}
+                      title={bi('下行响应自适应压缩', 'Adaptive Downstream Compression')}
                     />
                   </div>
                 </div>
@@ -484,15 +482,15 @@ export function TraceDrawer({
               <>
                 <div className="grid grid-cols-3 gap-2.5 text-xs tabular-nums">
                   <MetricTile
-                    label={bi('Edge 压缩管线 (L0+L1+L2)', 'Edge Pipeline (L0+L1+L2)')}
+                    label={bi('边缘压缩耗时 (L0+L1+L2)', 'Edge Compression (L0+L1+L2)')}
                     value={formatDuration(compressPipelineMs)}
                   />
                   <MetricTile
-                    label={bi('回源 TTFB (含验真与首字)', 'Origin TTFB (incl. Verify)')}
+                    label={bi('源站首字响应 (TTFB)', 'Origin TTFB (incl. Verify)')}
                     value={formatDuration(t.origin_ttfb_ms)}
                   />
                   <MetricTile
-                    label={bi('回程流式吐字', 'Return Streaming')}
+                    label={bi('下行流式传输', 'Downstream Streaming')}
                     value={formatDuration(t.return_stream_ms)}
                   />
                 </div>

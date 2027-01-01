@@ -18,8 +18,8 @@ export function AnomaliesTable({ events }: { events: AnomalyEvent[] }) {
       <Card.Header>
         <Card.Title className="text-base">
           {bi(
-            '持久化异常事件（409 回退 / 队列超时 / 高重传）',
-            'Persisted Anomaly Events (409 Recovery / Queue Timeout / High Retransmits)',
+            '异常事件记录（缓存补传 / 队列超时 / 网络重传）',
+            'Persisted Anomaly Events (Auto-Recovery / Queue Timeout / High Retransmits)',
           )}
         </Card.Title>
         <Card.Description>
@@ -104,8 +104,8 @@ export function LiveTraceTable({
         </Card.Title>
         <span className="text-xs text-muted">
           {bi(
-            '点击任意行打开「概览 / 压缩与传输链 / 性能瀑布」三标签详情抽屉',
-            'Click any row to open the 3-tab inspector drawer (Overview / Pipeline & Link / Waterfall)',
+            '点击任意行查看「流量明细 / 加速与传输链路 / 耗时分布」详情',
+            'Click any row to inspect Overview / Acceleration & Link / Latency Breakdown',
           )}
         </span>
       </Card.Header>
@@ -142,32 +142,32 @@ export function LiveTraceTable({
                   ) : null}
                   {visibleCols.path ? (
                     <th className="py-2.5 pr-3 font-medium">
-                      {bi('路径与编码', 'Path & Encoding')}
+                      {bi('接口与压缩', 'Endpoint & Mode')}
                     </th>
                   ) : null}
                   {visibleCols.client ? (
                     <th className="py-2.5 pr-3 font-medium">
-                      {bi('客户端 / Key', 'Client / Key')}
+                      {bi('客户端 / 凭证', 'Client / Key')}
                     </th>
                   ) : null}
                   {visibleCols.up ? (
                     <th className="py-2.5 pr-3 text-right font-medium">
-                      {bi('去程 (原 → 线)', 'Outbound (Raw → Wire)')}
+                      {bi('上行 (原 → 实际)', 'Upload (Raw → Wire)')}
                     </th>
                   ) : null}
                   {visibleCols.down ? (
                     <th className="py-2.5 pr-3 text-right font-medium">
-                      {bi('回程 (明文 → 客端)', 'Return (Raw → Client)')}
+                      {bi('下行 (原 → 客端)', 'Download (Raw → Client)')}
                     </th>
                   ) : null}
                   {visibleCols.perf ? (
                     <th className="py-2.5 pr-3 text-right font-medium">
-                      {bi('性能 (总 / TTFB)', 'Latency (Total / TTFB)')}
+                      {bi('耗时 (总 / 首字)', 'Latency (Total / TTFB)')}
                     </th>
                   ) : null}
                   {visibleCols.transport ? (
                     <th className="py-2.5 pr-3 text-right font-medium">
-                      {bi('传输 / RTT', 'Transport / RTT')}
+                      {bi('协议 / RTT', 'Transport / RTT')}
                     </th>
                   ) : null}
                   <th className="py-2.5 text-right font-medium">{bi('详情', 'Details')}</th>
@@ -237,7 +237,7 @@ export function LiveTraceTable({
                             </span>
                             {item.blob_saved_bytes > 0 ? (
                               <span className="rounded bg-warning/15 px-1.5 py-0.2 font-mono text-warning">
-                                {bi('抠图', 'Blob')} {formatBytes(item.blob_saved_bytes)}
+                                {bi('附件去重', 'Assets')} {formatBytes(item.blob_saved_bytes)}
                               </span>
                             ) : null}
                           </div>
@@ -273,7 +273,7 @@ export function LiveTraceTable({
                             </span>
                           </div>
                           <div className="text-[11px] text-muted">
-                            {bi('回源 IN', 'Origin IN')} {formatBytes(item.wire_down_bytes)}
+                            {bi('源站入站', 'Origin IN')} {formatBytes(item.wire_down_bytes)}
                           </div>
                         </td>
                       ) : null}
