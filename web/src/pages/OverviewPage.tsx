@@ -1,4 +1,4 @@
-import { Button, Card, Chip, Input } from '@heroui/react';
+import { Button, Chip, Input } from '@heroui/react';
 import { useQuery } from '@tanstack/react-query';
 import {
   Activity,
@@ -11,7 +11,7 @@ import {
   Server,
 } from 'lucide-react';
 import { useState } from 'react';
-import { AreaChart, BarChart, EmptyState, KPI, Segment, TrendChip } from '../components/ui';
+import { AreaChart, BarChart, EmptyState, Segment, TrendChip } from '../components/ui';
 import {
   api,
   buildOverviewReportCsv,
@@ -27,6 +27,20 @@ import { useI18n } from '../lib/i18n';
 const PRICE_STORAGE_KEY = 'vg_unit_price_per_gib';
 
 type ChartMode = 'upload' | 'download' | 'health';
+
+function formatCompactAxis(value: number): string {
+  if (!Number.isFinite(value)) return '0';
+  const abs = Math.abs(value);
+  if (abs >= 1_000_000) return `${(value / 1_000_000).toFixed(abs >= 10_000_000 ? 0 : 1)}M`;
+  if (abs >= 1_000) return `${(value / 1_000).toFixed(abs >= 10_000 ? 0 : 1)}k`;
+  return `${Math.round(value)}`;
+}
+
+function truncateAxisLabel(label: string, max = 9): string {
+  const chars = Array.from(label.trim());
+  if (chars.length <= max) return label.trim();
+  return `${chars.slice(0, max - 1).join('')}…`;
+}
 
 export function OverviewPage() {
   const { lang, bi } = useI18n();
@@ -111,15 +125,6 @@ export function OverviewPage() {
     retrans: p.origin_retrans_segs ?? 0,
   }));
 
-  // Sparkline series for the 4 KPI cards (last 24 points)
-  const sparkSlice = (data?.series ?? []).slice(-24);
-  const sparkRaw = sparkSlice.map((p) => p.raw_up_bytes + p.raw_down_bytes);
-  const sparkWire = sparkSlice.map((p) => p.wire_up_bytes + p.wire_down_bytes);
-  const sparkRatio = sparkSlice.map((p) =>
-    p.wire_up_bytes > 0 ? p.raw_up_bytes / p.wire_up_bytes : 1,
-  );
-  const sparkVgOut = sparkSlice.map((p) => p.origin_l3_out_est_bytes + (p.client_out_bytes ?? 0));
-
   // Proportional savings breakdown segments
   const blobSaved = totals?.blob_saved_bytes ?? 0;
   const upTotalSaved = Math.max(0, (totals?.raw_up_bytes ?? 0) - (totals?.wire_up_bytes ?? 0));
@@ -185,11 +190,15 @@ export function OverviewPage() {
 
   const currencySym = lang === 'en' ? '$' : '¥';
 
-  const lbChartData = (data?.leaderboard ?? []).slice(0, 8).map((n) => ({
-    name: nodeLabel(n),
-    rawMiB: Number((n.raw_up_bytes / (1024 * 1024)).toFixed(3)),
-    wireMiB: Number((n.wire_up_bytes / (1024 * 1024)).toFixed(3)),
-  }));
+  const lbChartData = (data?.leaderboard ?? []).slice(0, 8).map((n) => {
+    const full = nodeLabel(n);
+    return {
+      name: full,
+      shortName: truncateAxisLabel(full, 8),
+      rawMiB: Number((n.raw_up_bytes / (1024 * 1024)).toFixed(3)),
+      wireMiB: Number((n.wire_up_bytes / (1024 * 1024)).toFixed(3)),
+    };
+  });
 
   const handleExportCsv = () => {
     if (!data) return;
@@ -205,21 +214,14 @@ export function OverviewPage() {
   };
 
   return (
-    <div className="mx-auto flex max-w-7xl flex-col gap-5 px-5 py-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <p className="text-sm text-muted">
-            {bi(
-              '对比压缩前后原始流量、实际网络传输与外网网卡出口，支持按分组/节点下钻核算真实带宽与费用节省。',
-              'Compare raw traffic, compressed transfer, and measured network egress—drill down by group or node to verify bandwidth and cost savings.',
-            )}
-          </p>
-        </div>
+    <div className="mx-auto flex max-w-7xl flex-col gap-4 px-5 py-4">
+      {/* Compact Scope & Range Toolbar */}
+      <div className="flex flex-wrap items-center justify-between gap-2.5">
         <div className="flex flex-wrap items-center gap-2">
           {groups.length > 0 ? (
             <select
               aria-label={bi('按分组筛选', 'Filter by group')}
-              className="h-8 rounded-lg border border-border bg-surface px-2.5 text-xs text-foreground"
+              className="h-9 rounded-xl bg-surface-secondary/75 px-3 text-base text-foreground sm:h-8 sm:text-xs"
               value={selectedGroup}
               onChange={(e) => {
                 setSelectedGroup(e.target.value);
@@ -241,7 +243,7 @@ export function OverviewPage() {
           {selectableNodes.length > 1 ? (
             <select
               aria-label={bi('按节点下钻', 'Filter by node')}
-              className="h-8 rounded-lg border border-border bg-surface px-2.5 text-xs text-foreground"
+              className="h-9 rounded-xl bg-surface-secondary/75 px-3 text-base text-foreground sm:h-8 sm:text-xs"
               value={selectedNodeId}
               onChange={(e) => setSelectedNodeId(e.target.value)}
             >
@@ -255,7 +257,9 @@ export function OverviewPage() {
               ))}
             </select>
           ) : null}
+        </div>
 
+        <div className="flex flex-wrap items-center gap-2">
           <Segment
             aria-label={bi('时间范围', 'Time range')}
             selectedKey={range}
@@ -285,146 +289,129 @@ export function OverviewPage() {
         </div>
       </div>
 
-      {/* 4 KPI Cards */}
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        <KPI className="rounded-2xl">
-          <KPI.Header>
-            <KPI.Title className="flex items-center gap-1.5">
-              <ArrowDownUp className="size-3.5 text-muted" />
+      {/* Unified 4-Metric KPI Strip (single surface band, calm weight hierarchy, zero card wall) */}
+      <section
+        aria-label={bi('核心流量指标', 'Key traffic metrics')}
+        className="grid grid-cols-1 divide-y divide-border/60 rounded-2xl bg-surface-secondary/35 sm:grid-cols-2 sm:divide-y-0 xl:grid-cols-4 xl:divide-x"
+      >
+        <div className="flex flex-col justify-between gap-1.5 px-4 py-3.5 tabular-nums">
+          <div className="flex items-center justify-between gap-2 text-xs text-muted">
+            <span className="inline-flex items-center gap-1.5 font-medium">
+              <ArrowDownUp className="size-3.5" />
               {bi('原始业务总流量', 'Total Raw Traffic')}
-            </KPI.Title>
-          </KPI.Header>
-          <KPI.Content className="flex-col items-stretch gap-2">
-            <div className="flex items-center justify-between gap-2">
-              <div className="text-2xl font-semibold tracking-tight text-foreground tabular-nums">
-                {formatBytes(totalRaw)}
-              </div>
-              <Chip color="default" size="sm" variant="soft">
-                {(totals?.req_count ?? 0).toLocaleString()} {bi('请求', 'reqs')}
-              </Chip>
-            </div>
-            <MiniSparkline color="var(--chart-1)" values={sparkRaw} />
-          </KPI.Content>
-          <KPI.Footer className="text-xs text-muted tabular-nums">
+            </span>
+            <span className="font-mono text-[11px] text-muted">
+              {(totals?.req_count ?? 0).toLocaleString()} {bi('请求', 'reqs')}
+            </span>
+          </div>
+          <div className="text-2xl font-normal tracking-tight text-foreground">
+            {formatBytes(totalRaw)}
+          </div>
+          <div className="text-xs leading-relaxed text-muted">
             {bi('上行', 'Up')} {formatBytes(totals?.raw_up_bytes ?? 0)} · {bi('下行', 'Down')}{' '}
             {formatBytes(totals?.raw_down_bytes ?? 0)}
             {rawDelta ? ` · ${bi('环比', 'vs prev')} ${rawDelta}` : ''}
-          </KPI.Footer>
-        </KPI>
+          </div>
+        </div>
 
-        <KPI className="rounded-2xl">
-          <KPI.Header>
-            <KPI.Title className="flex items-center gap-1.5">
-              <Gauge className="size-3.5 text-muted" />
-              {bi('压缩后实际传输', 'Actual Compressed Transfer')}
-            </KPI.Title>
-          </KPI.Header>
-          <KPI.Content className="flex-col items-stretch gap-2">
-            <div className="flex items-center justify-between gap-2">
-              <div className="text-2xl font-semibold tracking-tight text-foreground tabular-nums">
-                {formatBytes(totalWire)}
-              </div>
-              <TrendChip trend="up">
-                {bi('省', 'Saved')} {formatSavedPct(totalRaw, totalWire)}
-              </TrendChip>
-            </div>
-            <MiniSparkline color="var(--chart-2)" values={sparkWire} />
-          </KPI.Content>
-          <KPI.Footer className="text-xs text-muted tabular-nums">
-            {bi('增量命中', 'Delta hits')} {totals?.delta_hits ?? 0} · {bi('附件去重', 'Assets')}{' '}
+        <div className="flex flex-col justify-between gap-1.5 px-4 py-3.5 tabular-nums">
+          <div className="flex items-center justify-between gap-2 text-xs text-muted">
+            <span className="inline-flex items-center gap-1.5 font-medium">
+              <Gauge className="size-3.5" />
+              {bi('压缩后实际传输', 'Actual Transfer')}
+            </span>
+            <TrendChip trend="up">
+              {bi('省', 'Saved')} {formatSavedPct(totalRaw, totalWire)}
+            </TrendChip>
+          </div>
+          <div className="text-2xl font-normal tracking-tight text-foreground">
+            {formatBytes(totalWire)}
+          </div>
+          <div className="text-xs leading-relaxed text-muted">
+            {bi('增量命中', 'Delta')} {totals?.delta_hits ?? 0} · {bi('附件去重', 'Assets')}{' '}
             {formatBytes(totals?.blob_saved_bytes ?? 0)}
             {reqDelta ? ` · ${bi('请求环比', 'Reqs')} ${reqDelta}` : ''}
-          </KPI.Footer>
-        </KPI>
+          </div>
+        </div>
 
-        <KPI className="rounded-2xl">
-          <KPI.Header>
-            <KPI.Title className="flex items-center gap-1.5">
-              <Activity className="size-3.5 text-muted" />
-              {bi('上行压缩比（综合 / 稳态）', 'Upload Ratio (Overall / Steady)')}
-            </KPI.Title>
-          </KPI.Header>
-          <KPI.Content className="flex-col items-stretch gap-2">
-            <div className="flex items-center justify-between gap-2">
-              <div className="text-2xl font-semibold tracking-tight text-foreground tabular-nums">
-                {formatRatio(totals?.raw_up_bytes ?? 0, totals?.wire_up_bytes ?? 0)}
-              </div>
-              <Chip color="success" size="sm" variant="soft">
-                {hasSteadyStats
-                  ? `${bi('稳态', 'Steady')} ${formatRatio(
-                      totals?.steady_raw_up_bytes ?? 0,
-                      totals?.steady_wire_up_bytes ?? 0,
-                    )}`
-                  : `${bi('已省', 'Saved')} ${formatBytes(savedBytes)}`}
-              </Chip>
-            </div>
-            <MiniSparkline color="var(--chart-4)" values={sparkRatio} />
-          </KPI.Content>
-          <KPI.Footer className="text-xs text-muted tabular-nums">
+        <div className="flex flex-col justify-between gap-1.5 px-4 py-3.5 tabular-nums">
+          <div className="flex items-center justify-between gap-2 text-xs text-muted">
+            <span className="inline-flex items-center gap-1.5 font-medium">
+              <Activity className="size-3.5" />
+              {bi('上行压缩比（综合 / 稳态）', 'Upload Ratio (All / Steady)')}
+            </span>
+            {hasSteadyStats ? (
+              <span className="font-mono text-xs font-medium text-success">
+                {bi('稳态', 'Steady')}{' '}
+                {formatRatio(totals?.steady_raw_up_bytes ?? 0, totals?.steady_wire_up_bytes ?? 0)}
+              </span>
+            ) : null}
+          </div>
+          <div className="text-2xl font-semibold tracking-tight text-success">
+            {formatRatio(totals?.raw_up_bytes ?? 0, totals?.wire_up_bytes ?? 0)}
+          </div>
+          <div className="text-xs leading-relaxed text-muted">
             {bi('累计节省', 'Saved')} {formatBytes(savedBytes)}
             {savedDelta ? ` (${bi('环比', 'vs prev')} ${savedDelta})` : ''} ·{' '}
             {bi('回源出站', 'Origin OUT')} {formatBytes(totals?.origin_l3_out_est_bytes ?? 0)}
-          </KPI.Footer>
-        </KPI>
+          </div>
+        </div>
 
-        <KPI className="rounded-2xl">
-          <KPI.Header>
-            <KPI.Title className="flex items-center gap-1.5">
-              <Network className="size-3.5 text-muted" />
-              {bi('VeloGate 出口 vs 整机网卡', 'VeloGate Egress vs Host NIC')}
-            </KPI.Title>
-          </KPI.Header>
-          <KPI.Content className="flex-col items-stretch gap-2">
-            <div className="flex items-center justify-between gap-2">
-              <div className="text-2xl font-semibold tracking-tight text-foreground tabular-nums">
-                {formatBytes(vgL3OutTotal)}
-              </div>
-              <Chip
-                color={(totals?.origin_retrans_segs ?? 0) > 5 ? 'warning' : 'success'}
-                size="sm"
-                variant="soft"
-              >
-                {bi('在线', 'Online')} {data?.online_nodes ?? 0}/{data?.total_nodes ?? 0}
-              </Chip>
-            </div>
-            <MiniSparkline color="var(--chart-3)" values={sparkVgOut} />
-          </KPI.Content>
-          <KPI.Footer className="text-xs text-muted tabular-nums">
+        <div className="flex flex-col justify-between gap-1.5 px-4 py-3.5 tabular-nums">
+          <div className="flex items-center justify-between gap-2 text-xs text-muted">
+            <span className="inline-flex items-center gap-1.5 font-medium">
+              <Network className="size-3.5" />
+              {bi('VeloGate 出口 vs 整机网卡', 'Egress vs Host NIC')}
+            </span>
+            <span
+              className={`font-mono text-xs ${
+                (data?.online_nodes ?? 0) < (data?.total_nodes ?? 0)
+                  ? 'font-medium text-warning'
+                  : 'text-muted'
+              }`}
+            >
+              {bi('在线', 'Online')} {data?.online_nodes ?? 0}/{data?.total_nodes ?? 0}
+            </span>
+          </div>
+          <div className="text-2xl font-normal tracking-tight text-foreground">
+            {formatBytes(vgL3OutTotal)}
+          </div>
+          <div className="text-xs leading-relaxed text-muted">
             {bi('整机出站', 'Host TX')} {formatBytes(nicTxTotal)}
-            {nicTxTotal > 0 ? ` (${bi('占比', 'Share')} ${vgNicSharePct.toFixed(1)}%)` : ''} ·{' '}
-            {bi('缓存补传', 'Retries')} {totals?.retry_409_count ?? 0} · {bi('重传', 'Retrans')}{' '}
+            {nicTxTotal > 0 ? ` (${vgNicSharePct.toFixed(1)}%)` : ''} · {bi('补传', 'Retries')}{' '}
+            {totals?.retry_409_count ?? 0} · {bi('重传', 'Retrans')}{' '}
             {totals?.origin_retrans_segs ?? 0}
-          </KPI.Footer>
-        </KPI>
-      </div>
+          </div>
+        </div>
+      </section>
 
-      {/* Savings Contribution Breakdown Bar + Blended Cost Estimator */}
-      {breakdownSum > 0 ? (
-        <Card className="rounded-2xl">
-          <Card.Content className="space-y-2.5 py-3.5">
+      {/* Savings Contribution Breakdown Bar (reserved height eliminates CLS shift) */}
+      <section className="min-h-[68px] space-y-2 rounded-2xl bg-surface-secondary/25 px-4 py-3">
+        {breakdownSum > 0 ? (
+          <>
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="font-medium text-foreground">
                   {bi('流量节省构成（总原始流量', 'Savings Breakdown (Raw')}{' '}
                   {formatBytes(breakdownSum)} · {bi('累计节省', 'Saved')}{' '}
-                  <span className="text-success">{formatBytes(savedBytes)}</span>
+                  <span className="font-semibold text-success">{formatBytes(savedBytes)}</span>
                   {bi('）', ')')}
                 </span>
                 {estimatedMoneySaved !== null ? (
-                  <Chip color="success" size="sm" variant="soft">
+                  <span className="inline-flex items-center gap-1 rounded-full bg-success/12 px-2 py-0.5 font-medium text-success">
                     <Coins className="size-3" />
                     {bi(
                       `预估省 ${currencySym}${estimatedMoneySaved.toFixed(2)}`,
                       `Est. saved ${currencySym}${estimatedMoneySaved.toFixed(2)}`,
                     )}
-                    {hasPerNodePricing ? bi('（含节点独立单价）', ' (per-node)') : ''}
-                  </Chip>
+                    {hasPerNodePricing ? bi('（含节点单价）', ' (per-node)') : ''}
+                  </span>
                 ) : null}
                 <Button size="sm" variant="ghost" onPress={() => setShowPriceCalc((v) => !v)}>
                   <Coins className="size-3" />
                   {showPriceCalc
                     ? bi('收起单价', 'Hide Price')
-                    : bi('默认流量单价', 'Default Unit Price')}
+                    : bi('默认流量单价', 'Default Price')}
                 </Button>
               </div>
               <div className="flex flex-wrap items-center gap-3 text-muted tabular-nums">
@@ -446,7 +433,7 @@ export function OverviewPage() {
               </div>
             </div>
             {showPriceCalc ? (
-              <div className="flex flex-wrap items-center gap-2 rounded-xl bg-surface-secondary/40 px-3 py-2 text-xs">
+              <div className="flex flex-wrap items-center gap-2 rounded-xl bg-surface-secondary/50 px-3 py-2 text-xs">
                 <span className="text-muted">
                   {bi(
                     '默认流量单价（元/GiB；未在节点单独设价时使用）：',
@@ -455,7 +442,7 @@ export function OverviewPage() {
                 </span>
                 <Input
                   aria-label={bi('默认每 GiB 流量单价', 'Default unit price per GiB')}
-                  className="h-7 w-28"
+                  className="h-8 w-28"
                   min="0"
                   placeholder={bi('如 0.80', 'e.g. 0.09')}
                   step="0.01"
@@ -473,7 +460,7 @@ export function OverviewPage() {
                 ) : null}
               </div>
             ) : null}
-            <div className="flex h-2.5 w-full overflow-hidden rounded-full bg-surface-secondary">
+            <div className="flex h-2 w-full overflow-hidden rounded-full bg-surface-secondary">
               {breakdownSegments.map((seg) => {
                 const pct = (seg.bytes / breakdownSum) * 100;
                 return (
@@ -489,16 +476,25 @@ export function OverviewPage() {
                 );
               })}
             </div>
-          </Card.Content>
-        </Card>
-      ) : null}
+          </>
+        ) : (
+          <div className="flex h-11 items-center justify-between text-xs text-muted">
+            <span>{bi('流量节省构成', 'Savings Breakdown')}</span>
+            <span>
+              {isLoading
+                ? bi('正在计算压缩构成…', 'Calculating savings breakdown…')
+                : bi('产生流量后自动展示四段压缩构成', 'Appears once traffic is recorded')}
+            </span>
+          </div>
+        )}
+      </section>
 
-      {/* Main Multi-View Trend Chart + Per-Node Bar Chart */}
+      {/* Main Multi-View Trend Chart + Per-Node Comparison (clean surface without heavy card wall) */}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
-        <Card className="rounded-2xl lg:col-span-2">
-          <Card.Header className="flex-row flex-wrap items-start justify-between gap-3">
-            <div className="space-y-1">
-              <Card.Title className="text-base">
+        <section className="flex flex-col gap-3 rounded-2xl bg-surface-secondary/25 p-4 lg:col-span-2">
+          <div className="flex flex-wrap items-start justify-between gap-2.5">
+            <div className="space-y-0.5">
+              <h2 className="text-sm font-semibold text-foreground">
                 {chartMode === 'upload'
                   ? bi(
                       '上行流量趋势：压缩前 vs 压缩后 vs 实测出口（KiB）',
@@ -506,20 +502,43 @@ export function OverviewPage() {
                     )
                   : chartMode === 'download'
                     ? bi(
-                        '下行响应趋势：原始下行 vs 压缩后返客端 vs 源站入站（KiB）',
-                        'Download Trend: Raw vs Client Egress vs Origin Inbound (KiB)',
+                        '下行响应趋势：原始下行 vs 返客端 vs 源站入站（KiB）',
+                        'Download Trend: Raw vs Client Egress vs Origin In (KiB)',
                       )
                     : bi(
                         '链路健康趋势：缓存补传次数 vs 回源丢包重传',
                         'Link Health Trend: Cache Retries vs Origin Retransmits',
                       )}
-              </Card.Title>
-              <Card.Description>
-                {bi(
-                  '按时间窗自动统一采样（1h 按分钟 / 24h 按 5 分钟 / 7d·30d 按小时），支持多维度切换。',
-                  'Uniformly resampled per range (1h: 1m, 24h: 5m, 7d/30d: 1h) with multi-metric switching.',
+              </h2>
+              <div className="flex flex-wrap items-center gap-3 text-xs text-muted">
+                {chartMode === 'upload' ? (
+                  <>
+                    <LegendDot color="var(--chart-1)" label={bi('压缩前上行', 'Raw Upload')} />
+                    <LegendDot color="var(--chart-2)" label={bi('压缩后传输', 'Compressed')} />
+                    <LegendDot
+                      color="var(--chart-3)"
+                      label={bi('实测网络出口', 'Measured Egress')}
+                    />
+                    {showHostNic ? (
+                      <LegendDot color="var(--chart-4)" label={bi('整机网卡出口', 'Host NIC TX')} />
+                    ) : null}
+                  </>
+                ) : chartMode === 'download' ? (
+                  <>
+                    <LegendDot color="var(--chart-1)" label={bi('原始下行响应', 'Raw Download')} />
+                    <LegendDot color="var(--chart-2)" label={bi('返客户端出站', 'Client Out')} />
+                    <LegendDot color="var(--chart-4)" label={bi('源站回传入站', 'Origin In')} />
+                  </>
+                ) : (
+                  <>
+                    <LegendDot
+                      color="var(--chart-4)"
+                      label={bi('缓存补传 (409)', 'Cache Retries')}
+                    />
+                    <LegendDot color="var(--chart-5)" label={bi('丢包重传段数', 'Retransmits')} />
+                  </>
                 )}
-              </Card.Description>
+              </div>
             </div>
             <div className="flex flex-wrap items-center gap-2">
               <Segment
@@ -542,34 +561,11 @@ export function OverviewPage() {
                 </Button>
               ) : null}
             </div>
-          </Card.Header>
-          <Card.Content className="space-y-3">
-            <div className="flex flex-wrap items-center gap-3 text-xs text-muted">
-              {chartMode === 'upload' ? (
-                <>
-                  <LegendDot color="var(--chart-1)" label={bi('压缩前上行', 'Raw Upload')} />
-                  <LegendDot color="var(--chart-2)" label={bi('压缩后传输', 'Compressed')} />
-                  <LegendDot color="var(--chart-3)" label={bi('实测网络出口', 'Measured Egress')} />
-                  {showHostNic ? (
-                    <LegendDot color="var(--chart-4)" label={bi('整机网卡出口', 'Host NIC TX')} />
-                  ) : null}
-                </>
-              ) : chartMode === 'download' ? (
-                <>
-                  <LegendDot color="var(--chart-1)" label={bi('原始下行响应', 'Raw Download')} />
-                  <LegendDot color="var(--chart-2)" label={bi('返客户端出站', 'Client Out')} />
-                  <LegendDot color="var(--chart-4)" label={bi('源站回传入站', 'Origin In')} />
-                </>
-              ) : (
-                <>
-                  <LegendDot color="var(--chart-4)" label={bi('缓存补传 (409)', 'Cache Retries')} />
-                  <LegendDot color="var(--chart-5)" label={bi('丢包重传段数', 'Retransmits')} />
-                </>
-              )}
-            </div>
+          </div>
 
+          <div className="min-h-[245px]">
             {isLoading ? (
-              <div className="flex h-64 items-center justify-center text-sm text-muted">
+              <div className="flex h-[245px] items-center justify-center text-sm text-muted">
                 {bi('正在加载预聚合账单数据…', 'Loading pre-aggregated billing telemetry…')}
               </div>
             ) : chartData.length === 0 ? (
@@ -585,10 +581,10 @@ export function OverviewPage() {
                 </EmptyState.Description>
               </EmptyState>
             ) : chartMode === 'upload' ? (
-              <AreaChart data={chartData} height={260}>
+              <AreaChart data={chartData} height={245}>
                 <AreaChart.Grid vertical={false} />
-                <AreaChart.XAxis dataKey="time" minTickGap={24} tickMargin={8} />
-                <AreaChart.YAxis width={54} />
+                <AreaChart.XAxis dataKey="time" minTickGap={28} tickMargin={8} />
+                <AreaChart.YAxis tickFormatter={formatCompactAxis} width={48} />
                 <AreaChart.Area
                   dataKey="rawUpKiB"
                   fill="var(--chart-1)"
@@ -632,10 +628,10 @@ export function OverviewPage() {
                 <AreaChart.Tooltip content={<AreaChart.TooltipContent />} />
               </AreaChart>
             ) : chartMode === 'download' ? (
-              <AreaChart data={chartData} height={260}>
+              <AreaChart data={chartData} height={245}>
                 <AreaChart.Grid vertical={false} />
-                <AreaChart.XAxis dataKey="time" minTickGap={24} tickMargin={8} />
-                <AreaChart.YAxis width={54} />
+                <AreaChart.XAxis dataKey="time" minTickGap={28} tickMargin={8} />
+                <AreaChart.YAxis tickFormatter={formatCompactAxis} width={48} />
                 <AreaChart.Area
                   dataKey="rawDownKiB"
                   fill="var(--chart-1)"
@@ -667,10 +663,10 @@ export function OverviewPage() {
                 <AreaChart.Tooltip content={<AreaChart.TooltipContent />} />
               </AreaChart>
             ) : (
-              <BarChart data={chartData} height={260}>
+              <BarChart data={chartData} height={245}>
                 <BarChart.Grid vertical={false} />
-                <BarChart.XAxis dataKey="time" minTickGap={24} tickMargin={8} />
-                <BarChart.YAxis width={44} />
+                <BarChart.XAxis dataKey="time" minTickGap={28} tickMargin={8} />
+                <BarChart.YAxis tickFormatter={formatCompactAxis} width={42} />
                 <BarChart.Bar
                   dataKey="retry409"
                   fill="var(--chart-4)"
@@ -686,17 +682,19 @@ export function OverviewPage() {
                 <BarChart.Tooltip content={<BarChart.TooltipContent />} />
               </BarChart>
             )}
-          </Card.Content>
-        </Card>
+          </div>
+        </section>
 
-        <Card className="rounded-2xl">
-          <Card.Header>
-            <Card.Title className="text-base">
+        <section className="flex flex-col gap-3 rounded-2xl bg-surface-secondary/25 p-4">
+          <div className="space-y-0.5">
+            <h2 className="text-sm font-semibold text-foreground">
               {bi('各节点上行流量对比（MiB）', 'Per-Node Upload Comparison (MiB)')}
-            </Card.Title>
-            <Card.Description>{bi('压缩前 vs 压缩后', 'Raw vs Compressed')}</Card.Description>
-          </Card.Header>
-          <Card.Content>
+            </h2>
+            <p className="text-xs leading-relaxed text-muted">
+              {bi('压缩前 vs 压缩后', 'Raw vs Compressed')}
+            </p>
+          </div>
+          <div className="min-h-[245px]">
             {lbChartData.length === 0 ? (
               <EmptyState className="py-12">
                 <EmptyState.Title>{bi('暂无节点排行', 'No nodes reported yet')}</EmptyState.Title>
@@ -708,10 +706,10 @@ export function OverviewPage() {
                 </EmptyState.Description>
               </EmptyState>
             ) : (
-              <BarChart data={lbChartData} height={260}>
+              <BarChart data={lbChartData} height={245}>
                 <BarChart.Grid vertical={false} />
-                <BarChart.XAxis dataKey="name" tickMargin={8} />
-                <BarChart.YAxis width={44} />
+                <BarChart.XAxis dataKey="shortName" interval={0} tickMargin={8} />
+                <BarChart.YAxis tickFormatter={formatCompactAxis} width={46} />
                 <BarChart.Bar
                   dataKey="rawMiB"
                   fill="var(--chart-1)"
@@ -727,181 +725,135 @@ export function OverviewPage() {
                 <BarChart.Tooltip content={<BarChart.TooltipContent />} />
               </BarChart>
             )}
-          </Card.Content>
-        </Card>
+          </div>
+        </section>
       </div>
 
       {/* Node Efficiency Leaderboard Table */}
-      <Card className="rounded-2xl">
-        <Card.Header>
-          <Card.Title className="flex items-center gap-2 text-base">
-            <Server className="size-4 text-muted" />
-            {bi('各节点压缩效率排行', 'Node Compression Efficiency')}
-          </Card.Title>
-        </Card.Header>
-        <Card.Content>
-          {(data?.leaderboard ?? []).length === 0 ? (
-            <div className="py-6 text-center text-sm text-muted">
-              {bi(
-                '当前筛选范围内暂无节点上报数据。',
-                'No node telemetry reported in the selected scope.',
-              )}
-            </div>
-          ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-sm">
-                <thead>
-                  <tr className="border-b border-border text-xs text-muted">
-                    <th className="py-2.5 pr-4 font-medium">{bi('节点 / 分组', 'Node / Group')}</th>
-                    <th className="py-2.5 pr-4 font-medium">{bi('计费方式', 'Billing')}</th>
-                    <th className="py-2.5 pr-4 font-medium">{bi('状态', 'Status')}</th>
-                    <th className="py-2.5 pr-4 text-right font-medium">{bi('请求数', 'Reqs')}</th>
-                    <th className="py-2.5 pr-4 text-right font-medium">
-                      {bi('上行（原始 → 压缩后）', 'Upload (Raw → Wire)')}
-                    </th>
-                    <th className="py-2.5 pr-4 text-right font-medium">
-                      {bi('压缩比 (综合/稳态)', 'Ratio (All / Steady)')}
-                    </th>
-                    <th className="py-2.5 pr-4 text-right font-medium">
-                      {bi('下行（原始 → 返客端）', 'Download (Raw → Client)')}
-                    </th>
-                    <th className="py-2.5 pr-4 text-right font-medium">
-                      {bi('实测出口 / 整机网卡', 'Egress / Host TX')}
-                    </th>
-                    <th className="py-2.5 text-right font-medium">
-                      {bi('补传 / 重传', 'Retries / Retrans')}
-                    </th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-border/60 tabular-nums">
-                  {(data?.leaderboard ?? []).map((row) => {
-                    const rowPrice =
-                      typeof row.unit_price_per_gib === 'number' && row.unit_price_per_gib > 0
-                        ? row.unit_price_per_gib
-                        : defaultUnitPrice;
-                    const rowSaved = Math.max(
-                      0,
-                      row.raw_up_bytes +
-                        row.raw_down_bytes -
-                        (row.wire_up_bytes + row.wire_down_bytes),
-                    );
-                    const rowSavedMoney =
-                      rowPrice !== null ? (rowSaved / (1024 * 1024 * 1024)) * rowPrice : null;
-                    return (
-                      <tr key={row.node_id} className="hover:bg-surface-secondary/40">
-                        <td className="py-3 pr-4">
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <span className="font-medium text-foreground">{nodeLabel(row)}</span>
-                            {row.group_name ? (
-                              <Chip color="accent" size="sm" variant="soft">
-                                {row.group_name}
-                              </Chip>
-                            ) : null}
-                          </div>
-                          {row.display_name && row.display_name !== row.name ? (
-                            <div className="font-mono text-[11px] text-muted">{row.name}</div>
-                          ) : null}
-                        </td>
-                        <td className="py-3 pr-4">
-                          <Chip
-                            color={row.billing_mode === 'bidirectional' ? 'accent' : 'default'}
-                            size="sm"
-                            variant="soft"
-                          >
-                            {row.billing_mode === 'bidirectional'
-                              ? bi('双向计费', 'Bidirectional')
-                              : bi('仅出站计费', 'Out-Only')}
-                          </Chip>
-                        </td>
-                        <td className="py-3 pr-4">
-                          <StatusChip status={row.status} />
-                        </td>
-                        <td className="py-3 pr-4 text-right">{row.req_count.toLocaleString()}</td>
-                        <td className="py-3 pr-4 text-right text-muted">
-                          {formatBytes(row.raw_up_bytes)} →{' '}
-                          <span className="font-medium text-foreground">
-                            {formatBytes(row.wire_up_bytes)}
-                          </span>
-                          {rowSavedMoney !== null && rowSavedMoney > 0 ? (
-                            <div className="text-[11px] text-success">
-                              {bi('省 ', 'Saved ')}
-                              {currencySym}
-                              {rowSavedMoney.toFixed(2)}
-                            </div>
-                          ) : null}
-                        </td>
-                        <td className="py-3 pr-4 text-right font-semibold text-success">
-                          {formatRatio(row.raw_up_bytes, row.wire_up_bytes)}
-                          {row.steady_raw_up_bytes > 0 && row.steady_wire_up_bytes > 0 ? (
-                            <span className="ml-1 text-xs font-normal text-muted">
-                              / {formatRatio(row.steady_raw_up_bytes, row.steady_wire_up_bytes)}
+      <section className="space-y-3 border-t border-border/60 pt-4">
+        <h2 className="flex items-center gap-2 text-sm font-semibold text-foreground">
+          <Server className="size-4 text-muted" />
+          {bi('各节点压缩效率排行', 'Node Compression Efficiency')}
+        </h2>
+        {(data?.leaderboard ?? []).length === 0 ? (
+          <div className="py-6 text-center text-sm text-muted">
+            {bi(
+              '当前筛选范围内暂无节点上报数据。',
+              'No node telemetry reported in the selected scope.',
+            )}
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-sm">
+              <thead>
+                <tr className="border-b border-border text-xs text-muted">
+                  <th className="py-2.5 pr-4 font-medium">{bi('节点 / 分组', 'Node / Group')}</th>
+                  <th className="py-2.5 pr-4 font-medium">{bi('计费方式', 'Billing')}</th>
+                  <th className="py-2.5 pr-4 font-medium">{bi('状态', 'Status')}</th>
+                  <th className="py-2.5 pr-4 text-right font-medium">{bi('请求数', 'Reqs')}</th>
+                  <th className="py-2.5 pr-4 text-right font-medium">
+                    {bi('上行（原始 → 压缩后）', 'Upload (Raw → Wire)')}
+                  </th>
+                  <th className="py-2.5 pr-4 text-right font-medium">
+                    {bi('压缩比 (综合/稳态)', 'Ratio (All / Steady)')}
+                  </th>
+                  <th className="py-2.5 pr-4 text-right font-medium">
+                    {bi('下行（原始 → 返客端）', 'Download (Raw → Client)')}
+                  </th>
+                  <th className="py-2.5 pr-4 text-right font-medium">
+                    {bi('实测出口 / 整机网卡', 'Egress / Host TX')}
+                  </th>
+                  <th className="py-2.5 text-right font-medium">
+                    {bi('补传 / 重传', 'Retries / Retrans')}
+                  </th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-border/60 tabular-nums">
+                {(data?.leaderboard ?? []).map((row) => {
+                  const rowPrice =
+                    typeof row.unit_price_per_gib === 'number' && row.unit_price_per_gib > 0
+                      ? row.unit_price_per_gib
+                      : defaultUnitPrice;
+                  const rowSaved = Math.max(
+                    0,
+                    row.raw_up_bytes +
+                      row.raw_down_bytes -
+                      (row.wire_up_bytes + row.wire_down_bytes),
+                  );
+                  const rowSavedMoney =
+                    rowPrice !== null ? (rowSaved / (1024 * 1024 * 1024)) * rowPrice : null;
+                  return (
+                    <tr key={row.node_id} className="hover:bg-surface-secondary/40">
+                      <td className="py-3 pr-4">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-medium text-foreground">{nodeLabel(row)}</span>
+                          {row.group_name ? (
+                            <span className="rounded-md bg-surface-secondary px-1.5 py-0.5 text-[11px] text-muted">
+                              {row.group_name}
                             </span>
                           ) : null}
-                        </td>
-                        <td className="py-3 pr-4 text-right text-muted">
-                          {formatBytes(row.raw_down_bytes)} →{' '}
-                          <span className="font-medium text-foreground">
-                            {formatBytes(row.client_out_bytes || row.wire_down_bytes)}
+                        </div>
+                        {row.display_name && row.display_name !== row.name ? (
+                          <div className="font-mono text-[11px] text-muted">{row.name}</div>
+                        ) : null}
+                      </td>
+                      <td className="py-3 pr-4 text-xs text-muted">
+                        {row.billing_mode === 'bidirectional'
+                          ? bi('双向计费', 'Bidirectional')
+                          : bi('仅出站计费', 'Out-Only')}
+                      </td>
+                      <td className="py-3 pr-4">
+                        <StatusChip status={row.status} />
+                      </td>
+                      <td className="py-3 pr-4 text-right">{row.req_count.toLocaleString()}</td>
+                      <td className="py-3 pr-4 text-right text-muted">
+                        {formatBytes(row.raw_up_bytes)} →{' '}
+                        <span className="font-medium text-foreground">
+                          {formatBytes(row.wire_up_bytes)}
+                        </span>
+                        {rowSavedMoney !== null && rowSavedMoney > 0 ? (
+                          <div className="text-[11px] text-success">
+                            {bi('省 ', 'Saved ')}
+                            {currencySym}
+                            {rowSavedMoney.toFixed(2)}
+                          </div>
+                        ) : null}
+                      </td>
+                      <td className="py-3 pr-4 text-right font-semibold text-success">
+                        {formatRatio(row.raw_up_bytes, row.wire_up_bytes)}
+                        {row.steady_raw_up_bytes > 0 && row.steady_wire_up_bytes > 0 ? (
+                          <span className="ml-1 text-xs font-normal text-muted">
+                            / {formatRatio(row.steady_raw_up_bytes, row.steady_wire_up_bytes)}
                           </span>
-                        </td>
-                        <td className="py-3 pr-4 text-right">
-                          <span className="font-medium text-foreground">
-                            {formatBytes(row.origin_l3_out_est_bytes + row.client_out_bytes)}
-                          </span>
-                          <span className="text-xs text-muted">
-                            {' '}
-                            / {formatBytes(row.nic_tx_bytes)}
-                          </span>
-                        </td>
-                        <td className="py-3 text-right text-muted">
-                          {row.retry_409_count} / {row.origin_retrans_segs}
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </Card.Content>
-      </Card>
+                        ) : null}
+                      </td>
+                      <td className="py-3 pr-4 text-right text-muted">
+                        {formatBytes(row.raw_down_bytes)} →{' '}
+                        <span className="font-medium text-foreground">
+                          {formatBytes(row.client_out_bytes || row.wire_down_bytes)}
+                        </span>
+                      </td>
+                      <td className="py-3 pr-4 text-right">
+                        <span className="font-medium text-foreground">
+                          {formatBytes(row.origin_l3_out_est_bytes + row.client_out_bytes)}
+                        </span>
+                        <span className="text-xs text-muted">
+                          {' '}
+                          / {formatBytes(row.nic_tx_bytes)}
+                        </span>
+                      </td>
+                      <td className="py-3 text-right text-muted">
+                        {row.retry_409_count} / {row.origin_retrans_segs}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
     </div>
-  );
-}
-
-function MiniSparkline({ values, color }: { values: number[]; color: string }) {
-  if (values.length < 2) {
-    return <div className="h-7 w-full rounded-md bg-surface-secondary/40" />;
-  }
-  const max = Math.max(...values, 1);
-  const min = Math.min(...values, 0);
-  const span = Math.max(max - min, 0.0001);
-  const w = 180;
-  const h = 28;
-  const pts = values.map((v, i) => {
-    const x = (i / (values.length - 1)) * w;
-    const y = h - 3 - ((v - min) / span) * (h - 6);
-    return `${x.toFixed(1)},${y.toFixed(1)}`;
-  });
-  const line = pts.join(' ');
-  const area = `0,${h} ${line} ${w},${h}`;
-  return (
-    <svg
-      aria-hidden="true"
-      className="h-7 w-full overflow-visible"
-      preserveAspectRatio="none"
-      viewBox={`0 0 ${w} ${h}`}
-    >
-      <polygon fill={color} fillOpacity={0.14} points={area} />
-      <polyline
-        fill="none"
-        points={line}
-        stroke={color}
-        strokeLinecap="round"
-        strokeLinejoin="round"
-        strokeWidth={1.8}
-      />
-    </svg>
   );
 }
 
@@ -916,11 +868,15 @@ function LegendDot({ color, label }: { color: string; label: string }) {
 
 export function StatusChip({ status }: { status: string }) {
   const { bi } = useI18n();
-  const map: Record<
-    string,
-    { label: string; color: 'success' | 'warning' | 'danger' | 'default' }
-  > = {
-    online: { label: bi('在线', 'Online'), color: 'success' },
+  if (status === 'online') {
+    return (
+      <span className="inline-flex items-center gap-1.5 text-xs font-medium text-foreground">
+        <span className="size-1.5 rounded-full bg-success" />
+        {bi('在线', 'Online')}
+      </span>
+    );
+  }
+  const map: Record<string, { label: string; color: 'warning' | 'danger' | 'default' }> = {
     bypass: { label: bi('直通透传', 'Bypass'), color: 'warning' },
     draining: { label: bi('维护停流', 'Draining'), color: 'warning' },
     offline: { label: bi('离线', 'Offline'), color: 'danger' },

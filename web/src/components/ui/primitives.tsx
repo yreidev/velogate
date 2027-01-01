@@ -183,7 +183,11 @@ function EmptyStateDescription({
   className?: string;
   children: ReactNode;
 }) {
-  return <p className={twMerge('mt-1 max-w-md text-xs text-muted', className)}>{children}</p>;
+  return (
+    <p className={twMerge('mt-1 max-w-md text-xs leading-relaxed text-muted', className)}>
+      {children}
+    </p>
+  );
 }
 
 export const EmptyState = Object.assign(EmptyStateRoot, {

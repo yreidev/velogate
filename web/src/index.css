@@ -9,6 +9,33 @@
   font-family:
     "Inter", "PingFang SC", "Noto Sans SC", ui-sans-serif, system-ui,
     -apple-system, BlinkMacSystemFont, sans-serif;
+  /* Accessible accent (white button text >= 5.0:1 across both light & dark themes) */
+  --accent: oklch(0.51 0.21 255);
+  --accent-foreground: oklch(0.99 0 0);
+  --chart-1: oklch(0.56 0.2 252);
+  --chart-2: oklch(0.56 0.17 160);
+  --chart-3: oklch(0.65 0.16 68);
+  --chart-4: oklch(0.56 0.2 305);
+  --chart-5: oklch(0.58 0.21 25);
+}
+
+/* Light theme: bright breathable canvas & WCAG AA (>= 4.5:1) semantic foregrounds */
+:root:not(.dark),
+[data-theme="light"] {
+  --background: oklch(0.988 0.002 255);
+  --surface: oklch(1 0 0);
+  --surface-secondary: oklch(0.955 0.004 255);
+  --muted: oklch(0.45 0.015 255);
+  --success: oklch(0.44 0.15 155);
+  --warning: oklch(0.5 0.15 62);
+  --danger: oklch(0.5 0.21 25);
+}
+
+/* Dark theme: balanced chroma with comfortable contrast */
+.dark,
+[data-theme="dark"] {
+  --accent: oklch(0.53 0.21 255);
+  --accent-foreground: oklch(0.99 0 0);
   --chart-1: oklch(0.66 0.19 252);
   --chart-2: oklch(0.69 0.17 162);
   --chart-3: oklch(0.75 0.16 68);
@@ -27,6 +54,33 @@ body {
   background-color: var(--background);
   color: var(--foreground);
   -webkit-font-smoothing: antialiased;
+}
+
+/* Shared readable leading on multi-line card footers & descriptions */
+.card__footer,
+.card__description {
+  line-height: 1.5;
+}
+
+/* Slimmer 4px progress bar tracks instead of chunky 8px defaults */
+.progress-bar,
+.progress-bar__track {
+  height: 4px !important;
+  min-height: 4px !important;
+}
+
+/* Consistent crisp rounded-xl radius on HeroUI buttons across all pages */
+.button {
+  border-radius: 0.75rem;
+}
+
+/* Prevent iOS Safari auto-zoom on form controls in mobile viewports (< 640px) */
+@media (max-width: 639px) {
+  input:not([type="checkbox"]):not([type="radio"]),
+  select,
+  textarea {
+    font-size: max(1rem, 1em) !important;
+  }
 }
 
 /* Native <dialog> modal scroll containment (Modern Web Guidance) */

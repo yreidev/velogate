@@ -7,6 +7,7 @@ import {
   formatRatio,
   formatTimeShort,
   type LiveTraceSample,
+  type NodeStatus,
 } from '../../lib/api';
 import { useI18n } from '../../lib/i18n';
 import { type ColumnId, formatDuration } from './types';
@@ -79,6 +80,7 @@ interface LiveTraceTableProps {
   samplesTotal: number;
   filtered: LiveTraceSample[];
   backfillLimit: number;
+  selectedNodeStatus?: NodeStatus;
   visibleCols: Record<ColumnId, boolean>;
   selectedReqId: string | null;
   onSelectSample: (sample: LiveTraceSample) => void;
@@ -88,11 +90,13 @@ export function LiveTraceTable({
   samplesTotal,
   filtered,
   backfillLimit,
+  selectedNodeStatus,
   visibleCols,
   selectedReqId,
   onSelectSample,
 }: LiveTraceTableProps) {
   const { bi } = useI18n();
+  const isNodeOffline = selectedNodeStatus === 'offline';
   return (
     <Card className="rounded-2xl">
       <Card.Header className="flex-row flex-wrap items-center justify-between gap-2">
@@ -109,13 +113,15 @@ export function LiveTraceTable({
           )}
         </span>
       </Card.Header>
-      <Card.Content>
+      <Card.Content className="min-h-[420px]">
         {filtered.length === 0 ? (
           <EmptyState className="py-16">
             <EmptyState.Title>
               {samplesTotal > 0
                 ? bi('没有符合筛选条件的请求', 'No requests match active filters')
-                : bi('等待实时请求…', 'Waiting for live requests…')}
+                : isNodeOffline
+                  ? bi('当前节点已离线', 'Selected node is offline')
+                  : bi('等待实时请求…', 'Waiting for live requests…')}
             </EmptyState.Title>
             <EmptyState.Description>
               {samplesTotal > 0
@@ -123,10 +129,15 @@ export function LiveTraceTable({
                     '尝试调整顶部快捷筛选胶囊或清除搜索关键词。',
                     'Adjust the quick filter pills above or clear your search query.',
                   )
-                : bi(
-                    `发往该 Edge 节点的新请求会即时呈现（当前按需回放本地环形缓冲最近 ${backfillLimit} 条）。`,
-                    `Incoming requests to this Edge node appear in real time (replaying last ${backfillLimit} ring-buffer samples on demand).`,
-                  )}
+                : isNodeOffline
+                  ? bi(
+                      '该节点目前未连接到控制面，已暂停实时请求推流；请切换至在线节点，或等待该节点恢复上线后自动续传。',
+                      'This node is currently disconnected from the control plane. Switch to an online node or wait for it to reconnect.',
+                    )
+                  : bi(
+                      `发往该 Edge 节点的新请求会即时呈现（当前按需回放本地环形缓冲最近 ${backfillLimit} 条）。`,
+                      `Incoming requests to this Edge node appear in real time (replaying last ${backfillLimit} ring-buffer samples on demand).`,
+                    )}
             </EmptyState.Description>
           </EmptyState>
         ) : (

@@ -67,7 +67,7 @@ const CHART_WRAPPER_CLASS =
 
 function AreaChartRoot<T extends object>({
   data,
-  height = 260,
+  height = 250,
   className,
   children,
 }: {
@@ -79,7 +79,7 @@ function AreaChartRoot<T extends object>({
   return (
     <div className={twMerge(CHART_WRAPPER_CLASS, className)} style={{ height }}>
       <ResponsiveContainer height="100%" width="100%">
-        <RechartsAreaChart data={data} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
+        <RechartsAreaChart data={data} margin={{ top: 8, right: 12, left: 6, bottom: 4 }}>
           {children}
         </RechartsAreaChart>
       </ResponsiveContainer>
@@ -98,7 +98,7 @@ export const AreaChart = Object.assign(AreaChartRoot, {
 
 function BarChartRoot<T extends object>({
   data,
-  height = 260,
+  height = 250,
   className,
   children,
 }: {
@@ -110,7 +110,7 @@ function BarChartRoot<T extends object>({
   return (
     <div className={twMerge(CHART_WRAPPER_CLASS, className)} style={{ height }}>
       <ResponsiveContainer height="100%" width="100%">
-        <RechartsBarChart data={data} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
+        <RechartsBarChart data={data} margin={{ top: 8, right: 12, left: 6, bottom: 4 }}>
           {children}
         </RechartsBarChart>
       </ResponsiveContainer>

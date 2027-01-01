@@ -68,6 +68,7 @@ export function LiveInspectorPage() {
   }, [nodes]);
 
   const effectiveNodeId = selectedNodeId || nodes[0]?.id || '';
+  const selectedNodeStatus = nodes.find((n) => n.id === effectiveNodeId)?.status;
 
   const { data: anomaliesData } = useQuery({
     queryKey: ['anomalies', effectiveNodeId],
@@ -300,6 +301,7 @@ export function LiveInspectorPage() {
         paused={paused}
         pillCounts={pillCounts}
         searchQuery={searchQuery}
+        selectedNodeStatus={selectedNodeStatus}
         showColPicker={showColPicker}
         sortBy={sortBy}
         viewMode={viewMode}
@@ -338,6 +340,7 @@ export function LiveInspectorPage() {
           backfillLimit={backfillLimit}
           filtered={filtered}
           samplesTotal={samples.length}
+          selectedNodeStatus={selectedNodeStatus}
           selectedReqId={drawerSample?.req_id ?? null}
           visibleCols={visibleCols}
           onSelectSample={(item) => {

@@ -11,10 +11,11 @@ import {
   RotateCcw,
   SlidersHorizontal,
   Trash2,
+  WifiOff,
   X,
 } from 'lucide-react';
 import { Segment } from '../../components/ui';
-import type { NodeRecord } from '../../lib/api';
+import type { NodeRecord, NodeStatus } from '../../lib/api';
 import { useI18n } from '../../lib/i18n';
 import {
   ALL_COLUMNS,
@@ -30,6 +31,7 @@ import {
 interface FilterToolbarProps {
   nodes: NodeRecord[];
   effectiveNodeId: string;
+  selectedNodeStatus?: NodeStatus;
   viewMode: 'live' | 'anomalies';
   backfillLimit: number;
   wsConnected: boolean;
@@ -63,6 +65,7 @@ interface FilterToolbarProps {
 export function FilterToolbar({
   nodes,
   effectiveNodeId,
+  selectedNodeStatus,
   viewMode,
   backfillLimit,
   wsConnected,
@@ -111,7 +114,7 @@ export function FilterToolbar({
 
           <select
             aria-label={bi('选择目标边缘节点', 'Select target edge node')}
-            className="h-8 rounded-lg border border-border bg-surface px-2.5 text-xs text-foreground"
+            className="h-8 rounded-lg border border-border bg-surface px-2.5 text-base text-foreground sm:text-xs"
             value={effectiveNodeId}
             onChange={(e) => onSelectNode(e.target.value)}
           >
@@ -130,7 +133,7 @@ export function FilterToolbar({
             <>
               <select
                 aria-label={bi('按需拉取历史条数', 'On-demand replay count')}
-                className="h-8 rounded-lg border border-border bg-surface px-2.5 text-xs text-foreground"
+                className="h-8 rounded-lg border border-border bg-surface px-2.5 text-base text-foreground sm:text-xs"
                 title={bi(
                   '从边缘节点本地 5,000 条环形缓冲按需回放，离开页面自动停止推送不消耗额外流量',
                   'Replays on demand from the edge node local 5,000-entry ring buffer; stops streaming immediately when closed',
@@ -144,12 +147,19 @@ export function FilterToolbar({
                 <option value={2000}>{bi('回放最近 2000 条', 'Replay 2000')}</option>
               </select>
 
-              <Chip color={wsConnected ? 'success' : 'default'} size="sm" variant="soft">
-                <Radio className="size-3" />
-                {wsConnected
-                  ? bi('实时接收中 · 离页自动停推', 'Live · Auto-Stop')
-                  : bi('未连接', 'Disconnected')}
-              </Chip>
+              {selectedNodeStatus === 'offline' ? (
+                <Chip color="warning" size="sm" variant="soft">
+                  <WifiOff className="size-3" />
+                  {bi('节点已离线 · 暂停推流', 'Node Offline · Paused')}
+                </Chip>
+              ) : (
+                <Chip color={wsConnected ? 'success' : 'default'} size="sm" variant="soft">
+                  <Radio className="size-3" />
+                  {wsConnected
+                    ? bi('实时接收中 · 离页自动停推', 'Live · Auto-Stop')
+                    : bi('未连接', 'Disconnected')}
+                </Chip>
+              )}
             </>
           ) : null}
         </div>
@@ -172,7 +182,7 @@ export function FilterToolbar({
 
             <select
               aria-label={bi('排序方式', 'Sort order')}
-              className="h-8 rounded-lg border border-border bg-surface px-2.5 text-xs text-foreground"
+              className="h-8 rounded-lg border border-border bg-surface px-2.5 text-base text-foreground sm:text-xs"
               value={sortBy}
               onChange={(e) => onSortChange(e.target.value as SortKey)}
             >

@@ -429,19 +429,17 @@ export function NodesPage() {
   const renderUpgradeBadge = (node: NodeRecord) => {
     const ver = node.runtime_stats.version;
     if (!ver) {
-      return (
-        <Chip color="default" size="sm" variant="soft">
-          {bi('旧版 (<0.3.0)', 'Legacy (<0.3.0)')}
-        </Chip>
-      );
+      return <span className="font-mono text-xs text-muted">{bi('旧版 (<0.3.0)', 'Legacy')}</span>;
     }
     const outdated = Boolean(latestVersion && compareSemver(ver, latestVersion) < 0);
-    return (
-      <Chip color={outdated ? 'warning' : 'success'} size="sm" variant="soft">
-        v{ver}
-        {outdated ? ` → ${latestVersion}` : ''}
-      </Chip>
-    );
+    if (outdated) {
+      return (
+        <span className="font-mono text-xs font-medium text-warning">
+          v{ver} → {latestVersion}
+        </span>
+      );
+    }
+    return <span className="font-mono text-xs text-muted">v{ver}</span>;
   };
 
   const otaEnableCmd = (role: 'edge' | 'origin') =>
@@ -462,163 +460,229 @@ export function NodesPage() {
         </div>
       ) : null}
 
-      {/* Top Version & Zero-SSH Fleet Upgrade Control Bar */}
-      <Card className="rounded-2xl border border-accent/25">
-        <Card.Content className="space-y-3 py-4">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="space-y-1">
-              <div className="flex flex-wrap items-center gap-2">
-                <Sparkles className="size-4 text-accent" />
-                <span className="text-sm font-semibold text-foreground">
-                  {bi('版本管理与零 SSH 远程升级中心', 'Version Control & Zero-SSH Fleet Updates')}
-                </span>
-                {panelVersion ? (
-                  <Chip color={panelHasUpdate ? 'warning' : 'success'} size="sm" variant="soft">
-                    {bi('源站与控制台', 'Origin & Console')} v{panelVersion}
-                  </Chip>
-                ) : null}
-                {relData?.panel_arch ? (
-                  <span className="font-mono text-xs text-muted">
-                    {relData.panel_arch} · {relData.panel_libc}
-                  </span>
-                ) : null}
-                {latestVersion ? (
-                  <a
-                    className="inline-flex items-center gap-1 rounded-full bg-surface-secondary px-2.5 py-0.5 text-xs font-medium text-foreground transition-colors hover:text-accent"
-                    href={relData?.latest?.html_url}
-                    rel="noreferrer"
-                    target="_blank"
-                  >
-                    {bi('最新正式版', 'Latest')} {latestVersion}
-                    <ExternalLink className="size-3" />
-                  </a>
-                ) : null}
-              </div>
-              <p className="text-xs text-muted">
-                {bi(
-                  '升级由本机最小特权服务执行：固定官方源下载 → 强制 SHA-256 核验 → 预检兼容性 → 前置 A/B 零中断切槽（异常自动回滚上一版）。推荐先升源站，再升前置。',
-                  'Handled by a local minimal-privilege updater: pinned release source → mandatory SHA-256 check → runtime preflight → zero-downtime Edge A/B switch with auto-rollback. Upgrade Origin first, then Edge nodes.',
-                )}
-              </p>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2">
-              <Button
-                isDisabled={forceCheckMut.isPending || checkingRelease}
-                size="sm"
-                variant="secondary"
-                onPress={() => forceCheckMut.mutate()}
+      {/* Compact Version & Zero-SSH Fleet Upgrade Bar */}
+      <section className="space-y-2.5 rounded-2xl bg-surface-secondary/35 px-4 py-3">
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
+          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs">
+            <span className="inline-flex items-center gap-1.5 font-semibold text-foreground">
+              <Sparkles className="size-3.5 text-accent" />
+              {bi('源站与控制台', 'Origin & Console')}
+            </span>
+            {panelVersion ? (
+              panelHasUpdate ? (
+                <Chip color="warning" size="sm" variant="soft">
+                  v{panelVersion} → {latestVersion}
+                </Chip>
+              ) : (
+                <span className="font-mono text-muted">v{panelVersion}</span>
+              )
+            ) : null}
+            {relData?.panel_arch ? (
+              <span className="font-mono text-muted">
+                {relData.panel_arch}/{relData.panel_libc}
+              </span>
+            ) : null}
+            {latestVersion ? (
+              <a
+                className="inline-flex items-center gap-1 text-muted underline-offset-2 transition-colors hover:text-accent hover:underline"
+                href={relData?.latest?.html_url}
+                rel="noreferrer"
+                target="_blank"
               >
-                <RefreshCw
-                  className={`size-3.5 ${forceCheckMut.isPending || checkingRelease ? 'animate-spin' : ''}`}
-                />
-                {bi('检查更新', 'Check Updates')}
-              </Button>
-
-              {relData?.panel_updater_ready && latestVersion ? (
-                <>
-                  <Button
-                    isDisabled={
-                      upgradeSystemMut.isPending || isUpgradeActive(relData.panel_upgrade_status)
-                    }
-                    size="sm"
-                    variant={panelHasUpdate ? 'primary' : 'secondary'}
-                    onPress={() =>
-                      setPendingConfirm({
-                        title: bi(
-                          `升级源站与控制台至 ${latestVersion}`,
-                          `Upgrade Origin & Console to ${latestVersion}`,
-                        ),
-                        description: bi(
-                          `源站主机将下载 ${latestVersion} 并验证 SHA-256 后平滑重启（约中断 1 秒，前置 QUIC 隧道会自动无感重连）。如启动失败将自动回滚至上一版本。`,
-                          `Downloads ${latestVersion}, verifies SHA-256, and gracefully restarts Origin & Console (Edge QUIC tunnels auto-reconnect with zero client errors). Automatically rolls back if health check fails.`,
-                        ),
-                        confirmLabel: bi(`升级源站至 ${latestVersion}`, `Upgrade Origin`),
-                        run: () => upgradeSystemMut.mutate(latestVersion),
-                      })
-                    }
-                  >
-                    <ArrowUpCircle className="size-3.5" />
-                    {panelHasUpdate
-                      ? bi(`升级源站至 ${latestVersion}`, `Upgrade Origin → ${latestVersion}`)
-                      : bi('重装 / 校验源站', 'Re-Verify Origin')}
-                  </Button>
-                  <Button
-                    isDisabled={rollbackSystemMut.isPending}
-                    size="sm"
-                    variant="tertiary"
-                    onPress={() =>
-                      setPendingConfirm({
-                        title: bi('回滚源站与控制台至上一版本', 'Rollback Origin & Console'),
-                        description: bi(
-                          '将把源站主机 /usr/local/bin/velogate 恢复为升级前的 .prev 备份并平滑重启。',
-                          'Restores the previous .prev binary backup on the Origin/Console host and restarts gracefully.',
-                        ),
-                        confirmLabel: bi('确认回滚源站', 'Rollback Origin'),
-                        danger: true,
-                        run: () => rollbackSystemMut.mutate(),
-                      })
-                    }
-                  >
-                    <RotateCcw className="size-3.5" />
-                    {bi('回滚源站', 'Rollback Origin')}
-                  </Button>
-                </>
-              ) : relData && !relData.panel_updater_ready ? (
-                <Button
-                  size="sm"
-                  variant="tertiary"
-                  onPress={() => copyText('origin-ota-init', otaEnableCmd('origin'))}
-                >
-                  {copiedKey === 'origin-ota-init' ? (
-                    <Check className="size-3.5 text-success" />
-                  ) : (
-                    <Wrench className="size-3.5" />
-                  )}
-                  {copiedKey === 'origin-ota-init'
-                    ? bi('已复制源站启用命令', 'Copied Origin OTA Setup')
-                    : bi('复制源站 OTA 启用命令', 'Copy Origin OTA Setup')}
-                </Button>
-              ) : null}
-
-              {outdatedReadyEdges.length > 0 ? (
-                <Button
-                  isDisabled={upgradeNodeMut.isPending}
-                  size="sm"
-                  variant="primary"
-                  onPress={triggerUpgradeAllEdges}
-                >
-                  <ArrowUpCircle className="size-3.5" />
-                  {bi(
-                    `一键升级 ${outdatedReadyEdges.length} 台过旧前置`,
-                    `Upgrade ${outdatedReadyEdges.length} Outdated Edge`,
-                  )}
-                </Button>
-              ) : null}
-            </div>
+                {bi('最新正式版', 'Latest')} {latestVersion}
+                <ExternalLink className="size-3" />
+              </a>
+            ) : null}
           </div>
 
-          {relData?.panel_upgrade_status && relData.panel_upgrade_status.phase !== 'idle' ? (
-            <UpgradeStatusStrip
-              label={bi('源站与控制台升级进度', 'Origin & Console Upgrade')}
-              status={relData.panel_upgrade_status}
-            />
-          ) : null}
-        </Card.Content>
-      </Card>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              isDisabled={forceCheckMut.isPending || checkingRelease}
+              size="sm"
+              variant="secondary"
+              onPress={() => forceCheckMut.mutate()}
+            >
+              <RefreshCw
+                className={`size-3.5 ${forceCheckMut.isPending || checkingRelease ? 'animate-spin' : ''}`}
+              />
+              {bi('检查更新', 'Check Updates')}
+            </Button>
 
-      {/* Toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <p className="text-sm text-muted">
-          {bi(
-            '管理前置加速节点的在线状态、内存与缓存占用，并支持免 SSH 一键无中断升级、直通透传或维护停流。',
-            'Monitor Edge node health, memory, and cache utilization; trigger zero-SSH A/B upgrades, bypass, or maintenance drain.',
-          )}
-        </p>
+            {relData?.panel_updater_ready && latestVersion ? (
+              <>
+                <Button
+                  isDisabled={
+                    upgradeSystemMut.isPending || isUpgradeActive(relData.panel_upgrade_status)
+                  }
+                  size="sm"
+                  variant={panelHasUpdate ? 'primary' : 'secondary'}
+                  onPress={() =>
+                    setPendingConfirm({
+                      title: bi(
+                        `升级源站与控制台至 ${latestVersion}`,
+                        `Upgrade Origin & Console to ${latestVersion}`,
+                      ),
+                      description: bi(
+                        `源站主机将下载 ${latestVersion} 并验证 SHA-256 后平滑重启（约中断 1 秒，前置 QUIC 隧道会自动无感重连）。如启动失败将自动回滚至上一版本。`,
+                        `Downloads ${latestVersion}, verifies SHA-256, and gracefully restarts Origin & Console (Edge QUIC tunnels auto-reconnect with zero client errors). Automatically rolls back if health check fails.`,
+                      ),
+                      confirmLabel: bi(`升级源站至 ${latestVersion}`, `Upgrade Origin`),
+                      run: () => upgradeSystemMut.mutate(latestVersion),
+                    })
+                  }
+                >
+                  <ArrowUpCircle className="size-3.5" />
+                  {panelHasUpdate
+                    ? bi(`升级源站至 ${latestVersion}`, `Upgrade Origin → ${latestVersion}`)
+                    : bi('重装 / 校验源站', 'Re-Verify Origin')}
+                </Button>
+                <Button
+                  isDisabled={rollbackSystemMut.isPending}
+                  size="sm"
+                  variant="tertiary"
+                  onPress={() =>
+                    setPendingConfirm({
+                      title: bi('回滚源站与控制台至上一版本', 'Rollback Origin & Console'),
+                      description: bi(
+                        '将把源站主机 /usr/local/bin/velogate 恢复为升级前的 .prev 备份并平滑重启。',
+                        'Restores the previous .prev binary backup on the Origin/Console host and restarts gracefully.',
+                      ),
+                      confirmLabel: bi('确认回滚源站', 'Rollback Origin'),
+                      danger: true,
+                      run: () => rollbackSystemMut.mutate(),
+                    })
+                  }
+                >
+                  <RotateCcw className="size-3.5" />
+                  {bi('回滚源站', 'Rollback Origin')}
+                </Button>
+              </>
+            ) : relData && !relData.panel_updater_ready ? (
+              <Button
+                size="sm"
+                variant="tertiary"
+                onPress={() => copyText('origin-ota-init', otaEnableCmd('origin'))}
+              >
+                {copiedKey === 'origin-ota-init' ? (
+                  <Check className="size-3.5 text-success" />
+                ) : (
+                  <Wrench className="size-3.5" />
+                )}
+                {copiedKey === 'origin-ota-init'
+                  ? bi('已复制源站启用命令', 'Copied Origin OTA Setup')
+                  : bi('启用源站 OTA', 'Enable Origin OTA')}
+              </Button>
+            ) : null}
+
+            {outdatedReadyEdges.length > 0 ? (
+              <Button
+                isDisabled={upgradeNodeMut.isPending}
+                size="sm"
+                variant="primary"
+                onPress={triggerUpgradeAllEdges}
+              >
+                <ArrowUpCircle className="size-3.5" />
+                {bi(
+                  `一键升级 ${outdatedReadyEdges.length} 台过旧前置`,
+                  `Upgrade ${outdatedReadyEdges.length} Outdated Edge`,
+                )}
+              </Button>
+            ) : null}
+          </div>
+        </div>
+
+        {relData?.panel_upgrade_status && relData.panel_upgrade_status.phase !== 'idle' ? (
+          <UpgradeStatusStrip
+            label={bi('源站与控制台升级进度', 'Origin & Console Upgrade')}
+            status={relData.panel_upgrade_status}
+          />
+        ) : null}
+      </section>
+
+      {/* Unified Group & Action Toolbar (no redundant subtitle paragraph) */}
+      <div className="flex flex-wrap items-center justify-between gap-2.5">
+        <div className="flex flex-wrap items-center gap-1.5">
+          {nodes.length > 0 ? (
+            <>
+              <span className="inline-flex items-center gap-1 pr-1 text-xs text-muted">
+                <FolderKanban className="size-3.5" />
+                {bi('分组:', 'Groups:')}
+              </span>
+              <button
+                className={`rounded-full px-2.5 py-1 text-xs transition-colors ${
+                  groupFilter === 'all'
+                    ? 'bg-accent font-medium text-white'
+                    : 'bg-surface-secondary/70 text-muted hover:text-foreground'
+                }`}
+                type="button"
+                onClick={() => setGroupFilter('all')}
+              >
+                {bi('全部', 'All')} ({nodes.length})
+              </button>
+              {allGroups.map((g) => {
+                const cnt = nodes.filter((n) => (n.group_name ?? '').trim() === g).length;
+                const active = groupFilter === g;
+                return (
+                  <button
+                    key={g}
+                    className={`rounded-full px-2.5 py-1 text-xs transition-colors ${
+                      active
+                        ? 'bg-accent font-medium text-white'
+                        : 'bg-surface-secondary/70 text-muted hover:text-foreground'
+                    }`}
+                    type="button"
+                    onClick={() => setGroupFilter(g)}
+                  >
+                    {g} ({cnt})
+                  </button>
+                );
+              })}
+              {allGroups.length > 0 && hasUngrouped ? (
+                <button
+                  className={`rounded-full px-2.5 py-1 text-xs transition-colors ${
+                    groupFilter === '__ungrouped__'
+                      ? 'bg-accent font-medium text-white'
+                      : 'bg-surface-secondary/70 text-muted hover:text-foreground'
+                  }`}
+                  type="button"
+                  onClick={() => setGroupFilter('__ungrouped__')}
+                >
+                  {bi('未分组', 'Ungrouped')} (
+                  {nodes.filter((n) => !(n.group_name ?? '').trim()).length})
+                </button>
+              ) : null}
+            </>
+          ) : null}
+        </div>
+
         <div className="flex flex-wrap items-center gap-2">
+          {groupScopedNodes.length > 1 && groupScopedNodes.some((n) => n.status === 'online') ? (
+            <Button
+              isDisabled={actionMut.isPending}
+              size="sm"
+              variant="tertiary"
+              onPress={() => triggerGroupBatchAction('bypass')}
+            >
+              <ShieldAlert className="size-3.5" />
+              {bi('本组透传', 'Batch Bypass')}
+            </Button>
+          ) : null}
+          {groupScopedNodes.length > 1 &&
+          groupScopedNodes.some((n) => n.status === 'bypass' || n.status === 'draining') ? (
+            <Button
+              isDisabled={actionMut.isPending}
+              size="sm"
+              variant="secondary"
+              onPress={() => triggerGroupBatchAction('resume')}
+            >
+              <PlayCircle className="size-3.5" />
+              {bi('本组恢复', 'Batch Resume')}
+            </Button>
+          ) : null}
+
           <select
             aria-label={bi('按状态筛选节点', 'Filter nodes by status')}
-            className="h-8 rounded-lg border border-border bg-surface px-2.5 text-xs text-foreground"
+            className="h-9 rounded-xl bg-surface-secondary/75 px-3 text-base text-foreground sm:h-8 sm:text-xs"
             value={statusFilter}
             onChange={(e) =>
               setStatusFilter(e.target.value as 'all' | 'online' | 'degraded' | 'offline')
@@ -680,122 +744,32 @@ export function NodesPage() {
         </div>
       </div>
 
-      {/* Group Filter Pills & Batch Group Controls */}
+      {/* Compact Single-Band Fleet Summary Strip (no 5 separate boxes) */}
       {nodes.length > 0 ? (
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <span className="inline-flex items-center gap-1 pr-1 text-xs text-muted">
-              <FolderKanban className="size-3.5" />
-              {bi('节点分组:', 'Groups:')}
+        <div className="grid grid-cols-2 gap-x-4 gap-y-2 border-y border-border/60 py-2.5 text-xs tabular-nums sm:grid-cols-5">
+          <div>
+            <span className="text-muted">{bi('在线节点', 'Online')} </span>
+            <span className="font-semibold text-foreground">
+              {onlineCount}/{groupScopedNodes.length}
             </span>
-            <button
-              className={`rounded-full border px-2.5 py-1 text-xs transition-colors ${
-                groupFilter === 'all'
-                  ? 'border-accent bg-accent/15 font-medium text-accent'
-                  : 'border-border/80 bg-surface text-muted hover:bg-surface-secondary hover:text-foreground'
-              }`}
-              type="button"
-              onClick={() => setGroupFilter('all')}
-            >
-              {bi('全部', 'All')} ({nodes.length})
-            </button>
-            {allGroups.map((g) => {
-              const cnt = nodes.filter((n) => (n.group_name ?? '').trim() === g).length;
-              const active = groupFilter === g;
-              return (
-                <button
-                  key={g}
-                  className={`rounded-full border px-2.5 py-1 text-xs transition-colors ${
-                    active
-                      ? 'border-accent bg-accent/15 font-medium text-accent'
-                      : 'border-border/80 bg-surface text-muted hover:bg-surface-secondary hover:text-foreground'
-                  }`}
-                  type="button"
-                  onClick={() => setGroupFilter(g)}
-                >
-                  {g} ({cnt})
-                </button>
-              );
-            })}
-            {allGroups.length > 0 && hasUngrouped ? (
-              <button
-                className={`rounded-full border px-2.5 py-1 text-xs transition-colors ${
-                  groupFilter === '__ungrouped__'
-                    ? 'border-accent bg-accent/15 font-medium text-accent'
-                    : 'border-border/80 bg-surface text-muted hover:bg-surface-secondary hover:text-foreground'
-                }`}
-                type="button"
-                onClick={() => setGroupFilter('__ungrouped__')}
-              >
-                {bi('未分组', 'Ungrouped')} (
-                {nodes.filter((n) => !(n.group_name ?? '').trim()).length})
-              </button>
-            ) : null}
           </div>
-
-          {groupScopedNodes.length > 1 ? (
-            <div className="flex flex-wrap items-center gap-1.5">
-              {groupScopedNodes.some((n) => n.status === 'online') ? (
-                <Button
-                  isDisabled={actionMut.isPending}
-                  size="sm"
-                  variant="tertiary"
-                  onPress={() => triggerGroupBatchAction('bypass')}
-                >
-                  <ShieldAlert className="size-3.5" />
-                  {bi('本组批量透传', 'Batch Bypass')}
-                </Button>
-              ) : null}
-              {groupScopedNodes.some((n) => n.status === 'bypass' || n.status === 'draining') ? (
-                <Button
-                  isDisabled={actionMut.isPending}
-                  size="sm"
-                  variant="secondary"
-                  onPress={() => triggerGroupBatchAction('resume')}
-                >
-                  <PlayCircle className="size-3.5" />
-                  {bi('本组批量恢复', 'Batch Resume')}
-                </Button>
-              ) : null}
-            </div>
-          ) : null}
-        </div>
-      ) : null}
-
-      {/* Fleet Summary Strip */}
-      {nodes.length > 0 ? (
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5 tabular-nums">
-          <div className="rounded-2xl border border-border/80 bg-surface px-4 py-3">
-            <div className="text-[11px] text-muted">{bi('在线节点数', 'Online Nodes')}</div>
-            <div className="mt-1 text-lg font-semibold text-foreground">
-              {onlineCount} / {groupScopedNodes.length}
-            </div>
-          </div>
-          <div className="rounded-2xl border border-border/80 bg-surface px-4 py-3">
-            <div className="text-[11px] text-muted">{bi('平均源站延迟', 'Avg Origin Latency')}</div>
-            <div className="mt-1 text-lg font-semibold text-foreground">
+          <div>
+            <span className="text-muted">{bi('平均延迟', 'Avg RTT')} </span>
+            <span className="font-medium text-foreground">
               {avgRtt > 0 ? `${avgRtt.toFixed(1)} ms` : '—'}
-            </div>
+            </span>
           </div>
-          <div className="rounded-2xl border border-border/80 bg-surface px-4 py-3">
-            <div className="text-[11px] text-muted">{bi('集群内存占用', 'Fleet Memory Used')}</div>
-            <div className="mt-1 text-lg font-semibold text-foreground">
-              {formatBytes(totalRss)}
-            </div>
+          <div>
+            <span className="text-muted">{bi('集群内存', 'Memory')} </span>
+            <span className="font-medium text-foreground">{formatBytes(totalRss)}</span>
           </div>
-          <div className="rounded-2xl border border-border/80 bg-surface px-4 py-3">
-            <div className="text-[11px] text-muted">
-              {bi('上下文缓存已用', 'Context Cache Used')}
-            </div>
-            <div className="mt-1 text-lg font-semibold text-foreground">
-              {formatBytes(totalBaseCache)}
-            </div>
+          <div>
+            <span className="text-muted">{bi('缓存已用', 'Cache')} </span>
+            <span className="font-medium text-foreground">{formatBytes(totalBaseCache)}</span>
           </div>
-          <div className="rounded-2xl border border-border/80 bg-surface px-4 py-3">
-            <div className="text-[11px] text-muted">
-              {bi('排队超时直通', 'Queue Timeout Bypasses')}
-            </div>
-            <div className="mt-1 text-lg font-semibold text-foreground">{totalBypasses}</div>
+          <div>
+            <span className="text-muted">{bi('超时直通', 'Bypasses')} </span>
+            <span className="font-medium text-foreground">{totalBypasses}</span>
           </div>
         </div>
       ) : null}
@@ -964,9 +938,9 @@ export function NodesPage() {
                         <div className="flex flex-wrap items-center gap-1.5">
                           <span className="font-semibold text-foreground">{nodeLabel(node)}</span>
                           {node.group_name ? (
-                            <Chip color="accent" size="sm" variant="soft">
+                            <span className="rounded-md bg-surface-secondary px-1.5 py-0.5 text-[11px] text-muted">
                               {node.group_name}
-                            </Chip>
+                            </span>
                           ) : null}
                         </div>
                         <div className="font-mono text-[11px] text-muted">
@@ -978,16 +952,10 @@ export function NodesPage() {
                         </div>
                       </td>
                       <td className="py-3 pr-3">{renderUpgradeBadge(node)}</td>
-                      <td className="py-3 pr-3">
-                        <Chip
-                          color={node.billing_mode === 'bidirectional' ? 'accent' : 'default'}
-                          size="sm"
-                          variant="soft"
-                        >
-                          {node.billing_mode === 'bidirectional'
-                            ? bi('双向计费', 'Bidirectional')
-                            : bi('仅出站', 'Out-Only')}
-                        </Chip>
+                      <td className="py-3 pr-3 text-muted">
+                        {node.billing_mode === 'bidirectional'
+                          ? bi('双向计费', 'Bidirectional')
+                          : bi('仅出站', 'Out-Only')}
                       </td>
                       <td className="py-3 pr-3">
                         <StatusChip status={node.status} />
@@ -1138,70 +1106,59 @@ export function NodesPage() {
             const busyUpgrade = isUpgradeActive(node.upgrade_status);
 
             return (
-              <Card key={node.id} className="rounded-2xl">
-                <Card.Header className="flex-row items-start justify-between gap-3">
-                  <div className="space-y-1">
+              <section
+                key={node.id}
+                className="flex flex-col justify-between gap-4 rounded-2xl bg-surface-secondary/30 p-4"
+              >
+                <div className="flex items-start justify-between gap-4">
+                  <div className="min-w-0 space-y-1">
                     <div className="flex flex-wrap items-center gap-2">
-                      <Server className="size-4 text-accent" />
-                      <Card.Title className="text-base">{nodeLabel(node)}</Card.Title>
-                      {node.group_name ? (
-                        <Chip color="accent" size="sm" variant="soft">
-                          <FolderKanban className="size-3" />
-                          {node.group_name}
-                        </Chip>
-                      ) : null}
+                      <Server className="size-4 shrink-0 text-muted" />
+                      <h2 className="text-base font-semibold text-foreground">{nodeLabel(node)}</h2>
                       <StatusChip status={node.status} />
                       {renderUpgradeBadge(node)}
-                      <Chip
-                        color={node.billing_mode === 'bidirectional' ? 'accent' : 'default'}
-                        size="sm"
-                        variant="soft"
-                      >
-                        {node.billing_mode === 'bidirectional'
-                          ? bi('双向计费', 'Bidirectional')
-                          : bi('仅出站计费', 'Out-Only')}
-                      </Chip>
                     </div>
-                    <Card.Description className="font-mono text-xs">
+                    <p className="font-mono text-xs leading-relaxed text-muted">
+                      {node.group_name ? `${node.group_name} · ` : ''}
+                      {node.billing_mode === 'bidirectional'
+                        ? bi('双向计费', 'Bidirectional')
+                        : bi('仅出站计费', 'Out-Only')}
                       {node.display_name && node.display_name !== node.name
-                        ? `${node.name} · `
+                        ? ` · ${node.name}`
                         : ''}
-                      {s.arch ? `${s.arch}/${s.libc || 'gnu'}` : 'linux'}
-                      {s.listen_port ? ` · :${s.listen_port}` : ''}
+                      {s.arch ? ` · ${s.arch}/${s.libc || 'gnu'}` : ''}
+                      {s.listen_port ? ` :${s.listen_port}` : ''}
                       {s.uptime_secs
                         ? ` · ${bi('运行', 'Up')} ${formatUptime(s.uptime_secs, lang)}`
                         : ''}{' '}
-                      · {bi('策略', 'Policy')} v{node.synced_version} · {bi('心跳', 'Heartbeat')}{' '}
+                      · {bi('策略', 'Policy')} v{node.synced_version} · {bi('心跳', 'Beat')}{' '}
                       {node.last_heartbeat_ms > 0
                         ? formatTimeShort(node.last_heartbeat_ms, true)
                         : '—'}
-                    </Card.Description>
+                    </p>
                     {(node.tags && node.tags.length > 0) ||
                     node.note ||
                     typeof node.unit_price_per_gib === 'number' ? (
-                      <div className="flex flex-wrap items-center gap-1.5 pt-0.5 text-[11px]">
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 pt-0.5 text-xs text-muted">
                         {(node.tags ?? []).map((t) => (
-                          <span
-                            key={t}
-                            className="inline-flex items-center gap-1 rounded-md bg-surface-secondary px-1.5 py-0.5 text-muted"
-                          >
+                          <span key={t} className="inline-flex items-center gap-1 text-[11px]">
                             <Tag className="size-2.5" />
                             {t}
                           </span>
                         ))}
                         {typeof node.unit_price_per_gib === 'number' &&
                         node.unit_price_per_gib > 0 ? (
-                          <span className="inline-flex items-center gap-1 rounded-md bg-success/12 px-1.5 py-0.5 font-mono text-success">
-                            <Coins className="size-2.5" />
+                          <span className="inline-flex items-center gap-1 font-mono text-[11px] text-foreground">
+                            <Coins className="size-2.5 text-muted" />
                             {lang === 'en' ? '$' : '¥'}
                             {node.unit_price_per_gib}/GiB
                           </span>
                         ) : null}
-                        {node.note ? <span className="text-muted">· {node.note}</span> : null}
+                        {node.note ? <span className="text-[11px]">· {node.note}</span> : null}
                       </div>
                     ) : null}
                   </div>
-                  <div className="text-right tabular-nums">
+                  <div className="shrink-0 whitespace-nowrap text-right tabular-nums">
                     <div className="text-xs text-muted">{bi('源站延迟', 'Origin RTT')}</div>
                     <div className="text-sm font-semibold text-foreground">
                       {s.rtt_ms > 0
@@ -1209,9 +1166,9 @@ export function NodesPage() {
                         : '—'}
                     </div>
                   </div>
-                </Card.Header>
+                </div>
 
-                <Card.Content className="space-y-4">
+                <div className="space-y-3.5">
                   {node.upgrade_status && node.upgrade_status.phase !== 'idle' ? (
                     <UpgradeStatusStrip
                       label={bi('远程升级状态', 'Remote Upgrade')}
@@ -1219,22 +1176,22 @@ export function NodesPage() {
                     />
                   ) : null}
 
-                  <div className="grid grid-cols-3 gap-3 rounded-xl bg-surface-secondary/50 p-3 text-xs tabular-nums">
+                  <div className="grid grid-cols-3 gap-3 border-t border-border/60 pt-3 text-xs tabular-nums">
                     <div>
                       <div className="text-muted">{bi('内存占用', 'Memory Used')}</div>
-                      <div className="mt-0.5 text-sm font-semibold text-foreground">
+                      <div className="mt-0.5 text-sm font-medium text-foreground">
                         {formatBytes(s.rss_bytes)}
                       </div>
                     </div>
                     <div>
                       <div className="text-muted">{bi('在途请求缓冲', 'In-Flight Buffer')}</div>
-                      <div className="mt-0.5 text-sm font-semibold text-foreground">
+                      <div className="mt-0.5 text-sm font-medium text-foreground">
                         {formatBytes(s.inflight_bytes)}
                       </div>
                     </div>
                     <div>
                       <div className="text-muted">{bi('排队超时直通', 'Queue Bypasses')}</div>
-                      <div className="mt-0.5 text-sm font-semibold text-foreground">
+                      <div className="mt-0.5 text-sm font-medium text-foreground">
                         {s.queue_bypasses}
                       </div>
                     </div>
@@ -1424,8 +1381,8 @@ export function NodesPage() {
                       ) : null}
                     </div>
                   </div>
-                </Card.Content>
-              </Card>
+                </div>
+              </section>
             );
           })}
         </div>

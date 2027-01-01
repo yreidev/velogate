@@ -1,4 +1,4 @@
-import { Button, Card, Chip } from '@heroui/react';
+import { Button, Chip, Switch } from '@heroui/react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Bell,
@@ -290,26 +290,27 @@ export function AlertsPage() {
       ) : null}
 
       {/* Section 1: Alert Channels */}
-      <Card className="rounded-2xl">
-        <Card.Header className="flex-row flex-wrap items-center justify-between gap-3">
+      <section className="space-y-4">
+        <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
-            <Card.Title className="flex items-center gap-2 text-base">
+            <h2 className="flex items-center gap-2 text-base font-semibold text-foreground">
               <BellRing className="size-4 text-accent" />
               {bi('通知渠道管理', 'Notification Channels')}
-            </Card.Title>
-            <Card.Description>
+            </h2>
+            <p className="mt-0.5 text-xs leading-relaxed text-muted">
               {bi(
                 '支持 Telegram、飞书、钉钉、企业微信、Bark 与通用 Webhook。通知仅含节点状态与数值指标，绝不泄露 Prompt 或 API Key。',
                 'Supports Telegram, Feishu/Lark, DingTalk, WeCom, Bark, and generic JSON webhooks. Only sanitized operational metrics are sent—never prompts or API keys.',
               )}
-            </Card.Description>
+            </p>
           </div>
           <Button size="sm" variant="primary" onPress={openCreateChannel}>
             <Plus className="size-4" />
             {bi('新增通知渠道', 'Add Channel')}
           </Button>
-        </Card.Header>
-        <Card.Content>
+        </div>
+
+        <div className="rounded-2xl bg-surface-secondary/35 px-4 py-1">
           {channels.length === 0 ? (
             <EmptyState className="py-10">
               <EmptyState.Title>
@@ -330,18 +331,22 @@ export function AlertsPage() {
                   className="flex flex-wrap items-center justify-between gap-3 py-3 text-sm"
                 >
                   <div className="min-w-0 space-y-1">
-                    <div className="flex flex-wrap items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
                       <span className="font-semibold text-foreground">{ch.name}</span>
-                      <Chip color="accent" size="sm" variant="soft">
-                        {kindLabel(ch.kind, lang)}
-                      </Chip>
-                      <Chip color={ch.enabled ? 'success' : 'default'} size="sm" variant="soft">
+                      <span className="inline-flex items-center gap-1.5 text-xs text-muted">
+                        <span
+                          aria-hidden="true"
+                          className={`size-1.5 rounded-full ${
+                            ch.enabled ? 'bg-success' : 'bg-muted/50'
+                          }`}
+                        />
                         {ch.enabled ? bi('已启用', 'Enabled') : bi('已暂停', 'Paused')}
-                      </Chip>
+                      </span>
+                      <span className="text-xs text-muted">· {kindLabel(ch.kind, lang)}</span>
                       {ch.has_secret ? (
-                        <Chip color="default" size="sm" variant="soft">
-                          {bi('已配置密钥/Token', 'Secret Set')}
-                        </Chip>
+                        <span className="text-xs text-muted">
+                          · {bi('已配置密钥', 'Secret Set')}
+                        </span>
                       ) : null}
                     </div>
                     <div className="truncate font-mono text-xs text-muted">
@@ -402,345 +407,282 @@ export function AlertsPage() {
               ))}
             </div>
           )}
-        </Card.Content>
-      </Card>
+        </div>
+      </section>
 
       {/* Section 2: Alert Rules & Thresholds */}
       {rulesDraft ? (
-        <Card className="rounded-2xl">
-          <Card.Header>
-            <Card.Title className="flex items-center gap-2 text-base" id={`${idPrefix}-rules-h`}>
+        <section className="space-y-4 border-t border-border/60 pt-6">
+          <div>
+            <h2
+              className="flex items-center gap-2 text-base font-semibold text-foreground"
+              id={`${idPrefix}-rules-h`}
+            >
               <ShieldAlert className="size-4 text-accent" />
               {bi('告警规则与冷却阈值', 'Alert Rules & Cooldown Thresholds')}
-            </Card.Title>
-            <Card.Description>
+            </h2>
+            <p className="mt-0.5 text-xs leading-relaxed text-muted">
               {bi(
                 '按规则和节点维度自动去重冷却，防止网络抖动导致消息刷屏；节点离线默认等待宽限期以避免 A/B 切换误报。',
                 'Deduplicated per rule and node with configurable cooldowns and offline grace delay so A/B switches never false-alarm.',
               )}
-            </Card.Description>
-          </Card.Header>
-          <Card.Content>
-            <form
-              aria-labelledby={`${idPrefix}-rules-h`}
-              className="space-y-4"
-              onSubmit={(e) => {
-                e.preventDefault();
-                saveRulesMut.mutate(rulesDraft);
-              }}
-            >
-              <fieldset className="grid grid-cols-1 gap-4 rounded-xl border border-border/80 bg-surface-secondary/30 p-4 sm:grid-cols-2">
-                <legend className="px-1 text-xs font-semibold text-foreground">
-                  {bi('全局设置', 'Global Settings')}
-                </legend>
-                <div className="flex items-center gap-2.5">
-                  <input
-                    checked={rulesDraft.enabled}
-                    className="size-4 accent-accent"
-                    id={`${idPrefix}-enabled`}
-                    name="enabled"
-                    type="checkbox"
-                    onChange={(e) => setRulesDraft({ ...rulesDraft, enabled: e.target.checked })}
-                  />
-                  <label
-                    className="cursor-pointer text-sm font-medium text-foreground"
-                    htmlFor={`${idPrefix}-enabled`}
-                  >
+            </p>
+          </div>
+
+          <form
+            aria-labelledby={`${idPrefix}-rules-h`}
+            className="space-y-5 rounded-2xl bg-surface-secondary/35 p-5"
+            onSubmit={(e) => {
+              e.preventDefault();
+              saveRulesMut.mutate(rulesDraft);
+            }}
+          >
+            <fieldset className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <legend className="mb-3 text-xs font-semibold uppercase tracking-wide text-muted">
+                {bi('全局设置', 'Global Settings')}
+              </legend>
+              <div className="flex items-center">
+                <Switch
+                  isSelected={rulesDraft.enabled}
+                  onChange={(v) => setRulesDraft({ ...rulesDraft, enabled: v })}
+                >
+                  <Switch.Control>
+                    <Switch.Thumb />
+                  </Switch.Control>
+                  <span className="text-sm font-medium text-foreground">
                     {bi('启用告警引擎总开关', 'Enable Alert Engine')}
-                  </label>
-                </div>
-                <div className="flex flex-col gap-1">
-                  <label className="text-xs text-muted" htmlFor={`${idPrefix}-cooldown`}>
-                    {bi('同类告警冷却间隔（秒，30~86400）', 'Per-Node Alert Cooldown (seconds)')}
+                  </span>
+                </Switch>
+              </div>
+              <div className="flex flex-col gap-1">
+                <label className="text-xs text-muted" htmlFor={`${idPrefix}-cooldown`}>
+                  {bi('同类告警冷却间隔（秒，30~86400）', 'Per-Node Alert Cooldown (seconds)')}
+                </label>
+                <input
+                  className="h-9 rounded-xl border border-border bg-surface px-3 text-base text-foreground sm:text-sm"
+                  id={`${idPrefix}-cooldown`}
+                  max={86400}
+                  min={30}
+                  name="cooldown_secs"
+                  type="number"
+                  value={rulesDraft.cooldown_secs}
+                  onChange={(e) =>
+                    setRulesDraft({
+                      ...rulesDraft,
+                      cooldown_secs: Number(e.target.value) || 300,
+                    })
+                  }
+                />
+              </div>
+            </fieldset>
+
+            <fieldset className="grid grid-cols-1 gap-4 border-t border-border/60 pt-4 md:grid-cols-2">
+              <legend className="mb-3 text-xs font-semibold uppercase tracking-wide text-muted">
+                {bi('节点存活与升级事件', 'Node Liveness & OTA Upgrades')}
+              </legend>
+
+              <div className="space-y-3">
+                <Switch
+                  isSelected={rulesDraft.node_offline_enabled}
+                  onChange={(v) => setRulesDraft({ ...rulesDraft, node_offline_enabled: v })}
+                >
+                  <Switch.Control>
+                    <Switch.Thumb />
+                  </Switch.Control>
+                  <span className="text-sm font-medium text-foreground">
+                    {bi('节点离线告警', 'Alert when Edge node goes offline')}
+                  </span>
+                </Switch>
+                <div className="flex flex-col gap-1 pl-1">
+                  <label className="text-xs text-muted" htmlFor={`${idPrefix}-grace`}>
+                    {bi('离线宽限延迟（秒，防短暂重连误报）', 'Offline grace delay (seconds)')}
                   </label>
                   <input
-                    className="h-9 rounded-xl border border-border bg-surface px-3 text-sm text-foreground"
-                    id={`${idPrefix}-cooldown`}
-                    max={86400}
-                    min={30}
-                    name="cooldown_secs"
+                    className="h-9 w-40 rounded-xl border border-border bg-surface px-3 text-base text-foreground sm:text-sm"
+                    id={`${idPrefix}-grace`}
+                    max={600}
+                    min={5}
+                    name="node_offline_grace_secs"
                     type="number"
-                    value={rulesDraft.cooldown_secs}
+                    value={rulesDraft.node_offline_grace_secs}
                     onChange={(e) =>
                       setRulesDraft({
                         ...rulesDraft,
-                        cooldown_secs: Number(e.target.value) || 300,
+                        node_offline_grace_secs: Number(e.target.value) || 30,
                       })
                     }
                   />
                 </div>
-              </fieldset>
-
-              <fieldset className="grid grid-cols-1 gap-4 rounded-xl border border-border/80 bg-surface-secondary/30 p-4 md:grid-cols-2">
-                <legend className="px-1 text-xs font-semibold text-foreground">
-                  {bi('节点存活与升级事件', 'Node Liveness & OTA Upgrades')}
-                </legend>
-
-                <div className="space-y-2.5">
-                  <div className="flex items-center gap-2.5">
-                    <input
-                      checked={rulesDraft.node_offline_enabled}
-                      className="size-4 accent-accent"
-                      id={`${idPrefix}-offline`}
-                      name="node_offline_enabled"
-                      type="checkbox"
-                      onChange={(e) =>
-                        setRulesDraft({ ...rulesDraft, node_offline_enabled: e.target.checked })
-                      }
-                    />
-                    <label
-                      className="cursor-pointer text-sm font-medium text-foreground"
-                      htmlFor={`${idPrefix}-offline`}
-                    >
-                      {bi('节点离线告警', 'Alert when Edge node goes offline')}
-                    </label>
-                  </div>
-                  <div className="flex flex-col gap-1 pl-6">
-                    <label className="text-xs text-muted" htmlFor={`${idPrefix}-grace`}>
-                      {bi('离线宽限延迟（秒，防短暂重连误报）', 'Offline grace delay (seconds)')}
-                    </label>
-                    <input
-                      className="h-9 w-40 rounded-xl border border-border bg-surface px-3 text-sm text-foreground"
-                      id={`${idPrefix}-grace`}
-                      max={600}
-                      min={5}
-                      name="node_offline_grace_secs"
-                      type="number"
-                      value={rulesDraft.node_offline_grace_secs}
-                      onChange={(e) =>
-                        setRulesDraft({
-                          ...rulesDraft,
-                          node_offline_grace_secs: Number(e.target.value) || 30,
-                        })
-                      }
-                    />
-                  </div>
-                  <div className="flex items-center gap-2.5 pl-6">
-                    <input
-                      checked={rulesDraft.node_recovery_enabled}
-                      className="size-4 accent-accent"
-                      id={`${idPrefix}-recovery`}
-                      name="node_recovery_enabled"
-                      type="checkbox"
-                      onChange={(e) =>
-                        setRulesDraft({ ...rulesDraft, node_recovery_enabled: e.target.checked })
-                      }
-                    />
-                    <label
-                      className="cursor-pointer text-xs text-foreground"
-                      htmlFor={`${idPrefix}-recovery`}
-                    >
-                      {bi('节点恢复上线时发送恢复通知', 'Send recovery alert when back online')}
-                    </label>
-                  </div>
-                </div>
-
-                <div className="space-y-2.5">
-                  <div className="flex items-center gap-2.5">
-                    <input
-                      checked={rulesDraft.upgrade_failure_enabled}
-                      className="size-4 accent-accent"
-                      id={`${idPrefix}-upg-fail`}
-                      name="upgrade_failure_enabled"
-                      type="checkbox"
-                      onChange={(e) =>
-                        setRulesDraft({
-                          ...rulesDraft,
-                          upgrade_failure_enabled: e.target.checked,
-                        })
-                      }
-                    />
-                    <label
-                      className="cursor-pointer text-sm font-medium text-foreground"
-                      htmlFor={`${idPrefix}-upg-fail`}
-                    >
-                      {bi(
-                        '远程升级失败或自动回滚时告警',
-                        'Alert on OTA upgrade failure or rollback',
-                      )}
-                    </label>
-                  </div>
-                  <div className="flex items-center gap-2.5">
-                    <input
-                      checked={rulesDraft.upgrade_success_enabled}
-                      className="size-4 accent-accent"
-                      id={`${idPrefix}-upg-ok`}
-                      name="upgrade_success_enabled"
-                      type="checkbox"
-                      onChange={(e) =>
-                        setRulesDraft({
-                          ...rulesDraft,
-                          upgrade_success_enabled: e.target.checked,
-                        })
-                      }
-                    />
-                    <label
-                      className="cursor-pointer text-sm text-foreground"
-                      htmlFor={`${idPrefix}-upg-ok`}
-                    >
-                      {bi('远程升级成功时也发送通知', 'Also notify when OTA upgrade succeeds')}
-                    </label>
-                  </div>
-                </div>
-              </fieldset>
-
-              <fieldset className="grid grid-cols-1 gap-4 rounded-xl border border-border/80 bg-surface-secondary/30 p-4 md:grid-cols-3">
-                <legend className="px-1 text-xs font-semibold text-foreground">
-                  {bi('链路质量与资源预警', 'Link Quality & Resource Thresholds')}
-                </legend>
-
-                <div className="space-y-2">
-                  <div className="flex items-center gap-2">
-                    <input
-                      checked={rulesDraft.high_409_enabled}
-                      className="size-4 accent-accent"
-                      id={`${idPrefix}-409-on`}
-                      name="high_409_enabled"
-                      type="checkbox"
-                      onChange={(e) =>
-                        setRulesDraft({ ...rulesDraft, high_409_enabled: e.target.checked })
-                      }
-                    />
-                    <label
-                      className="cursor-pointer text-sm font-medium text-foreground"
-                      htmlFor={`${idPrefix}-409-on`}
-                    >
-                      {bi('缓存补传激增', 'High Cache Retries')}
-                    </label>
-                  </div>
-                  <div className="flex flex-col gap-1">
-                    <label className="text-xs text-muted" htmlFor={`${idPrefix}-409-val`}>
-                      {bi('触发阈值（次 / 聚合周期）', 'Threshold (retries / rollup)')}
-                    </label>
-                    <input
-                      className="h-9 rounded-xl border border-border bg-surface px-3 text-sm text-foreground"
-                      id={`${idPrefix}-409-val`}
-                      min={1}
-                      name="high_409_threshold"
-                      type="number"
-                      value={rulesDraft.high_409_threshold}
-                      onChange={(e) =>
-                        setRulesDraft({
-                          ...rulesDraft,
-                          high_409_threshold: Number(e.target.value) || 10,
-                        })
-                      }
-                    />
-                  </div>
-                </div>
-
-                <div className="space-y-2">
-                  <div className="flex items-center gap-2">
-                    <input
-                      checked={rulesDraft.high_retrans_enabled}
-                      className="size-4 accent-accent"
-                      id={`${idPrefix}-retrans-on`}
-                      name="high_retrans_enabled"
-                      type="checkbox"
-                      onChange={(e) =>
-                        setRulesDraft({ ...rulesDraft, high_retrans_enabled: e.target.checked })
-                      }
-                    />
-                    <label
-                      className="cursor-pointer text-sm font-medium text-foreground"
-                      htmlFor={`${idPrefix}-retrans-on`}
-                    >
-                      {bi('回源丢包重传', 'Origin Retransmits')}
-                    </label>
-                  </div>
-                  <div className="flex flex-col gap-1">
-                    <label className="text-xs text-muted" htmlFor={`${idPrefix}-retrans-val`}>
-                      {bi('触发阈值（段 / 聚合周期）', 'Threshold (segs / rollup)')}
-                    </label>
-                    <input
-                      className="h-9 rounded-xl border border-border bg-surface px-3 text-sm text-foreground"
-                      id={`${idPrefix}-retrans-val`}
-                      min={1}
-                      name="high_retrans_threshold"
-                      type="number"
-                      value={rulesDraft.high_retrans_threshold}
-                      onChange={(e) =>
-                        setRulesDraft({
-                          ...rulesDraft,
-                          high_retrans_threshold: Number(e.target.value) || 25,
-                        })
-                      }
-                    />
-                  </div>
-                </div>
-
-                <div className="space-y-2">
-                  <div className="flex items-center gap-2">
-                    <input
-                      checked={rulesDraft.high_rss_enabled}
-                      className="size-4 accent-accent"
-                      id={`${idPrefix}-rss-on`}
-                      name="high_rss_enabled"
-                      type="checkbox"
-                      onChange={(e) =>
-                        setRulesDraft({ ...rulesDraft, high_rss_enabled: e.target.checked })
-                      }
-                    />
-                    <label
-                      className="cursor-pointer text-sm font-medium text-foreground"
-                      htmlFor={`${idPrefix}-rss-on`}
-                    >
-                      {bi('节点内存预警', 'High Memory RSS')}
-                    </label>
-                  </div>
-                  <div className="flex flex-col gap-1">
-                    <label className="text-xs text-muted" htmlFor={`${idPrefix}-rss-val`}>
-                      {bi('常驻内存阈值（MiB）', 'Memory threshold (MiB)')}
-                    </label>
-                    <input
-                      className="h-9 rounded-xl border border-border bg-surface px-3 text-sm text-foreground"
-                      id={`${idPrefix}-rss-val`}
-                      min={64}
-                      name="high_rss_mb"
-                      type="number"
-                      value={rulesDraft.high_rss_mb}
-                      onChange={(e) =>
-                        setRulesDraft({
-                          ...rulesDraft,
-                          high_rss_mb: Number(e.target.value) || 420,
-                        })
-                      }
-                    />
-                  </div>
-                </div>
-              </fieldset>
-
-              <div className="flex items-center gap-2">
-                <button
-                  className="inline-flex h-9 items-center justify-center gap-1.5 rounded-xl bg-accent px-4 text-xs font-medium text-white transition-colors hover:bg-accent/90 disabled:opacity-50"
-                  disabled={saveRulesMut.isPending}
-                  type="submit"
+                <Switch
+                  isSelected={rulesDraft.node_recovery_enabled}
+                  onChange={(v) => setRulesDraft({ ...rulesDraft, node_recovery_enabled: v })}
                 >
-                  <CheckCircle2 className="size-3.5" />
-                  {saveRulesMut.isPending
-                    ? bi('保存中…', 'Saving…')
-                    : bi('保存告警规则', 'Save Alert Rules')}
-                </button>
+                  <Switch.Control>
+                    <Switch.Thumb />
+                  </Switch.Control>
+                  <span className="text-xs text-foreground">
+                    {bi('节点恢复上线时发送恢复通知', 'Send recovery alert when back online')}
+                  </span>
+                </Switch>
               </div>
-            </form>
-          </Card.Content>
-        </Card>
+
+              <div className="space-y-3">
+                <Switch
+                  isSelected={rulesDraft.upgrade_failure_enabled}
+                  onChange={(v) => setRulesDraft({ ...rulesDraft, upgrade_failure_enabled: v })}
+                >
+                  <Switch.Control>
+                    <Switch.Thumb />
+                  </Switch.Control>
+                  <span className="text-sm font-medium text-foreground">
+                    {bi('远程升级失败或自动回滚时告警', 'Alert on OTA upgrade failure or rollback')}
+                  </span>
+                </Switch>
+                <Switch
+                  isSelected={rulesDraft.upgrade_success_enabled}
+                  onChange={(v) => setRulesDraft({ ...rulesDraft, upgrade_success_enabled: v })}
+                >
+                  <Switch.Control>
+                    <Switch.Thumb />
+                  </Switch.Control>
+                  <span className="text-sm text-foreground">
+                    {bi('远程升级成功时也发送通知', 'Also notify when OTA upgrade succeeds')}
+                  </span>
+                </Switch>
+              </div>
+            </fieldset>
+
+            <fieldset className="grid grid-cols-1 gap-4 border-t border-border/60 pt-4 md:grid-cols-3">
+              <legend className="mb-3 text-xs font-semibold uppercase tracking-wide text-muted">
+                {bi('链路质量与资源预警', 'Link Quality & Resource Thresholds')}
+              </legend>
+
+              <div className="space-y-2.5">
+                <Switch
+                  isSelected={rulesDraft.high_409_enabled}
+                  onChange={(v) => setRulesDraft({ ...rulesDraft, high_409_enabled: v })}
+                >
+                  <Switch.Control>
+                    <Switch.Thumb />
+                  </Switch.Control>
+                  <span className="text-sm font-medium text-foreground">
+                    {bi('缓存补传激增', 'High Cache Retries')}
+                  </span>
+                </Switch>
+                <div className="flex flex-col gap-1">
+                  <label className="text-xs text-muted" htmlFor={`${idPrefix}-409-val`}>
+                    {bi('触发阈值（次 / 聚合周期）', 'Threshold (retries / rollup)')}
+                  </label>
+                  <input
+                    className="h-9 rounded-xl border border-border bg-surface px-3 text-base text-foreground sm:text-sm"
+                    id={`${idPrefix}-409-val`}
+                    min={1}
+                    name="high_409_threshold"
+                    type="number"
+                    value={rulesDraft.high_409_threshold}
+                    onChange={(e) =>
+                      setRulesDraft({
+                        ...rulesDraft,
+                        high_409_threshold: Number(e.target.value) || 10,
+                      })
+                    }
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-2.5">
+                <Switch
+                  isSelected={rulesDraft.high_retrans_enabled}
+                  onChange={(v) => setRulesDraft({ ...rulesDraft, high_retrans_enabled: v })}
+                >
+                  <Switch.Control>
+                    <Switch.Thumb />
+                  </Switch.Control>
+                  <span className="text-sm font-medium text-foreground">
+                    {bi('回源丢包重传', 'Origin Retransmits')}
+                  </span>
+                </Switch>
+                <div className="flex flex-col gap-1">
+                  <label className="text-xs text-muted" htmlFor={`${idPrefix}-retrans-val`}>
+                    {bi('触发阈值（段 / 聚合周期）', 'Threshold (segs / rollup)')}
+                  </label>
+                  <input
+                    className="h-9 rounded-xl border border-border bg-surface px-3 text-base text-foreground sm:text-sm"
+                    id={`${idPrefix}-retrans-val`}
+                    min={1}
+                    name="high_retrans_threshold"
+                    type="number"
+                    value={rulesDraft.high_retrans_threshold}
+                    onChange={(e) =>
+                      setRulesDraft({
+                        ...rulesDraft,
+                        high_retrans_threshold: Number(e.target.value) || 25,
+                      })
+                    }
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-2.5">
+                <Switch
+                  isSelected={rulesDraft.high_rss_enabled}
+                  onChange={(v) => setRulesDraft({ ...rulesDraft, high_rss_enabled: v })}
+                >
+                  <Switch.Control>
+                    <Switch.Thumb />
+                  </Switch.Control>
+                  <span className="text-sm font-medium text-foreground">
+                    {bi('节点内存预警', 'High Memory RSS')}
+                  </span>
+                </Switch>
+                <div className="flex flex-col gap-1">
+                  <label className="text-xs text-muted" htmlFor={`${idPrefix}-rss-val`}>
+                    {bi('常驻内存阈值（MiB）', 'Memory threshold (MiB)')}
+                  </label>
+                  <input
+                    className="h-9 rounded-xl border border-border bg-surface px-3 text-base text-foreground sm:text-sm"
+                    id={`${idPrefix}-rss-val`}
+                    min={64}
+                    name="high_rss_mb"
+                    type="number"
+                    value={rulesDraft.high_rss_mb}
+                    onChange={(e) =>
+                      setRulesDraft({
+                        ...rulesDraft,
+                        high_rss_mb: Number(e.target.value) || 420,
+                      })
+                    }
+                  />
+                </div>
+              </div>
+            </fieldset>
+
+            <div className="flex items-center gap-2 border-t border-border/60 pt-4">
+              <Button isDisabled={saveRulesMut.isPending} size="sm" type="submit" variant="primary">
+                <CheckCircle2 className="size-3.5" />
+                {saveRulesMut.isPending
+                  ? bi('保存中…', 'Saving…')
+                  : bi('保存告警规则', 'Save Alert Rules')}
+              </Button>
+            </div>
+          </form>
+        </section>
       ) : null}
 
       {/* Section 3: Alert Event History */}
-      <Card className="rounded-2xl">
-        <Card.Header className="flex-row flex-wrap items-center justify-between gap-3">
+      <section className="space-y-4 border-t border-border/60 pt-6">
+        <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
-            <Card.Title className="flex items-center gap-2 text-base">
+            <h2 className="flex items-center gap-2 text-base font-semibold text-foreground">
               <Bell className="size-4 text-muted" />
               {bi('告警触发历史', 'Alert Event History')}
-            </Card.Title>
-            <Card.Description>
+            </h2>
+            <p className="mt-0.5 text-xs leading-relaxed text-muted">
               {bi(
                 '保留最近 30 天内的告警与恢复记录，并记录各通知渠道的实际送达状态。',
                 'Retains 30 days of alert and recovery records along with per-channel delivery status.',
               )}
-            </Card.Description>
+            </p>
           </div>
           <div className="flex items-center gap-2">
             <Button
@@ -775,8 +717,8 @@ export function AlertsPage() {
               </Button>
             ) : null}
           </div>
-        </Card.Header>
-        <Card.Content>
+        </div>
+        <div>
           {events.length === 0 ? (
             <EmptyState className="py-10">
               <EmptyState.Title>{bi('暂无告警事件', 'No alert events yet')}</EmptyState.Title>
@@ -790,9 +732,9 @@ export function AlertsPage() {
           ) : (
             <div className="divide-y divide-border/60 text-xs">
               {events.map((ev) => (
-                <div key={ev.id} className="space-y-1 py-3">
+                <div key={ev.id} className="space-y-1.5 py-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex flex-wrap items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                       <Chip
                         color={
                           ev.state === 'resolved'
@@ -811,21 +753,15 @@ export function AlertsPage() {
                             : bi('预警', 'Warning')}
                       </Chip>
                       <span className="font-semibold text-foreground">{ev.title}</span>
-                      <Chip color="default" size="sm" variant="soft">
-                        {ruleLabel(ev.rule_key, bi)}
-                      </Chip>
-                      {ev.group_name ? (
-                        <Chip color="accent" size="sm" variant="soft">
-                          {ev.group_name}
-                        </Chip>
-                      ) : null}
+                      <span className="text-muted">· {ruleLabel(ev.rule_key, bi)}</span>
+                      {ev.group_name ? <span className="text-muted">· {ev.group_name}</span> : null}
                     </div>
                     <span className="font-mono text-[11px] text-muted">
                       {new Date(ev.ts_ms).toLocaleDateString(lang === 'en' ? 'en-US' : 'zh-CN')}{' '}
                       {formatTimeShort(ev.ts_ms, true)}
                     </span>
                   </div>
-                  <p className="text-muted">{ev.message}</p>
+                  <p className="leading-relaxed text-muted">{ev.message}</p>
                   <div className="flex flex-wrap items-center gap-3 text-[11px] text-muted">
                     <span>
                       {bi(
@@ -844,8 +780,8 @@ export function AlertsPage() {
               ))}
             </div>
           )}
-        </Card.Content>
-      </Card>
+        </div>
+      </section>
 
       {/* Add / Edit Channel Modal (<dialog>, Modern Web Guidance compliant) */}
       <dialog
@@ -1084,41 +1020,35 @@ export function AlertsPage() {
                 </>
               )}
 
-              <div className="flex items-center gap-2 pt-1">
-                <input
-                  checked={channelDraft.enabled}
-                  className="size-4 accent-accent"
-                  id={`${idPrefix}-ch-enabled`}
-                  name="enabled"
-                  type="checkbox"
-                  onChange={(e) => setChannelDraft({ ...channelDraft, enabled: e.target.checked })}
-                />
-                <label
-                  className="cursor-pointer text-foreground"
-                  htmlFor={`${idPrefix}-ch-enabled`}
+              <div className="pt-1">
+                <Switch
+                  isSelected={channelDraft.enabled}
+                  onChange={(v) => setChannelDraft({ ...channelDraft, enabled: v })}
                 >
-                  {bi('保存后立即启用推送', 'Enable channel immediately')}
-                </label>
+                  <Switch.Control>
+                    <Switch.Thumb />
+                  </Switch.Control>
+                  <span className="text-xs text-foreground">
+                    {bi('保存后立即启用推送', 'Enable channel immediately')}
+                  </span>
+                </Switch>
               </div>
             </div>
 
             <div className="flex items-center justify-end gap-2 pt-2">
-              <button
-                className="inline-flex h-8 items-center justify-center rounded-xl border border-border bg-surface-secondary px-3.5 text-xs font-medium text-foreground transition-colors hover:bg-surface-secondary/80"
-                type="button"
-                onClick={() => setChannelDraft(null)}
-              >
+              <Button size="sm" variant="secondary" onPress={() => setChannelDraft(null)}>
                 {bi('取消', 'Cancel')}
-              </button>
-              <button
-                className="inline-flex h-8 items-center justify-center rounded-xl bg-accent px-4 text-xs font-medium text-white transition-colors hover:bg-accent/90 disabled:opacity-50"
-                disabled={saveChannelMut.isPending}
+              </Button>
+              <Button
+                isDisabled={saveChannelMut.isPending}
+                size="sm"
                 type="submit"
+                variant="primary"
               >
                 {saveChannelMut.isPending
                   ? bi('保存中…', 'Saving…')
                   : bi('保存渠道', 'Save Channel')}
-              </button>
+              </Button>
             </div>
           </form>
         ) : null}

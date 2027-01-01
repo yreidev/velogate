@@ -1,4 +1,4 @@
-import { Button, Card, Chip, Input, Label, Switch, TextArea, TextField } from '@heroui/react';
+import { Button, Chip, Input, Label, Switch, TextArea, TextField } from '@heroui/react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Flame,
@@ -337,14 +337,14 @@ export function PoliciesPage() {
         </div>
       ) : null}
 
-      {/* API Key Per-Tenant Rules Card */}
-      <Card className="rounded-2xl border border-danger/25">
-        <Card.Header>
-          <Card.Title className="flex items-center gap-2 text-base">
+      {/* API Key Per-Tenant Rules */}
+      <section className="space-y-4 rounded-2xl border-l-2 border-danger/60 bg-surface-secondary/35 p-5">
+        <div>
+          <h2 className="flex items-center gap-2 text-base font-semibold text-foreground">
             <Flame className="size-4 text-danger" />
             {bi('API Key 独立规则（最高优先级）', 'Per-API-Key Override Rules (Highest Priority)')}
-          </Card.Title>
-          <Card.Description>
+          </h2>
+          <p className="mt-1 text-xs leading-relaxed text-muted">
             {bi(
               '输入明文 Key（仅保存 SHA-256 哈希，不存明文）或 ',
               'Enter a raw key (stored strictly as SHA-256 hash) or ',
@@ -354,9 +354,9 @@ export function PoliciesPage() {
               '，可立即对指定租户强制返回明文响应或关闭上行增量压缩，快速兼容不支持流式解压的下游中转。',
               ' to force plaintext responses or disable upload delta for a specific tenant immediately.',
             )}
-          </Card.Description>
-        </Card.Header>
-        <Card.Content className="space-y-4">
+          </p>
+        </div>
+        <div className="space-y-4">
           <div className="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-5">
             <TextField
               className="lg:col-span-2"
@@ -483,32 +483,32 @@ export function PoliciesPage() {
               </table>
             </div>
           ) : (
-            <div className="rounded-xl bg-surface-secondary/40 px-3 py-2.5 text-xs text-muted">
+            <div className="rounded-xl bg-surface/60 px-3 py-2.5 text-xs leading-relaxed text-muted">
               {bi(
                 '当前无熔断 Key，所有租户均按下方全局白名单与计费矩阵运行。',
                 'No active API key overrides. All tenants follow the global whitelist and billing matrix below.',
               )}
             </div>
           )}
-        </Card.Content>
-      </Card>
+        </div>
+      </section>
 
       {/* Global Policy Editor + Version History */}
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
-        <Card className="rounded-2xl lg:col-span-2">
-          <Card.Header className="flex-row flex-wrap items-center justify-between gap-2">
+      <div className="grid grid-cols-1 gap-6 border-t border-border/60 pt-6 lg:grid-cols-3">
+        <section className="space-y-5 lg:col-span-2">
+          <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
-              <Card.Title className="text-base">
+              <h2 className="text-base font-semibold text-foreground">
                 {bi('全局压缩与传输策略（当前', 'Global Compression & Transport Policy (current')} v
                 {current?.version ?? 1}
                 {bi('）', ')')}
-              </Card.Title>
-              <Card.Description>
+              </h2>
+              <p className="mt-0.5 text-xs leading-relaxed text-muted">
                 {bi(
                   '保存后秒级推送到所有在线节点并立即生效（包含窗口大小与并发槽位），无需重启服务或重载 Nginx。',
                   'Pushes immediately to all online nodes including window size and concurrency—no restarts or Nginx reloads needed.',
                 )}
-              </Card.Description>
+              </p>
             </div>
             {draft ? (
               <Switch
@@ -521,12 +521,12 @@ export function PoliciesPage() {
                 <span className="text-xs font-medium">{bi('全局直通透传', 'Global Bypass')}</span>
               </Switch>
             ) : null}
-          </Card.Header>
-          <Card.Content className="space-y-5">
+          </div>
+          <div className="space-y-5 rounded-2xl bg-surface-secondary/35 p-5">
             {draft ? (
               <>
                 {/* One-click Scenario Presets */}
-                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-accent/25 bg-accent/5 px-3.5 py-2.5 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-accent/8 px-3.5 py-2.5 text-xs">
                   <span className="font-medium text-foreground">
                     {bi(
                       '快捷场景预设（一键填充参数，再点下方保存即可生效）：',
@@ -586,7 +586,7 @@ export function PoliciesPage() {
                 </div>
 
                 {/* Advanced Bandwidth Optimization Section */}
-                <div className="space-y-3 rounded-xl border border-border/80 bg-surface-secondary/30 p-3.5">
+                <div className="space-y-3 border-t border-border/60 pt-4">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
                       <Sparkles className="size-3.5 text-accent" />
@@ -700,8 +700,8 @@ export function PoliciesPage() {
                 </div>
 
                 {/* Multi-Origin Pool */}
-                <div className="space-y-3 rounded-xl border border-border/80 bg-surface-secondary/30 p-3.5">
-                  <div className="flex items-center justify-between gap-2">
+                <div className="space-y-3 border-t border-border/60 pt-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
                       <Network className="size-3.5 text-accent" />
                       {bi(
@@ -709,9 +709,9 @@ export function PoliciesPage() {
                         'Multi-Origin Load-Balancing Pool (empty keeps local node config)',
                       )}
                     </div>
-                    <Chip color="accent" size="sm" variant="soft">
+                    <span className="text-[11px] text-muted">
                       {bi('一致性哈希 + 故障自动摘除', 'Consistent Hashing + Auto Failover')}
-                    </Chip>
+                    </span>
                   </div>
 
                   <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-5">
@@ -731,7 +731,7 @@ export function PoliciesPage() {
                     </TextField>
                     <select
                       aria-label={bi('传输后端', 'Transport backend')}
-                      className="h-9 rounded-xl border border-border bg-surface px-2.5 text-xs text-foreground"
+                      className="h-9 rounded-xl border border-border bg-surface px-2.5 text-base text-foreground sm:text-xs"
                       value={newOrigTransport}
                       onChange={(e) => setNewOrigTransport(e.target.value as OriginTransportMode)}
                     >
@@ -823,83 +823,79 @@ export function PoliciesPage() {
                 </div>
               </>
             ) : null}
-          </Card.Content>
-        </Card>
+          </div>
+        </section>
 
         {/* Version History & Rollback */}
-        <Card className="rounded-2xl">
-          <Card.Header>
-            <Card.Title className="flex items-center gap-2 text-base">
-              <History className="size-4 text-muted" />
-              {bi('配置版本历史与一键回滚', 'Version History & One-Click Rollback')}
-            </Card.Title>
-          </Card.Header>
-          <Card.Content>
-            <div className="max-h-[680px] overflow-y-auto pr-1">
-              <Timeline density="compact">
-                {history.map((rec, idx) => (
-                  <Timeline.Item key={rec.version} status={idx === 0 ? 'current' : 'default'}>
-                    <Timeline.Content className="space-y-1 pb-3">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="font-mono text-xs font-semibold text-foreground">
-                          v{rec.version}
-                        </span>
-                        <span className="text-[11px] text-muted">
-                          {formatTimeShort(rec.created_at_ms, true)}
-                        </span>
-                      </div>
-                      <p className="text-xs text-foreground/90">{rec.summary}</p>
-                      <div className="flex items-center justify-between pt-0.5 text-[11px] text-muted">
-                        <span>
-                          by {rec.created_by} ·{' '}
-                          {bi(
-                            `熔断 ${rec.snapshot.key_overrides.length} 条`,
-                            `${rec.snapshot.key_overrides.length} override(s)`,
-                          )}
-                        </span>
-                        {idx > 0 ? (
-                          <Button
-                            isDisabled={rollbackMut.isPending}
-                            size="sm"
-                            variant="ghost"
-                            onPress={() => rollbackMut.mutate(rec.version)}
-                          >
-                            <RotateCcw className="size-3" />
-                            {bi('回滚', 'Rollback')}
-                          </Button>
-                        ) : (
-                          <Chip color="success" size="sm" variant="soft">
-                            {bi('当前生效', 'Active')}
-                          </Chip>
+        <section className="space-y-4">
+          <h2 className="flex items-center gap-2 text-base font-semibold text-foreground">
+            <History className="size-4 text-muted" />
+            {bi('配置版本历史与一键回滚', 'Version History & One-Click Rollback')}
+          </h2>
+          <div className="max-h-[680px] overflow-y-auto rounded-2xl bg-surface-secondary/35 p-4 pr-3">
+            <Timeline density="compact">
+              {history.map((rec, idx) => (
+                <Timeline.Item key={rec.version} status={idx === 0 ? 'current' : 'default'}>
+                  <Timeline.Content className="space-y-1 pb-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-mono text-xs font-semibold text-foreground">
+                        v{rec.version}
+                      </span>
+                      <span className="text-[11px] text-muted">
+                        {formatTimeShort(rec.created_at_ms, true)}
+                      </span>
+                    </div>
+                    <p className="text-xs leading-relaxed text-foreground/90">{rec.summary}</p>
+                    <div className="flex items-center justify-between pt-0.5 text-[11px] text-muted">
+                      <span>
+                        by {rec.created_by} ·{' '}
+                        {bi(
+                          `熔断 ${rec.snapshot.key_overrides.length} 条`,
+                          `${rec.snapshot.key_overrides.length} override(s)`,
                         )}
-                      </div>
-                    </Timeline.Content>
-                  </Timeline.Item>
-                ))}
-              </Timeline>
-            </div>
-          </Card.Content>
-        </Card>
+                      </span>
+                      {idx > 0 ? (
+                        <Button
+                          isDisabled={rollbackMut.isPending}
+                          size="sm"
+                          variant="ghost"
+                          onPress={() => rollbackMut.mutate(rec.version)}
+                        >
+                          <RotateCcw className="size-3" />
+                          {bi('回滚', 'Rollback')}
+                        </Button>
+                      ) : (
+                        <span className="font-medium text-foreground">
+                          {bi('当前生效', 'Active')}
+                        </span>
+                      )}
+                    </div>
+                  </Timeline.Content>
+                </Timeline.Item>
+              ))}
+            </Timeline>
+          </div>
+        </section>
       </div>
 
       {/* Admin Password Rotation */}
-      <Card className="rounded-2xl">
-        <Card.Header>
-          <Card.Title className="flex items-center gap-2 text-base">
+      <section className="space-y-4 border-t border-border/60 pt-6">
+        <div>
+          <h2 className="flex items-center gap-2 text-base font-semibold text-foreground">
             <KeyRound className="size-4 text-accent" />
             {bi(
               '管理员密码安全（Argon2id + 防爆破限流）',
               'Admin Password Rotation (Argon2id + Rate-Limited)',
             )}
-          </Card.Title>
-          <Card.Description>
+          </h2>
+          <p className="mt-0.5 text-xs leading-relaxed text-muted">
             {bi(
               '支持在线轮换控制台密码（至少 10 位）；公网登录接口内置按 IP 防爆破限流与 HTTPS Secure Cookie。',
               'Rotate console credentials online (minimum 10 characters); public login enforces per-IP rate limiting and HTTPS Secure cookies.',
             )}
-          </Card.Description>
-        </Card.Header>
-        <Card.Content className="space-y-3">
+          </p>
+        </div>
+        <div className="space-y-3 rounded-2xl bg-surface-secondary/35 p-5">
           <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
             <TextField name="old-pwd" value={oldPwd} onChange={setOldPwd}>
               <Label>{bi('当前密码', 'Current Password')}</Label>
@@ -942,8 +938,8 @@ export function PoliciesPage() {
                 : bi('更新管理员密码', 'Update Admin Password')}
             </Button>
           </div>
-        </Card.Content>
-      </Card>
+        </div>
+      </section>
     </div>
   );
 }

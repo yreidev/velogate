@@ -269,49 +269,56 @@ export default function App() {
         </div>
         <Navbar.Spacer />
         <div className="flex items-center gap-2">
-          {healthOverview ? (
-            <button
-              className="hidden items-center gap-2.5 rounded-full border border-border/80 bg-surface-secondary/60 px-3 py-1 text-xs tabular-nums transition-colors hover:bg-surface-secondary md:flex"
-              title={bi('点击查看实时请求日志', 'Open Live Requests')}
-              type="button"
-              onClick={() => setRoute(route === '/live' ? '/' : '/live')}
-            >
-              <span className="inline-flex items-center gap-1.5 font-medium text-foreground">
-                <span
-                  className={`size-2 rounded-full ${
-                    hOnline > 0 && hOnline === hTotalNodes
-                      ? 'bg-success'
-                      : hOnline > 0
-                        ? 'bg-warning'
-                        : 'bg-danger'
-                  }`}
-                />
-                {bi('在线', 'Online')} {hOnline}/{hTotalNodes}
-              </span>
-              <span className="text-border">|</span>
-              <span className="text-muted">
-                {bi('已省', 'Saved')}{' '}
-                <span className="font-semibold text-success">{formatBytes(hSaved)}</span>
-              </span>
-              <span className="text-border">|</span>
-              <span className="text-muted">
-                {hHasSteady ? bi('稳态 ', 'Steady ') : bi('上行 ', 'Upload ')}
-                <span className="font-semibold text-foreground">
-                  {hHasSteady
-                    ? formatRatio(ht?.steady_raw_up_bytes ?? 0, ht?.steady_wire_up_bytes ?? 0)
-                    : formatRatio(ht?.raw_up_bytes ?? 0, ht?.wire_up_bytes ?? 0)}
-                </span>
-              </span>
-              <span className="hidden text-border xl:inline">|</span>
-              <span
-                className={`hidden xl:inline ${
-                  h409 > 0 || hRetrans > 5 ? 'font-medium text-warning' : 'text-muted'
-                }`}
+          <div className="hidden min-w-[290px] justify-end md:flex">
+            {healthOverview ? (
+              <button
+                className="inline-flex items-center gap-2.5 rounded-full border border-border/70 bg-surface-secondary/60 px-3 py-1 text-xs tabular-nums transition-colors hover:bg-surface-secondary"
+                title={bi('点击查看实时请求日志', 'Open Live Requests')}
+                type="button"
+                onClick={() => setRoute(route === '/live' ? '/' : '/live')}
               >
-                {bi('补传', 'Retries')} {h409} · {bi('重传', 'Retrans')} {hRetrans}
-              </span>
-            </button>
-          ) : null}
+                <span className="inline-flex items-center gap-1.5 font-medium text-foreground">
+                  <span
+                    className={`size-2 rounded-full ${
+                      hOnline > 0 && hOnline === hTotalNodes
+                        ? 'bg-success'
+                        : hOnline > 0
+                          ? 'bg-warning'
+                          : 'bg-danger'
+                    }`}
+                  />
+                  {bi('在线', 'Online')} {hOnline}/{hTotalNodes}
+                </span>
+                <span className="text-border">|</span>
+                <span className="text-muted">
+                  {bi('已省', 'Saved')}{' '}
+                  <span className="font-semibold text-success">{formatBytes(hSaved)}</span>
+                </span>
+                <span className="text-border">|</span>
+                <span className="text-muted">
+                  {hHasSteady ? bi('稳态 ', 'Steady ') : bi('上行 ', 'Upload ')}
+                  <span className="font-semibold text-foreground">
+                    {hHasSteady
+                      ? formatRatio(ht?.steady_raw_up_bytes ?? 0, ht?.steady_wire_up_bytes ?? 0)
+                      : formatRatio(ht?.raw_up_bytes ?? 0, ht?.wire_up_bytes ?? 0)}
+                  </span>
+                </span>
+                <span className="hidden text-border xl:inline">|</span>
+                <span
+                  className={`hidden xl:inline ${
+                    h409 > 0 || hRetrans > 5 ? 'font-medium text-warning' : 'text-muted'
+                  }`}
+                >
+                  {bi('补传', 'Retries')} {h409} · {bi('重传', 'Retrans')} {hRetrans}
+                </span>
+              </button>
+            ) : (
+              <div
+                aria-hidden="true"
+                className="h-7 w-[290px] rounded-full bg-surface-secondary/50"
+              />
+            )}
+          </div>
           {recentAlerts24h > 0 ? (
             <Button
               aria-label={bi(
