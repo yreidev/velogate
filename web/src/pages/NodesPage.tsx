@@ -4,10 +4,13 @@ import {
   ArrowUpCircle,
   Check,
   CheckCircle2,
+  Coins,
   Copy,
   ExternalLink,
+  FolderKanban,
   LayoutGrid,
   PauseCircle,
+  Pencil,
   PlayCircle,
   Plus,
   RefreshCw,
@@ -16,9 +19,11 @@ import {
   ShieldAlert,
   Sparkles,
   Table2,
+  Tag,
+  Trash2,
   Wrench,
 } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { EmptyState, Segment } from '../components/ui';
 import {
   api,
@@ -28,7 +33,9 @@ import {
   formatTimeShort,
   formatUptime,
   type NodeRecord,
+  nodeLabel,
   type OnboardingBundle,
+  type UpdateNodeMetaPayload,
   type UpgradePhase,
   type UpgradeStatusPayload,
 } from '../lib/api';
@@ -41,6 +48,16 @@ interface ConfirmAction {
   confirmLabel: string;
   danger?: boolean;
   run: () => void;
+}
+
+interface EditNodeDraft {
+  id: string;
+  rawName: string;
+  displayName: string;
+  groupName: string;
+  tagsText: string;
+  note: string;
+  unitPriceText: string;
 }
 
 function upgradePhaseMeta(
@@ -80,6 +97,7 @@ function isUpgradeActive(st?: UpgradeStatusPayload | null): boolean {
 export function NodesPage() {
   const qc = useQueryClient();
   const { lang, bi } = useI18n();
+  const idPrefix = useId();
   const [showWizard, setShowWizard] = useState(false);
   const [nodeName, setNodeName] = useState('edge-hk-01');
   const [billingMode, setBillingMode] = useState<BillingMode>('out_only');
@@ -91,10 +109,15 @@ export function NodesPage() {
   const [statusFilter, setStatusFilter] = useState<'all' | 'online' | 'degraded' | 'offline'>(
     'all',
   );
+  const [groupFilter, setGroupFilter] = useState<string>('all');
   const [toast, setToast] = useState<{ text: string; tone: 'success' | 'danger' } | null>(null);
   const [pendingConfirm, setPendingConfirm] = useState<ConfirmAction | null>(null);
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   const cancelBtnRef = useRef<HTMLButtonElement | null>(null);
+
+  const [editDraft, setEditDraft] = useState<EditNodeDraft | null>(null);
+  const editDialogRef = useRef<HTMLDialogElement | null>(null);
+  const editNameInputRef = useRef<HTMLInputElement | null>(null);
 
   const flash = (text: string, tone: 'success' | 'danger' = 'success') => {
     setToast({ text, tone });
@@ -111,6 +134,17 @@ export function NodesPage() {
       dlg.close();
     }
   }, [pendingConfirm]);
+
+  useEffect(() => {
+    const dlg = editDialogRef.current;
+    if (!dlg) return;
+    if (editDraft && !dlg.open) {
+      dlg.showModal();
+      editNameInputRef.current?.focus();
+    } else if (!editDraft && dlg.open) {
+      dlg.close();
+    }
+  }, [editDraft]);
 
   const { data, isFetching, refetch } = useQuery({
     queryKey: ['nodes'],
@@ -173,6 +207,32 @@ export function NodesPage() {
     mutationFn: ({ id, action }: { id: string; action: 'bypass' | 'drain' | 'resume' }) =>
       api.nodeAction(id, action),
     onSuccess: () => qc.invalidateQueries({ queryKey: ['nodes'] }),
+  });
+
+  const updateMetaMut = useMutation({
+    mutationFn: ({ id, payload }: { id: string; payload: UpdateNodeMetaPayload }) =>
+      api.updateNodeMeta(id, payload),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['nodes'] });
+      qc.invalidateQueries({ queryKey: ['overview'] });
+      setEditDraft(null);
+      flash(bi('节点分组与备注信息已保存', 'Node metadata saved'));
+    },
+    onError: (err) => {
+      flash(err instanceof Error ? err.message : bi('保存失败', 'Save failed'), 'danger');
+    },
+  });
+
+  const deleteNodeMut = useMutation({
+    mutationFn: (id: string) => api.deleteNode(id),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['nodes'] });
+      qc.invalidateQueries({ queryKey: ['overview'] });
+      flash(bi('已删除离线节点记录', 'Offline node removed'));
+    },
+    onError: (err) => {
+      flash(err instanceof Error ? err.message : bi('删除失败', 'Delete failed'), 'danger');
+    },
   });
 
   const upgradeNodeMut = useMutation({
@@ -245,11 +305,22 @@ export function NodesPage() {
   };
 
   const nodes = data?.nodes ?? [];
-  const onlineCount = nodes.filter((n) => n.status === 'online').length;
-  const totalRss = nodes.reduce((a, n) => a + n.runtime_stats.rss_bytes, 0);
-  const totalBaseCache = nodes.reduce((a, n) => a + n.runtime_stats.base_cache_bytes, 0);
-  const totalBypasses = nodes.reduce((a, n) => a + n.runtime_stats.queue_bypasses, 0);
-  const rttSamples = nodes.map((n) => n.runtime_stats.rtt_ms).filter((v) => v > 0);
+  const allGroups = Array.from(
+    new Set(nodes.map((n) => (n.group_name ?? '').trim()).filter((g) => g.length > 0)),
+  ).sort();
+  const hasUngrouped = nodes.some((n) => !(n.group_name ?? '').trim());
+
+  const groupScopedNodes = nodes.filter((n) => {
+    if (groupFilter === 'all') return true;
+    if (groupFilter === '__ungrouped__') return !(n.group_name ?? '').trim();
+    return (n.group_name ?? '').trim() === groupFilter;
+  });
+
+  const onlineCount = groupScopedNodes.filter((n) => n.status === 'online').length;
+  const totalRss = groupScopedNodes.reduce((a, n) => a + n.runtime_stats.rss_bytes, 0);
+  const totalBaseCache = groupScopedNodes.reduce((a, n) => a + n.runtime_stats.base_cache_bytes, 0);
+  const totalBypasses = groupScopedNodes.reduce((a, n) => a + n.runtime_stats.queue_bypasses, 0);
+  const rttSamples = groupScopedNodes.map((n) => n.runtime_stats.rtt_ms).filter((v) => v > 0);
   const avgRtt =
     rttSamples.length > 0 ? rttSamples.reduce((a, b) => a + b, 0) / rttSamples.length : 0;
 
@@ -258,7 +329,7 @@ export function NodesPage() {
   const panelHasUpdate = Boolean(
     latestVersion && panelVersion && compareSemver(panelVersion, latestVersion) < 0,
   );
-  const outdatedReadyEdges = nodes.filter(
+  const outdatedReadyEdges = groupScopedNodes.filter(
     (n) =>
       n.status !== 'offline' &&
       n.runtime_stats.updater_ready &&
@@ -266,12 +337,74 @@ export function NodesPage() {
       (!n.runtime_stats.version || compareSemver(n.runtime_stats.version, latestVersion) < 0),
   );
 
-  const visibleNodes = nodes.filter((n) => {
+  const visibleNodes = groupScopedNodes.filter((n) => {
     if (statusFilter === 'online') return n.status === 'online';
     if (statusFilter === 'degraded') return n.status === 'bypass' || n.status === 'draining';
     if (statusFilter === 'offline') return n.status === 'offline';
     return true;
   });
+
+  const openEditNode = (n: NodeRecord) => {
+    setEditDraft({
+      id: n.id,
+      rawName: n.name,
+      displayName: n.display_name ?? '',
+      groupName: n.group_name ?? '',
+      tagsText: (n.tags ?? []).join(', '),
+      note: n.note ?? '',
+      unitPriceText:
+        typeof n.unit_price_per_gib === 'number' && Number.isFinite(n.unit_price_per_gib)
+          ? String(n.unit_price_per_gib)
+          : '',
+    });
+  };
+
+  const triggerGroupBatchAction = (action: 'bypass' | 'resume') => {
+    const targets = groupScopedNodes.filter((n) =>
+      action === 'bypass'
+        ? n.status === 'online'
+        : n.status === 'bypass' || n.status === 'draining',
+    );
+    if (targets.length === 0) return;
+    const scopeName =
+      groupFilter === 'all'
+        ? bi('全部节点', 'All nodes')
+        : groupFilter === '__ungrouped__'
+          ? bi('未分组节点', 'Ungrouped nodes')
+          : bi(`分组「${groupFilter}」`, `Group "${groupFilter}"`);
+    setPendingConfirm({
+      title:
+        action === 'bypass'
+          ? bi(
+              `批量直通透传：${scopeName}（${targets.length} 台）`,
+              `Batch Bypass: ${targets.length} node(s)`,
+            )
+          : bi(
+              `批量恢复加速：${scopeName}（${targets.length} 台）`,
+              `Batch Resume: ${targets.length} node(s)`,
+            ),
+      description: bi(
+        `将对 ${targets.map((n) => nodeLabel(n)).join('、')} 下发${action === 'bypass' ? '直通透传' : '恢复加速'}指令。`,
+        `Applies ${action} to ${targets.map((n) => nodeLabel(n)).join(', ')}.`,
+      ),
+      confirmLabel:
+        action === 'bypass'
+          ? bi('确认直通透传', 'Confirm Bypass')
+          : bi('确认恢复加速', 'Confirm Resume'),
+      danger: action === 'bypass',
+      run: () => {
+        for (const n of targets) {
+          actionMut.mutate({ id: n.id, action });
+        }
+        flash(
+          bi(
+            `已向 ${targets.length} 台节点下发${action === 'bypass' ? '直通透传' : '恢复加速'}指令`,
+            `Dispatched ${action} to ${targets.length} node(s)`,
+          ),
+        );
+      },
+    });
+  };
 
   const triggerUpgradeAllEdges = () => {
     if (!latestVersion || outdatedReadyEdges.length === 0) return;
@@ -547,13 +680,95 @@ export function NodesPage() {
         </div>
       </div>
 
+      {/* Group Filter Pills & Batch Group Controls */}
+      {nodes.length > 0 ? (
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="inline-flex items-center gap-1 pr-1 text-xs text-muted">
+              <FolderKanban className="size-3.5" />
+              {bi('节点分组:', 'Groups:')}
+            </span>
+            <button
+              className={`rounded-full border px-2.5 py-1 text-xs transition-colors ${
+                groupFilter === 'all'
+                  ? 'border-accent bg-accent/15 font-medium text-accent'
+                  : 'border-border/80 bg-surface text-muted hover:bg-surface-secondary hover:text-foreground'
+              }`}
+              type="button"
+              onClick={() => setGroupFilter('all')}
+            >
+              {bi('全部', 'All')} ({nodes.length})
+            </button>
+            {allGroups.map((g) => {
+              const cnt = nodes.filter((n) => (n.group_name ?? '').trim() === g).length;
+              const active = groupFilter === g;
+              return (
+                <button
+                  key={g}
+                  className={`rounded-full border px-2.5 py-1 text-xs transition-colors ${
+                    active
+                      ? 'border-accent bg-accent/15 font-medium text-accent'
+                      : 'border-border/80 bg-surface text-muted hover:bg-surface-secondary hover:text-foreground'
+                  }`}
+                  type="button"
+                  onClick={() => setGroupFilter(g)}
+                >
+                  {g} ({cnt})
+                </button>
+              );
+            })}
+            {allGroups.length > 0 && hasUngrouped ? (
+              <button
+                className={`rounded-full border px-2.5 py-1 text-xs transition-colors ${
+                  groupFilter === '__ungrouped__'
+                    ? 'border-accent bg-accent/15 font-medium text-accent'
+                    : 'border-border/80 bg-surface text-muted hover:bg-surface-secondary hover:text-foreground'
+                }`}
+                type="button"
+                onClick={() => setGroupFilter('__ungrouped__')}
+              >
+                {bi('未分组', 'Ungrouped')} (
+                {nodes.filter((n) => !(n.group_name ?? '').trim()).length})
+              </button>
+            ) : null}
+          </div>
+
+          {groupScopedNodes.length > 1 ? (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {groupScopedNodes.some((n) => n.status === 'online') ? (
+                <Button
+                  isDisabled={actionMut.isPending}
+                  size="sm"
+                  variant="tertiary"
+                  onPress={() => triggerGroupBatchAction('bypass')}
+                >
+                  <ShieldAlert className="size-3.5" />
+                  {bi('本组批量透传', 'Batch Bypass')}
+                </Button>
+              ) : null}
+              {groupScopedNodes.some((n) => n.status === 'bypass' || n.status === 'draining') ? (
+                <Button
+                  isDisabled={actionMut.isPending}
+                  size="sm"
+                  variant="secondary"
+                  onPress={() => triggerGroupBatchAction('resume')}
+                >
+                  <PlayCircle className="size-3.5" />
+                  {bi('本组批量恢复', 'Batch Resume')}
+                </Button>
+              ) : null}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+
       {/* Fleet Summary Strip */}
       {nodes.length > 0 ? (
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5 tabular-nums">
           <div className="rounded-2xl border border-border/80 bg-surface px-4 py-3">
             <div className="text-[11px] text-muted">{bi('在线节点数', 'Online Nodes')}</div>
             <div className="mt-1 text-lg font-semibold text-foreground">
-              {onlineCount} / {nodes.length}
+              {onlineCount} / {groupScopedNodes.length}
             </div>
           </div>
           <div className="rounded-2xl border border-border/80 bg-surface px-4 py-3">
@@ -746,10 +961,20 @@ export function NodesPage() {
                   return (
                     <tr key={node.id} className="hover:bg-surface-secondary/40">
                       <td className="py-3 pr-3">
-                        <div className="font-semibold text-foreground">{node.name}</div>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-semibold text-foreground">{nodeLabel(node)}</span>
+                          {node.group_name ? (
+                            <Chip color="accent" size="sm" variant="soft">
+                              {node.group_name}
+                            </Chip>
+                          ) : null}
+                        </div>
                         <div className="font-mono text-[11px] text-muted">
+                          {node.display_name && node.display_name !== node.name
+                            ? `${node.name} · `
+                            : ''}
                           {s.arch || 'linux'}
-                          {s.listen_port ? ` · :${s.listen_port}` : ''} · {node.id.slice(0, 14)}…
+                          {s.listen_port ? ` · :${s.listen_port}` : ''}
                         </div>
                       </td>
                       <td className="py-3 pr-3">{renderUpgradeBadge(node)}</td>
@@ -848,6 +1073,44 @@ export function NodesPage() {
                           >
                             {bi('停流', 'Drain')}
                           </Button>
+                          <Button
+                            aria-label={bi(
+                              `编辑 ${nodeLabel(node)} 分组与备注`,
+                              `Edit ${nodeLabel(node)}`,
+                            )}
+                            size="sm"
+                            variant="tertiary"
+                            onPress={() => openEditNode(node)}
+                          >
+                            <Pencil className="size-3.5" />
+                          </Button>
+                          {node.status === 'offline' ? (
+                            <Button
+                              aria-label={bi(
+                                `删除离线节点 ${nodeLabel(node)}`,
+                                `Delete ${nodeLabel(node)}`,
+                              )}
+                              size="sm"
+                              variant="tertiary"
+                              onPress={() =>
+                                setPendingConfirm({
+                                  title: bi(
+                                    `删除离线节点 ${nodeLabel(node)}`,
+                                    `Delete Offline Node ${nodeLabel(node)}`,
+                                  ),
+                                  description: bi(
+                                    '将永久移除该离线节点及其历史统计记录（不影响其他在线节点）。',
+                                    'Permanently deletes this offline node and its historical telemetry.',
+                                  ),
+                                  confirmLabel: bi('确认删除', 'Delete Node'),
+                                  danger: true,
+                                  run: () => deleteNodeMut.mutate(node.id),
+                                })
+                              }
+                            >
+                              <Trash2 className="size-3.5 text-danger" />
+                            </Button>
+                          ) : null}
                         </div>
                       </td>
                     </tr>
@@ -880,7 +1143,13 @@ export function NodesPage() {
                   <div className="space-y-1">
                     <div className="flex flex-wrap items-center gap-2">
                       <Server className="size-4 text-accent" />
-                      <Card.Title className="text-base">{node.name}</Card.Title>
+                      <Card.Title className="text-base">{nodeLabel(node)}</Card.Title>
+                      {node.group_name ? (
+                        <Chip color="accent" size="sm" variant="soft">
+                          <FolderKanban className="size-3" />
+                          {node.group_name}
+                        </Chip>
+                      ) : null}
                       <StatusChip status={node.status} />
                       {renderUpgradeBadge(node)}
                       <Chip
@@ -894,6 +1163,9 @@ export function NodesPage() {
                       </Chip>
                     </div>
                     <Card.Description className="font-mono text-xs">
+                      {node.display_name && node.display_name !== node.name
+                        ? `${node.name} · `
+                        : ''}
                       {s.arch ? `${s.arch}/${s.libc || 'gnu'}` : 'linux'}
                       {s.listen_port ? ` · :${s.listen_port}` : ''}
                       {s.uptime_secs
@@ -904,6 +1176,30 @@ export function NodesPage() {
                         ? formatTimeShort(node.last_heartbeat_ms, true)
                         : '—'}
                     </Card.Description>
+                    {(node.tags && node.tags.length > 0) ||
+                    node.note ||
+                    typeof node.unit_price_per_gib === 'number' ? (
+                      <div className="flex flex-wrap items-center gap-1.5 pt-0.5 text-[11px]">
+                        {(node.tags ?? []).map((t) => (
+                          <span
+                            key={t}
+                            className="inline-flex items-center gap-1 rounded-md bg-surface-secondary px-1.5 py-0.5 text-muted"
+                          >
+                            <Tag className="size-2.5" />
+                            {t}
+                          </span>
+                        ))}
+                        {typeof node.unit_price_per_gib === 'number' &&
+                        node.unit_price_per_gib > 0 ? (
+                          <span className="inline-flex items-center gap-1 rounded-md bg-success/12 px-1.5 py-0.5 font-mono text-success">
+                            <Coins className="size-2.5" />
+                            {lang === 'en' ? '$' : '¥'}
+                            {node.unit_price_per_gib}/GiB
+                          </span>
+                        ) : null}
+                        {node.note ? <span className="text-muted">· {node.note}</span> : null}
+                      </div>
+                    ) : null}
                   </div>
                   <div className="text-right tabular-nums">
                     <div className="text-xs text-muted">{bi('源站延迟', 'Origin RTT')}</div>
@@ -1098,6 +1394,34 @@ export function NodesPage() {
                         <PauseCircle className="size-3.5" />
                         {bi('维护停流', 'Drain')}
                       </Button>
+                      <Button size="sm" variant="tertiary" onPress={() => openEditNode(node)}>
+                        <Pencil className="size-3.5" />
+                        {bi('分组/备注', 'Edit Info')}
+                      </Button>
+                      {node.status === 'offline' ? (
+                        <Button
+                          size="sm"
+                          variant="tertiary"
+                          onPress={() =>
+                            setPendingConfirm({
+                              title: bi(
+                                `删除离线节点 ${nodeLabel(node)}`,
+                                `Delete Offline Node ${nodeLabel(node)}`,
+                              ),
+                              description: bi(
+                                '将永久移除该离线节点及其历史统计记录（不影响其他在线节点）。',
+                                'Permanently deletes this offline node and its historical telemetry.',
+                              ),
+                              confirmLabel: bi('确认删除', 'Delete Node'),
+                              danger: true,
+                              run: () => deleteNodeMut.mutate(node.id),
+                            })
+                          }
+                        >
+                          <Trash2 className="size-3.5 text-danger" />
+                          {bi('删除', 'Delete')}
+                        </Button>
+                      ) : null}
                     </div>
                   </div>
                 </Card.Content>
@@ -1106,6 +1430,164 @@ export function NodesPage() {
           })}
         </div>
       )}
+
+      {/* Edit Node Metadata Modal (<dialog>, Modern Web Guidance compliant) */}
+      <dialog
+        ref={editDialogRef}
+        aria-labelledby={`${idPrefix}-edit-node-title`}
+        className="m-auto w-full max-w-md rounded-2xl border border-border bg-surface p-0 text-foreground shadow-2xl"
+        onClose={() => {
+          const dlg = editDialogRef.current;
+          if (dlg) dlg.returnValue = '';
+          setEditDraft(null);
+        }}
+      >
+        {editDraft ? (
+          <form
+            aria-labelledby={`${idPrefix}-edit-node-title`}
+            className="space-y-4 p-5"
+            onSubmit={(e) => {
+              e.preventDefault();
+              const parsedPrice = Number.parseFloat(editDraft.unitPriceText.trim());
+              const unit_price_per_gib =
+                editDraft.unitPriceText.trim().length > 0 &&
+                Number.isFinite(parsedPrice) &&
+                parsedPrice >= 0
+                  ? parsedPrice
+                  : null;
+              const tags = editDraft.tagsText
+                .split(/[,，]/)
+                .map((s) => s.trim())
+                .filter(Boolean);
+              updateMetaMut.mutate({
+                id: editDraft.id,
+                payload: {
+                  display_name: editDraft.displayName.trim(),
+                  group_name: editDraft.groupName.trim(),
+                  tags,
+                  note: editDraft.note.trim(),
+                  unit_price_per_gib,
+                },
+              });
+            }}
+          >
+            <div className="space-y-1">
+              <h1
+                className="text-base font-semibold text-foreground"
+                id={`${idPrefix}-edit-node-title`}
+              >
+                {bi('编辑节点分组与备注', 'Edit Node Metadata')}
+              </h1>
+              <p className="font-mono text-xs text-muted">{editDraft.rawName}</p>
+            </div>
+
+            <div className="space-y-3 text-xs">
+              <div className="flex flex-col gap-1">
+                <label className="font-medium text-foreground" htmlFor={`${idPrefix}-dn`}>
+                  {bi('显示别名（留空则显示原始节点名）', 'Display Alias (Optional)')}
+                </label>
+                <input
+                  ref={editNameInputRef}
+                  className="h-9 rounded-xl border border-border bg-background px-3 text-sm text-foreground"
+                  id={`${idPrefix}-dn`}
+                  maxLength={64}
+                  name="display_name"
+                  placeholder={editDraft.rawName}
+                  value={editDraft.displayName}
+                  onChange={(e) => setEditDraft({ ...editDraft, displayName: e.target.value })}
+                />
+              </div>
+
+              <div className="flex flex-col gap-1">
+                <label className="font-medium text-foreground" htmlFor={`${idPrefix}-grp`}>
+                  {bi('所属分组（如：美西 GIA / 香港 CN2 / 日本）', 'Group Name')}
+                </label>
+                <input
+                  className="h-9 rounded-xl border border-border bg-background px-3 text-sm text-foreground"
+                  id={`${idPrefix}-grp`}
+                  list={`${idPrefix}-groups-list`}
+                  maxLength={48}
+                  name="group_name"
+                  placeholder={bi('输入新分组或选择已有分组', 'Enter or pick a group')}
+                  value={editDraft.groupName}
+                  onChange={(e) => setEditDraft({ ...editDraft, groupName: e.target.value })}
+                />
+                <datalist id={`${idPrefix}-groups-list`}>
+                  {allGroups.map((g) => (
+                    <option key={g} value={g} />
+                  ))}
+                </datalist>
+              </div>
+
+              <div className="flex flex-col gap-1">
+                <label className="font-medium text-foreground" htmlFor={`${idPrefix}-tags`}>
+                  {bi('标签（逗号分隔，最多 12 个）', 'Tags (comma-separated)')}
+                </label>
+                <input
+                  className="h-9 rounded-xl border border-border bg-background px-3 text-sm text-foreground"
+                  id={`${idPrefix}-tags`}
+                  name="tags"
+                  placeholder={bi('如：dmit, cn2-gia, 主力', 'e.g. dmit, cn2-gia, prod')}
+                  value={editDraft.tagsText}
+                  onChange={(e) => setEditDraft({ ...editDraft, tagsText: e.target.value })}
+                />
+              </div>
+
+              <div className="flex flex-col gap-1">
+                <label className="font-medium text-foreground" htmlFor={`${idPrefix}-price`}>
+                  {bi(
+                    '节点独立流量单价（元/GiB，可选；总览页将据此精确核算）',
+                    'Custom Traffic Unit Price ($/GiB, Optional)',
+                  )}
+                </label>
+                <input
+                  className="h-9 rounded-xl border border-border bg-background px-3 text-sm text-foreground"
+                  id={`${idPrefix}-price`}
+                  min="0"
+                  name="unit_price_per_gib"
+                  placeholder={bi('如 0.80', 'e.g. 0.09')}
+                  step="0.01"
+                  type="number"
+                  value={editDraft.unitPriceText}
+                  onChange={(e) => setEditDraft({ ...editDraft, unitPriceText: e.target.value })}
+                />
+              </div>
+
+              <div className="flex flex-col gap-1">
+                <label className="font-medium text-foreground" htmlFor={`${idPrefix}-note`}>
+                  {bi('运维备注', 'Operator Note')}
+                </label>
+                <input
+                  className="h-9 rounded-xl border border-border bg-background px-3 text-sm text-foreground"
+                  id={`${idPrefix}-note`}
+                  maxLength={256}
+                  name="note"
+                  placeholder={bi('如：2T/月 双向计费，2027-06 到期', 'e.g. 2TB/mo bidirectional')}
+                  value={editDraft.note}
+                  onChange={(e) => setEditDraft({ ...editDraft, note: e.target.value })}
+                />
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <button
+                className="inline-flex h-8 items-center justify-center rounded-xl border border-border bg-surface-secondary px-3.5 text-xs font-medium text-foreground transition-colors hover:bg-surface-secondary/80"
+                type="button"
+                onClick={() => setEditDraft(null)}
+              >
+                {bi('取消', 'Cancel')}
+              </button>
+              <button
+                className="inline-flex h-8 items-center justify-center rounded-xl bg-accent px-4 text-xs font-medium text-white transition-colors hover:bg-accent/90 disabled:opacity-50"
+                disabled={updateMetaMut.isPending}
+                type="submit"
+              >
+                {updateMetaMut.isPending ? bi('保存中…', 'Saving…') : bi('保存更改', 'Save')}
+              </button>
+            </div>
+          </form>
+        ) : null}
+      </dialog>
 
       {/* Native <dialog> Confirmation Modal (Modern Web Guidance compliant: no role="dialog", autofocus safe cancel) */}
       <dialog

@@ -1,3 +1,4 @@
+mod alerts;
 mod auth;
 mod nodes;
 mod policies;
@@ -11,7 +12,7 @@ use std::time::Duration;
 use anyhow::Context;
 use axum::http::Uri;
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, post};
+use axum::routing::{delete, get, patch, post, put};
 use axum::{Json, Router};
 use tokio::net::TcpListener;
 use tracing::{info, warn};
@@ -20,11 +21,16 @@ use vg_proto::PanelConfig;
 use crate::assets::serve_static;
 use crate::db::now_ms;
 
+use self::alerts::{
+    api_clear_alert_events, api_create_alert_channel, api_delete_alert_channel,
+    api_get_alert_rules, api_list_alert_channels, api_list_alert_events, api_put_alert_rules,
+    api_test_alert_channel, api_update_alert_channel,
+};
 use self::auth::{api_change_password, api_login, api_logout, api_me};
 use self::nodes::{
-    api_anomalies, api_create_bootstrap, api_node_action, api_node_register, api_node_rollback,
-    api_node_upgrade, api_nodes_list, api_overview, api_prometheus_metrics, api_releases_latest,
-    api_system_rollback, api_system_upgrade,
+    api_anomalies, api_create_bootstrap, api_delete_node, api_node_action, api_node_register,
+    api_node_rollback, api_node_upgrade, api_nodes_list, api_overview, api_prometheus_metrics,
+    api_releases_latest, api_system_rollback, api_system_upgrade, api_update_node_meta,
 };
 use self::policies::{
     api_delete_key_override, api_get_policies, api_put_policies, api_rollback_policy,
@@ -150,6 +156,10 @@ pub fn build_router(state: Arc<PanelState>) -> Router {
         .route("/control/ws", get(control_ws_handler))
         .route("/api/overview", get(api_overview))
         .route("/api/nodes", get(api_nodes_list))
+        .route(
+            "/api/nodes/{id}",
+            patch(api_update_node_meta).delete(api_delete_node),
+        )
         .route("/api/nodes/bootstrap-token", post(api_create_bootstrap))
         .route("/api/nodes/{id}/action", post(api_node_action))
         .route("/api/nodes/{id}/upgrade", post(api_node_upgrade))
@@ -157,6 +167,26 @@ pub fn build_router(state: Arc<PanelState>) -> Router {
         .route("/api/releases/latest", get(api_releases_latest))
         .route("/api/system/upgrade", post(api_system_upgrade))
         .route("/api/system/rollback", post(api_system_rollback))
+        .route(
+            "/api/alerts/channels",
+            get(api_list_alert_channels).post(api_create_alert_channel),
+        )
+        .route(
+            "/api/alerts/channels/{id}",
+            put(api_update_alert_channel).delete(api_delete_alert_channel),
+        )
+        .route(
+            "/api/alerts/channels/{id}/test",
+            post(api_test_alert_channel),
+        )
+        .route(
+            "/api/alerts/rules",
+            get(api_get_alert_rules).put(api_put_alert_rules),
+        )
+        .route(
+            "/api/alerts/events",
+            get(api_list_alert_events).delete(api_clear_alert_events),
+        )
         .route("/api/anomalies", get(api_anomalies))
         .route("/api/live/ws", get(live_ws_handler))
         .route("/api/policies", get(api_get_policies).put(api_put_policies))

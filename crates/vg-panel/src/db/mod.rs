@@ -1,3 +1,4 @@
+mod alerts;
 mod metrics;
 mod nodes;
 mod policies;
@@ -19,8 +20,9 @@ use rusqlite::{Connection, OptionalExtension, params};
 use vg_proto::{BillingMode, NodeRole, NodeStatus, OverrideMode, RuntimePolicySnapshot};
 
 pub use self::types::{
+    AlertChannel, AlertChannelKind, AlertChannelPublic, AlertEventRecord, AlertRuleConfig,
     MaintenanceReport, NodeEfficiencyRow, NodeRecord, OverviewPoint, OverviewResponse,
-    OverviewTotals, PolicyVersionRecord,
+    OverviewTotals, PolicyVersionRecord, UpdateNodeMeta,
 };
 
 pub struct PanelDb {
@@ -133,6 +135,42 @@ impl PanelDb {
 
             CREATE INDEX IF NOT EXISTS idx_anomalies_ts ON anomaly_events(ts_ms DESC);
             CREATE INDEX IF NOT EXISTS idx_rollups_ts ON metric_rollups(bucket_ts);
+
+            CREATE TABLE IF NOT EXISTS alert_channels (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                enabled INTEGER NOT NULL DEFAULT 1,
+                target_url TEXT NOT NULL DEFAULT '',
+                secret TEXT NOT NULL DEFAULT '',
+                chat_id TEXT NOT NULL DEFAULT '',
+                created_at_ms INTEGER NOT NULL,
+                updated_at_ms INTEGER NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS alert_rules (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                rules_json TEXT NOT NULL,
+                updated_at_ms INTEGER NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS alert_events (
+                id TEXT PRIMARY KEY,
+                rule_key TEXT NOT NULL,
+                severity TEXT NOT NULL,
+                state TEXT NOT NULL,
+                node_id TEXT NOT NULL DEFAULT '',
+                node_name TEXT NOT NULL DEFAULT '',
+                group_name TEXT NOT NULL DEFAULT '',
+                title TEXT NOT NULL,
+                message TEXT NOT NULL,
+                delivered_channels INTEGER NOT NULL DEFAULT 0,
+                failed_channels INTEGER NOT NULL DEFAULT 0,
+                last_error TEXT NOT NULL DEFAULT '',
+                ts_ms INTEGER NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_alert_events_ts ON alert_events(ts_ms DESC);
             "#,
         )?;
 
@@ -155,6 +193,26 @@ impl PanelDb {
                         ),
                         [],
                     )?;
+                }
+            }
+        }
+
+        // Zero-downtime idempotent column migration for v0.3.1 node grouping, tags, notes & pricing.
+        {
+            let mut stmt = conn.prepare("PRAGMA table_info(nodes)")?;
+            let existing: std::collections::HashSet<String> = stmt
+                .query_map([], |r| r.get::<_, String>(1))?
+                .filter_map(Result::ok)
+                .collect();
+            for (col, ddl) in [
+                ("display_name", "TEXT NOT NULL DEFAULT ''"),
+                ("group_name", "TEXT NOT NULL DEFAULT ''"),
+                ("tags_json", "TEXT NOT NULL DEFAULT '[]'"),
+                ("note", "TEXT NOT NULL DEFAULT ''"),
+                ("unit_price_per_gib", "REAL"),
+            ] {
+                if !existing.contains(col) {
+                    conn.execute(&format!("ALTER TABLE nodes ADD COLUMN {col} {ddl}"), [])?;
                 }
             }
         }

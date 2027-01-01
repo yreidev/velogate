@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use rusqlite::params;
 use vg_proto::{AnomalyEventPayload, MetricRollupPayload, NodeStatus};
 
@@ -108,6 +110,15 @@ impl PanelDb {
     }
 
     pub fn query_overview(&self, range: &str) -> anyhow::Result<OverviewResponse> {
+        self.query_overview_filtered(range, None, None)
+    }
+
+    pub fn query_overview_filtered(
+        &self,
+        range: &str,
+        group_filter: Option<&str>,
+        node_id_filter: Option<&str>,
+    ) -> anyhow::Result<OverviewResponse> {
         let (window_secs, series_bucket_sec): (i64, i64) = match range {
             "1h" => (3600, 60),
             "7d" => (7 * 86400, 3600),
@@ -116,101 +127,110 @@ impl PanelDb {
         };
         let now_secs = now_ms() / 1000;
         let since_ts = now_secs - window_secs;
+        let prev_since_ts = since_ts - window_secs;
 
-        let nodes = self.list_nodes()?;
-        let online_nodes = nodes
+        let group_opt = group_filter
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let node_opt = node_id_filter
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+
+        let all_nodes = self.list_nodes()?;
+        let groups: Vec<String> = all_nodes
+            .iter()
+            .filter_map(|n| {
+                let g = n.group_name.trim();
+                if g.is_empty() {
+                    None
+                } else {
+                    Some(g.to_string())
+                }
+            })
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+
+        let scoped_nodes: Vec<_> = all_nodes
+            .iter()
+            .filter(|n| {
+                if let Some(ref nid) = node_opt
+                    && n.id != *nid
+                {
+                    return false;
+                }
+                if let Some(ref grp) = group_opt {
+                    if grp == "__ungrouped__" {
+                        if !n.group_name.trim().is_empty() {
+                            return false;
+                        }
+                    } else if n.group_name.trim() != grp {
+                        return false;
+                    }
+                }
+                true
+            })
+            .collect();
+
+        let online_nodes = scoped_nodes
             .iter()
             .filter(|n| n.status != NodeStatus::Offline)
             .count();
-        let total_nodes = nodes.len();
+        let total_nodes = scoped_nodes.len();
+        let recent_alerts_24h = self.count_recent_firing_alerts(86_400).unwrap_or(0);
+
+        let has_scope_filter = group_opt.is_some() || node_opt.is_some();
+        let filter_node_ids: Vec<String> = scoped_nodes.iter().map(|n| n.id.clone()).collect();
 
         let conn = self.conn.lock();
-        let totals = conn.query_row(
-            "SELECT
-                COALESCE(SUM(req_count), 0),
-                COALESCE(SUM(raw_up_bytes), 0),
-                COALESCE(SUM(blob_saved_bytes), 0),
-                COALESCE(SUM(wire_up_bytes), 0),
-                COALESCE(SUM(raw_down_bytes), 0),
-                COALESCE(SUM(wire_down_bytes), 0),
-                COALESCE(SUM(client_out_bytes), 0),
-                COALESCE(SUM(steady_raw_up_bytes), 0),
-                COALESCE(SUM(steady_wire_up_bytes), 0),
-                COALESCE(SUM(nic_tx_bytes), 0),
-                COALESCE(SUM(nic_rx_bytes), 0),
-                COALESCE(SUM(origin_l3_out_est_bytes), 0),
-                COALESCE(SUM(origin_retrans_segs), 0),
-                COALESCE(SUM(retry_409_count), 0),
-                COALESCE(SUM(delta_hits), 0),
-                COALESCE(SUM(blob_hits), 0)
-             FROM metric_rollups WHERE bucket_ts >= ?1",
-            params![since_ts],
-            |r| {
-                Ok(OverviewTotals {
-                    req_count: r.get::<_, i64>(0)? as u64,
-                    raw_up_bytes: r.get::<_, i64>(1)? as u64,
-                    blob_saved_bytes: r.get::<_, i64>(2)? as u64,
-                    wire_up_bytes: r.get::<_, i64>(3)? as u64,
-                    raw_down_bytes: r.get::<_, i64>(4)? as u64,
-                    wire_down_bytes: r.get::<_, i64>(5)? as u64,
-                    client_out_bytes: r.get::<_, i64>(6)? as u64,
-                    steady_raw_up_bytes: r.get::<_, i64>(7)? as u64,
-                    steady_wire_up_bytes: r.get::<_, i64>(8)? as u64,
-                    nic_tx_bytes: r.get::<_, i64>(9)? as u64,
-                    nic_rx_bytes: r.get::<_, i64>(10)? as u64,
-                    origin_l3_out_est_bytes: r.get::<_, i64>(11)? as u64,
-                    origin_retrans_segs: r.get::<_, i64>(12)? as u64,
-                    retry_409_count: r.get::<_, i64>(13)? as u64,
-                    delta_hits: r.get::<_, i64>(14)? as u64,
-                    blob_hits: r.get::<_, i64>(15)? as u64,
-                })
-            },
-        )?;
 
-        // Uniformly resample series buckets to match the selected window (`1h` -> 60s,
-        // `24h` -> 300s, `7d`/`30d` -> 3600s) so fine 60s rows and compacted 3600s rows
-        // never create a 60x cliff jump at the 7-day downsampling boundary.
-        let mut stmt_series = conn.prepare(
-            "SELECT
-                (bucket_ts / ?2) * ?2 AS resampled_ts,
-                SUM(req_count),
-                SUM(raw_up_bytes),
-                SUM(wire_up_bytes),
-                SUM(raw_down_bytes),
-                SUM(wire_down_bytes),
-                SUM(client_out_bytes),
-                SUM(nic_tx_bytes),
-                SUM(nic_rx_bytes),
-                SUM(origin_l3_out_est_bytes),
-                SUM(retry_409_count)
-             FROM metric_rollups
-             WHERE bucket_ts >= ?1
-             GROUP BY resampled_ts
-             ORDER BY resampled_ts ASC",
-        )?;
-        let series_rows = stmt_series.query_map(params![since_ts, series_bucket_sec], |r| {
-            Ok(OverviewPoint {
-                bucket_ts: r.get(0)?,
-                req_count: r.get::<_, i64>(1)? as u64,
-                raw_up_bytes: r.get::<_, i64>(2)? as u64,
-                wire_up_bytes: r.get::<_, i64>(3)? as u64,
-                raw_down_bytes: r.get::<_, i64>(4)? as u64,
-                wire_down_bytes: r.get::<_, i64>(5)? as u64,
-                client_out_bytes: r.get::<_, i64>(6)? as u64,
-                nic_tx_bytes: r.get::<_, i64>(7)? as u64,
-                nic_rx_bytes: r.get::<_, i64>(8)? as u64,
-                origin_l3_out_est_bytes: r.get::<_, i64>(9)? as u64,
-                retry_409_count: r.get::<_, i64>(10)? as u64,
-            })
-        })?;
-        let mut series = Vec::new();
-        for p in series_rows {
-            series.push(p?);
-        }
+        // Build safe dynamic `m.node_id IN (?, ?, ...)` filter only when a group/node filter is active.
+        let (totals, prev_totals, series) = if has_scope_filter && filter_node_ids.is_empty() {
+            (
+                OverviewTotals::default(),
+                OverviewTotals::default(),
+                Vec::new(),
+            )
+        } else {
+            let totals = query_totals_window(
+                &conn,
+                since_ts,
+                None,
+                if has_scope_filter {
+                    Some(&filter_node_ids)
+                } else {
+                    None
+                },
+            )?;
+            let prev_totals = query_totals_window(
+                &conn,
+                prev_since_ts,
+                Some(since_ts),
+                if has_scope_filter {
+                    Some(&filter_node_ids)
+                } else {
+                    None
+                },
+            )?;
+            let series = query_series_window(
+                &conn,
+                since_ts,
+                series_bucket_sec,
+                if has_scope_filter {
+                    Some(&filter_node_ids)
+                } else {
+                    None
+                },
+            )?;
+            (totals, prev_totals, series)
+        };
 
         let mut stmt_lb = conn.prepare(
             "SELECT
-                n.id, n.name, n.billing_mode, n.status,
+                n.id, n.name, n.display_name, n.group_name, n.tags_json, n.unit_price_per_gib,
+                n.billing_mode, n.status,
                 COALESCE(SUM(m.req_count), 0),
                 COALESCE(SUM(m.raw_up_bytes), 0),
                 COALESCE(SUM(m.wire_up_bytes), 0),
@@ -230,40 +250,65 @@ impl PanelDb {
              ORDER BY COALESCE(SUM(m.raw_up_bytes), 0) DESC, n.name ASC",
         )?;
         let lb_rows = stmt_lb.query_map(params![since_ts], |r| {
-            let bm_s: String = r.get(2)?;
-            let st_s: String = r.get(3)?;
+            let tags_s: String = r.get(4)?;
+            let bm_s: String = r.get(6)?;
+            let st_s: String = r.get(7)?;
             Ok(NodeEfficiencyRow {
                 node_id: r.get(0)?,
                 name: r.get(1)?,
+                display_name: r.get(2)?,
+                group_name: r.get(3)?,
+                tags: serde_json::from_str(&tags_s).unwrap_or_default(),
+                unit_price_per_gib: r.get(5)?,
                 billing_mode: parse_billing_mode(&bm_s),
                 status: parse_status(&st_s),
-                req_count: r.get::<_, i64>(4)? as u64,
-                raw_up_bytes: r.get::<_, i64>(5)? as u64,
-                wire_up_bytes: r.get::<_, i64>(6)? as u64,
-                blob_saved_bytes: r.get::<_, i64>(7)? as u64,
-                raw_down_bytes: r.get::<_, i64>(8)? as u64,
-                wire_down_bytes: r.get::<_, i64>(9)? as u64,
-                client_out_bytes: r.get::<_, i64>(10)? as u64,
-                steady_raw_up_bytes: r.get::<_, i64>(11)? as u64,
-                steady_wire_up_bytes: r.get::<_, i64>(12)? as u64,
-                origin_l3_out_est_bytes: r.get::<_, i64>(13)? as u64,
-                nic_tx_bytes: r.get::<_, i64>(14)? as u64,
-                retry_409_count: r.get::<_, i64>(15)? as u64,
-                origin_retrans_segs: r.get::<_, i64>(16)? as u64,
+                req_count: r.get::<_, i64>(8)? as u64,
+                raw_up_bytes: r.get::<_, i64>(9)? as u64,
+                wire_up_bytes: r.get::<_, i64>(10)? as u64,
+                blob_saved_bytes: r.get::<_, i64>(11)? as u64,
+                raw_down_bytes: r.get::<_, i64>(12)? as u64,
+                wire_down_bytes: r.get::<_, i64>(13)? as u64,
+                client_out_bytes: r.get::<_, i64>(14)? as u64,
+                steady_raw_up_bytes: r.get::<_, i64>(15)? as u64,
+                steady_wire_up_bytes: r.get::<_, i64>(16)? as u64,
+                origin_l3_out_est_bytes: r.get::<_, i64>(17)? as u64,
+                nic_tx_bytes: r.get::<_, i64>(18)? as u64,
+                retry_409_count: r.get::<_, i64>(19)? as u64,
+                origin_retrans_segs: r.get::<_, i64>(20)? as u64,
             })
         })?;
         let mut leaderboard = Vec::new();
         for row in lb_rows {
-            leaderboard.push(row?);
+            let row = row?;
+            if let Some(ref nid) = node_opt
+                && row.node_id != *nid
+            {
+                continue;
+            }
+            if let Some(ref grp) = group_opt {
+                if grp == "__ungrouped__" {
+                    if !row.group_name.trim().is_empty() {
+                        continue;
+                    }
+                } else if row.group_name.trim() != grp {
+                    continue;
+                }
+            }
+            leaderboard.push(row);
         }
 
         Ok(OverviewResponse {
             range: range.to_string(),
+            active_group: group_opt,
+            active_node_id: node_opt,
+            groups,
             totals,
+            prev_totals,
             series,
             leaderboard,
             online_nodes,
             total_nodes,
+            recent_alerts_24h,
         })
     }
 
@@ -271,7 +316,7 @@ impl PanelDb {
     /// 1. Downsample fine-grained (`bucket_sec < 3600`) rollups older than `fine_retention_secs`
     ///    into exact `3600s` hourly buckets without losing any byte totals;
     /// 2. Delete compacted fine rows and hourly rows older than `hourly_retention_secs`;
-    /// 3. Prune expired anomalies and old bootstrap tokens, then run `PRAGMA optimize`.
+    /// 3. Prune expired anomalies, alert events, and old bootstrap tokens, then run `PRAGMA optimize`.
     pub fn run_maintenance(
         &self,
         now_secs: i64,
@@ -279,8 +324,6 @@ impl PanelDb {
         hourly_retention_secs: i64,
         anomaly_retention_secs: i64,
     ) -> anyhow::Result<MaintenanceReport> {
-        // Align fine_cutoff strictly to a whole-hour boundary so downsampling never splits
-        // a partial hour across fine (60s) and compacted (3600s) buckets.
         let fine_cutoff = (now_secs.saturating_sub(fine_retention_secs.max(3600)) / 3600) * 3600;
         let hourly_cutoff =
             (now_secs.saturating_sub(hourly_retention_secs.max(86400)) / 3600) * 3600;
@@ -357,6 +400,11 @@ impl PanelDb {
             params![anomaly_cutoff_ms],
         )?;
 
+        let deleted_alert_events = tx.execute(
+            "DELETE FROM alert_events WHERE ts_ms < ?1",
+            params![anomaly_cutoff_ms],
+        )?;
+
         let _ = tx.execute(
             "DELETE FROM bootstrap_tokens WHERE expires_at_ms < ?1",
             params![token_cutoff_ms],
@@ -370,8 +418,130 @@ impl PanelDb {
             deleted_fine_rows,
             deleted_hourly_rows,
             deleted_anomalies,
+            deleted_alert_events,
         })
     }
+}
+
+fn query_totals_window(
+    conn: &rusqlite::Connection,
+    since_ts: i64,
+    until_ts: Option<i64>,
+    node_ids: Option<&[String]>,
+) -> anyhow::Result<OverviewTotals> {
+    let mut sql = String::from(
+        "SELECT
+            COALESCE(SUM(req_count), 0),
+            COALESCE(SUM(raw_up_bytes), 0),
+            COALESCE(SUM(blob_saved_bytes), 0),
+            COALESCE(SUM(wire_up_bytes), 0),
+            COALESCE(SUM(raw_down_bytes), 0),
+            COALESCE(SUM(wire_down_bytes), 0),
+            COALESCE(SUM(client_out_bytes), 0),
+            COALESCE(SUM(steady_raw_up_bytes), 0),
+            COALESCE(SUM(steady_wire_up_bytes), 0),
+            COALESCE(SUM(nic_tx_bytes), 0),
+            COALESCE(SUM(nic_rx_bytes), 0),
+            COALESCE(SUM(origin_l3_out_est_bytes), 0),
+            COALESCE(SUM(origin_retrans_segs), 0),
+            COALESCE(SUM(retry_409_count), 0),
+            COALESCE(SUM(delta_hits), 0),
+            COALESCE(SUM(blob_hits), 0)
+         FROM metric_rollups WHERE bucket_ts >= ?",
+    );
+    let mut bound: Vec<rusqlite::types::Value> = vec![since_ts.into()];
+    if let Some(u) = until_ts {
+        sql.push_str(" AND bucket_ts < ?");
+        bound.push(u.into());
+    }
+    if let Some(ids) = node_ids {
+        let placeholders = vec!["?"; ids.len()].join(",");
+        sql.push_str(&format!(" AND node_id IN ({placeholders})"));
+        for id in ids {
+            bound.push(id.clone().into());
+        }
+    }
+    let row = conn.query_row(&sql, rusqlite::params_from_iter(bound.iter()), |r| {
+        Ok(OverviewTotals {
+            req_count: r.get::<_, i64>(0)? as u64,
+            raw_up_bytes: r.get::<_, i64>(1)? as u64,
+            blob_saved_bytes: r.get::<_, i64>(2)? as u64,
+            wire_up_bytes: r.get::<_, i64>(3)? as u64,
+            raw_down_bytes: r.get::<_, i64>(4)? as u64,
+            wire_down_bytes: r.get::<_, i64>(5)? as u64,
+            client_out_bytes: r.get::<_, i64>(6)? as u64,
+            steady_raw_up_bytes: r.get::<_, i64>(7)? as u64,
+            steady_wire_up_bytes: r.get::<_, i64>(8)? as u64,
+            nic_tx_bytes: r.get::<_, i64>(9)? as u64,
+            nic_rx_bytes: r.get::<_, i64>(10)? as u64,
+            origin_l3_out_est_bytes: r.get::<_, i64>(11)? as u64,
+            origin_retrans_segs: r.get::<_, i64>(12)? as u64,
+            retry_409_count: r.get::<_, i64>(13)? as u64,
+            delta_hits: r.get::<_, i64>(14)? as u64,
+            blob_hits: r.get::<_, i64>(15)? as u64,
+        })
+    })?;
+    Ok(row)
+}
+
+fn query_series_window(
+    conn: &rusqlite::Connection,
+    since_ts: i64,
+    series_bucket_sec: i64,
+    node_ids: Option<&[String]>,
+) -> anyhow::Result<Vec<OverviewPoint>> {
+    let mut sql = String::from(
+        "SELECT
+            (bucket_ts / ?) * ? AS resampled_ts,
+            SUM(req_count),
+            SUM(raw_up_bytes),
+            SUM(wire_up_bytes),
+            SUM(raw_down_bytes),
+            SUM(wire_down_bytes),
+            SUM(client_out_bytes),
+            SUM(nic_tx_bytes),
+            SUM(nic_rx_bytes),
+            SUM(origin_l3_out_est_bytes),
+            SUM(retry_409_count),
+            SUM(origin_retrans_segs)
+         FROM metric_rollups
+         WHERE bucket_ts >= ?",
+    );
+    let mut bound: Vec<rusqlite::types::Value> = vec![
+        series_bucket_sec.into(),
+        series_bucket_sec.into(),
+        since_ts.into(),
+    ];
+    if let Some(ids) = node_ids {
+        let placeholders = vec!["?"; ids.len()].join(",");
+        sql.push_str(&format!(" AND node_id IN ({placeholders})"));
+        for id in ids {
+            bound.push(id.clone().into());
+        }
+    }
+    sql.push_str(" GROUP BY resampled_ts ORDER BY resampled_ts ASC");
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt.query_map(rusqlite::params_from_iter(bound.iter()), |r| {
+        Ok(OverviewPoint {
+            bucket_ts: r.get(0)?,
+            req_count: r.get::<_, i64>(1)? as u64,
+            raw_up_bytes: r.get::<_, i64>(2)? as u64,
+            wire_up_bytes: r.get::<_, i64>(3)? as u64,
+            raw_down_bytes: r.get::<_, i64>(4)? as u64,
+            wire_down_bytes: r.get::<_, i64>(5)? as u64,
+            client_out_bytes: r.get::<_, i64>(6)? as u64,
+            nic_tx_bytes: r.get::<_, i64>(7)? as u64,
+            nic_rx_bytes: r.get::<_, i64>(8)? as u64,
+            origin_l3_out_est_bytes: r.get::<_, i64>(9)? as u64,
+            retry_409_count: r.get::<_, i64>(10)? as u64,
+            origin_retrans_segs: r.get::<_, i64>(11)? as u64,
+        })
+    })?;
+    let mut series = Vec::new();
+    for p in rows {
+        series.push(p?);
+    }
+    Ok(series)
 }
 
 fn map_anomaly_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<AnomalyEventPayload> {

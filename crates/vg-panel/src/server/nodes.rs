@@ -14,7 +14,7 @@ use vg_proto::{
     is_valid_release_version,
 };
 
-use crate::db::{NodeRecord, now_ms};
+use crate::db::{NodeRecord, UpdateNodeMeta, now_ms};
 use crate::upgrade::{
     consume_host_upgrade_result, current_arch, current_libc, execute_host_rollback,
     execute_host_upgrade, fetch_latest_release, is_host_updater_ready,
@@ -59,7 +59,9 @@ pub(super) async fn api_overview(
         return r;
     }
     let range = q.get("range").map(String::as_str).unwrap_or("24h");
-    match state.db.query_overview(range) {
+    let group = q.get("group").map(String::as_str);
+    let node_id = q.get("node_id").map(String::as_str);
+    match state.db.query_overview_filtered(range, group, node_id) {
         Ok(mut res) => {
             reconcile_overview_online_state(&state, &mut res);
             Json(res).into_response()
@@ -310,6 +312,71 @@ pub(super) async fn api_node_action(
     Json(serde_json::json!({ "ok": delivered, "action": req.action })).into_response()
 }
 
+pub(super) async fn api_update_node_meta(
+    State(state): State<Arc<PanelState>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(meta): Json<UpdateNodeMeta>,
+) -> Response {
+    if let Err(r) = state.require_admin(&headers) {
+        return r;
+    }
+    match state.db.update_node_meta(&id, &meta) {
+        Ok(Some(mut node)) => {
+            if !state.hub.is_connected(&node.id) {
+                node.status = NodeStatus::Offline;
+            }
+            let upgrade_status = state.hub.get_upgrade_status(&node.id);
+            Json(serde_json::json!({
+                "node": NodeWithUpgrade { node, upgrade_status }
+            }))
+            .into_response()
+        }
+        Ok(None) => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": "node not found" })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+pub(super) async fn api_delete_node(
+    State(state): State<Arc<PanelState>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    if let Err(r) = state.require_admin(&headers) {
+        return r;
+    }
+    if state.hub.is_connected(&id) {
+        return (
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({
+                "error": "无法删除仍在线的节点，请先停止该节点服务待其离线后再删除"
+            })),
+        )
+            .into_response();
+    }
+    match state.db.delete_node(&id) {
+        Ok(true) => Json(serde_json::json!({ "ok": true })).into_response(),
+        Ok(false) => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": "node not found" })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
 #[derive(Deserialize)]
 pub(super) struct TriggerUpgradeReq {
     target_version: String,
@@ -324,6 +391,9 @@ pub(super) async fn api_releases_latest(
         return r;
     }
     if let Some(res) = consume_host_upgrade_result(&state.data_dir) {
+        state
+            .alerts
+            .on_upgrade_status(None, "源站与控制台 (Origin/Panel)", &res);
         *state.host_upgrade_status.write() = Some(res);
     }
 
@@ -546,13 +616,16 @@ pub(super) async fn api_prometheus_metrics(
         Ok(mut ov) => {
             reconcile_overview_online_state(&state, &mut ov);
             let t = ov.totals;
-            let body = format!(
+            let mut body = format!(
                 "# HELP velogate_panel_nodes_total Total registered VeloGate nodes.\n\
                  # TYPE velogate_panel_nodes_total gauge\n\
                  velogate_panel_nodes_total {}\n\
                  # HELP velogate_panel_nodes_online Currently online VeloGate nodes.\n\
                  # TYPE velogate_panel_nodes_online gauge\n\
                  velogate_panel_nodes_online {}\n\
+                 # HELP velogate_panel_alerts_24h Firing alert events over the trailing 24h window.\n\
+                 # TYPE velogate_panel_alerts_24h gauge\n\
+                 velogate_panel_alerts_24h {}\n\
                  # HELP velogate_panel_requests_24h Total requests recorded over the trailing 24h window.\n\
                  # TYPE velogate_panel_requests_24h gauge\n\
                  velogate_panel_requests_24h {}\n\
@@ -582,6 +655,7 @@ pub(super) async fn api_prometheus_metrics(
                  velogate_panel_retrans_segs_24h {}\n",
                 ov.total_nodes,
                 ov.online_nodes,
+                ov.recent_alerts_24h,
                 t.req_count,
                 t.raw_up_bytes,
                 t.wire_up_bytes,
@@ -592,6 +666,39 @@ pub(super) async fn api_prometheus_metrics(
                 t.retry_409_count,
                 t.origin_retrans_segs,
             );
+            if !ov.leaderboard.is_empty() {
+                body.push_str(
+                    "# HELP velogate_node_online Node online state (1=online/bypass/draining, 0=offline).\n\
+                     # TYPE velogate_node_online gauge\n",
+                );
+                for row in &ov.leaderboard {
+                    let node_lbl = escape_prom_label(&row.name);
+                    let group_lbl = escape_prom_label(&row.group_name);
+                    let up = if row.status == NodeStatus::Offline {
+                        0
+                    } else {
+                        1
+                    };
+                    body.push_str(&format!(
+                        "velogate_node_online{{node=\"{node_lbl}\",group=\"{group_lbl}\"}} {up}\n"
+                    ));
+                }
+                body.push_str(
+                    "# HELP velogate_node_saved_bytes_24h Total bytes saved per node over the trailing 24h window.\n\
+                     # TYPE velogate_node_saved_bytes_24h gauge\n",
+                );
+                for row in &ov.leaderboard {
+                    let node_lbl = escape_prom_label(&row.name);
+                    let group_lbl = escape_prom_label(&row.group_name);
+                    let saved = row
+                        .raw_up_bytes
+                        .saturating_add(row.raw_down_bytes)
+                        .saturating_sub(row.wire_up_bytes.saturating_add(row.wire_down_bytes));
+                    body.push_str(&format!(
+                        "velogate_node_saved_bytes_24h{{node=\"{node_lbl}\",group=\"{group_lbl}\"}} {saved}\n"
+                    ));
+                }
+            }
             (
                 StatusCode::OK,
                 [(
@@ -608,4 +715,17 @@ pub(super) async fn api_prometheus_metrics(
         )
             .into_response(),
     }
+}
+
+fn escape_prom_label(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            _ => out.push(ch),
+        }
+    }
+    out
 }

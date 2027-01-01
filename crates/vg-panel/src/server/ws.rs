@@ -73,6 +73,7 @@ async fn handle_node_control_ws(state: Arc<PanelState>, node_id: String, socket:
     let (mut ws_tx, mut ws_rx) = socket.split();
     let (cmd_tx, mut cmd_rx) = mpsc::channel::<PanelToNodeMsg>(64);
     let conn_id = state.hub.register_connection(&node_id, cmd_tx.clone());
+    state.alerts.on_node_connected(&node_id);
 
     // Push latest policy immediately upon connect so node converges fast.
     if let Ok(latest) = state.db.latest_policy() {
@@ -131,12 +132,14 @@ async fn handle_node_control_ws(state: Arc<PanelState>, node_id: String, socket:
                 let _ = state
                     .db
                     .update_node_heartbeat(&node_id, status, synced_version, &stats);
+                state.alerts.on_heartbeat(&node_id, &stats);
             }
             NodeToPanelMsg::Rollup { mut rollup } => {
                 rollup.node_id = node_id.clone();
                 if let Err(e) = state.db.upsert_rollup(&rollup) {
                     warn!(node_id = %node_id, error = %e, "Failed to persist metric rollup");
                 }
+                state.alerts.on_rollup(&node_id, &rollup);
             }
             NodeToPanelMsg::Anomaly { mut event } => {
                 event.node_id = node_id.clone();
@@ -153,6 +156,9 @@ async fn handle_node_control_ws(state: Arc<PanelState>, node_id: String, socket:
                 }
             }
             NodeToPanelMsg::UpgradeProgress { status } => {
+                state
+                    .alerts
+                    .on_upgrade_status(Some(&node_id), &node_id, &status);
                 state.hub.set_upgrade_status(&node_id, status);
             }
         }
@@ -161,6 +167,7 @@ async fn handle_node_control_ws(state: Arc<PanelState>, node_id: String, socket:
     writer_task.abort();
     if state.hub.unregister_connection(&node_id, conn_id) {
         let _ = state.db.set_node_status(&node_id, NodeStatus::Offline);
+        state.alerts.on_node_disconnected(&node_id);
         debug!(node_id = %node_id, conn_id, "Edge node disconnected from Panel control WSS");
     } else {
         debug!(node_id = %node_id, conn_id, "Superseded Edge WSS slot closed; active slot remains online");

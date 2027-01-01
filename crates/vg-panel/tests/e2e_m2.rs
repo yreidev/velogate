@@ -253,6 +253,90 @@ async fn e2e_m2_panel_onboarding_live_inspector_hot_kill_switch_and_rollup() {
         .unwrap();
     let offline_upg_resp = client.request(offline_upg_req).await.unwrap();
     assert_eq!(offline_upg_resp.status(), StatusCode::CONFLICT);
+
+    // 5c. Verify v0.3.1 node grouping metadata PATCH, online DELETE guard, filtered overview & alerts API
+    let patch_node_req = Request::builder()
+        .method(Method::PATCH)
+        .uri(format!("http://{panel_addr}/api/nodes/{node_id}"))
+        .header(CONTENT_TYPE, "application/json")
+        .header(AUTHORIZATION, format!("Bearer {admin_token}"))
+        .body(boxed_full(Bytes::from(
+            r#"{"display_name":"HK Primary","group_name":"hk-cn2","tags":["prod","cn2"],"note":"tier-1","unit_price_per_gib":0.75}"#,
+        )))
+        .unwrap();
+    let patch_resp = client.request(patch_node_req).await.unwrap();
+    assert_eq!(patch_resp.status(), StatusCode::OK);
+    let patch_json: serde_json::Value =
+        serde_json::from_slice(&patch_resp.into_body().collect().await.unwrap().to_bytes())
+            .unwrap();
+    assert_eq!(patch_json["node"]["group_name"], "hk-cn2");
+    assert_eq!(patch_json["node"]["display_name"], "HK Primary");
+
+    // Deleting a currently-online node MUST be blocked with 409 Conflict!
+    let del_online_req = Request::builder()
+        .method(Method::DELETE)
+        .uri(format!("http://{panel_addr}/api/nodes/{node_id}"))
+        .header(AUTHORIZATION, format!("Bearer {admin_token}"))
+        .body(boxed_full(Bytes::new()))
+        .unwrap();
+    let del_online_resp = client.request(del_online_req).await.unwrap();
+    assert_eq!(del_online_resp.status(), StatusCode::CONFLICT);
+
+    // Alert channels SSRF guard blocks loopback & accepts valid HTTPS webhook with masked preview
+    let ssrf_ch_req = Request::builder()
+        .method(Method::POST)
+        .uri(format!("http://{panel_addr}/api/alerts/channels"))
+        .header(CONTENT_TYPE, "application/json")
+        .header(AUTHORIZATION, format!("Bearer {admin_token}"))
+        .body(boxed_full(Bytes::from(
+            r#"{"name":"bad","kind":"webhook","target_url":"http://127.0.0.1:9090/api/auth/me"}"#,
+        )))
+        .unwrap();
+    let ssrf_ch_resp = client.request(ssrf_ch_req).await.unwrap();
+    assert_eq!(ssrf_ch_resp.status(), StatusCode::BAD_REQUEST);
+
+    let ok_ch_req = Request::builder()
+        .method(Method::POST)
+        .uri(format!("http://{panel_addr}/api/alerts/channels"))
+        .header(CONTENT_TYPE, "application/json")
+        .header(AUTHORIZATION, format!("Bearer {admin_token}"))
+        .body(boxed_full(Bytes::from(
+            r#"{"name":"ops-hook","kind":"feishu","target_url":"https://open.feishu.cn/open-apis/bot/v2/hook/secret1234567890"}"#,
+        )))
+        .unwrap();
+    let ok_ch_resp = client.request(ok_ch_req).await.unwrap();
+    assert_eq!(ok_ch_resp.status(), StatusCode::OK);
+    let ok_ch_json: serde_json::Value =
+        serde_json::from_slice(&ok_ch_resp.into_body().collect().await.unwrap().to_bytes())
+            .unwrap();
+    assert!(
+        ok_ch_json["channel"]["target_preview"]
+            .as_str()
+            .unwrap()
+            .ends_with("****7890")
+    );
+
+    // Prometheus /metrics exposes group label and alert gauge
+    let prom_req = Request::builder()
+        .method(Method::GET)
+        .uri(format!("http://{panel_addr}/metrics"))
+        .header(AUTHORIZATION, format!("Bearer {admin_token}"))
+        .body(boxed_full(Bytes::new()))
+        .unwrap();
+    let prom_resp = client.request(prom_req).await.unwrap();
+    assert_eq!(prom_resp.status(), StatusCode::OK);
+    let prom_txt = String::from_utf8(
+        prom_resp
+            .into_body()
+            .collect()
+            .await
+            .unwrap()
+            .to_bytes()
+            .to_vec(),
+    )
+    .unwrap();
+    assert!(prom_txt.contains("velogate_panel_alerts_24h"));
+    assert!(prom_txt.contains(r#"velogate_node_online{node="edge-hk-01",group="hk-cn2"} 1"#));
     assert!(
         !edge_state.telemetry.is_live_subscribed(),
         "Live Inspector must stay OFF when no viewer is connected (zero idle OUT)"

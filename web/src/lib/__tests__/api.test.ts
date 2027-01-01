@@ -1,5 +1,15 @@
 import { describe, expect, it } from 'vitest';
-import { compareSemver, formatBytes, formatRatio, formatSavedPct, formatUptime } from '../api';
+import {
+  buildOverviewReportCsv,
+  compareSemver,
+  formatBytes,
+  formatDeltaPct,
+  formatRatio,
+  formatSavedPct,
+  formatUptime,
+  nodeLabel,
+  type OverviewResponse,
+} from '../api';
 import { resolveInitialLocale } from '../i18n';
 
 describe('formatBytes', () => {
@@ -60,5 +70,75 @@ describe('formatUptime', () => {
     expect(formatUptime(3 * 3600 + 12 * 60, 'en')).toBe('3h 12m');
     expect(formatUptime(2 * 86400 + 5 * 3600, 'zh')).toBe('2天5小时');
     expect(formatUptime(2 * 86400 + 5 * 3600, 'en')).toBe('2d 5h');
+  });
+});
+
+describe('formatDeltaPct, nodeLabel and buildOverviewReportCsv', () => {
+  it('computes period-over-period percentage deltas safely', () => {
+    expect(formatDeltaPct(100, 0)).toBeNull();
+    expect(formatDeltaPct(125, 100)).toBe('+25.0%');
+    expect(formatDeltaPct(80, 100)).toBe('-20.0%');
+    expect(formatDeltaPct(350, 100)).toBe('+250%');
+  });
+
+  it('prefers trimmed display_name over raw node name', () => {
+    expect(nodeLabel({ name: 'edge-01', display_name: '美西主力' })).toBe('美西主力');
+    expect(nodeLabel({ name: 'edge-01', display_name: '   ' })).toBe('edge-01');
+  });
+
+  it('builds billing CSV with per-node price override and formula injection protection', () => {
+    const gib = 1024 * 1024 * 1024;
+    const ov: OverviewResponse = {
+      range: '24h',
+      totals: {
+        req_count: 10,
+        raw_up_bytes: 2 * gib,
+        blob_saved_bytes: 0,
+        wire_up_bytes: gib,
+        raw_down_bytes: 0,
+        wire_down_bytes: 0,
+        client_out_bytes: 0,
+        steady_raw_up_bytes: 0,
+        steady_wire_up_bytes: 0,
+        nic_tx_bytes: 0,
+        nic_rx_bytes: 0,
+        origin_l3_out_est_bytes: 0,
+        origin_retrans_segs: 0,
+        retry_409_count: 0,
+        delta_hits: 0,
+        blob_hits: 0,
+      },
+      series: [],
+      leaderboard: [
+        {
+          node_id: 'n1',
+          name: 'edge-lax',
+          display_name: '=CMD|calc',
+          group_name: '+US-West',
+          billing_mode: 'bidirectional',
+          status: 'online',
+          req_count: 10,
+          raw_up_bytes: 2 * gib,
+          wire_up_bytes: gib,
+          blob_saved_bytes: 0,
+          raw_down_bytes: 0,
+          wire_down_bytes: 0,
+          client_out_bytes: 0,
+          steady_raw_up_bytes: 0,
+          steady_wire_up_bytes: 0,
+          origin_l3_out_est_bytes: 0,
+          nic_tx_bytes: 0,
+          retry_409_count: 0,
+          origin_retrans_segs: 0,
+          unit_price_per_gib: 1.5,
+        },
+      ],
+      online_nodes: 1,
+      total_nodes: 1,
+    };
+    const csv = buildOverviewReportCsv(ov, 0.8);
+    expect(csv).toContain('"\'=CMD|calc"');
+    expect(csv).toContain('"\'+US-West"');
+    expect(csv).toContain('"1.5000"');
   });
 });

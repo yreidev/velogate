@@ -250,3 +250,167 @@ fn overview_resamples_30d_uniformly_across_hourly_and_minute_boundary_and_aligns
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn node_groups_metadata_update_and_filtered_overview_with_prev_totals() {
+    use super::{UpdateNodeMeta, types::AlertChannelKind};
+    use vg_proto::{BillingMode, NodeRole, NodeStatus, RuntimeNodeStats};
+
+    let dir = std::env::temp_dir().join(format!("vg-db-groups-{}", Ulid::generate()));
+    let (db, _) = PanelDb::open(&dir, "admin", Some("secret-pass-01")).unwrap();
+
+    db.upsert_node_hello(
+        "n_us",
+        "dmit-lax",
+        NodeRole::Edge,
+        BillingMode::Bidirectional,
+        NodeStatus::Online,
+        1,
+        &RuntimeNodeStats::default(),
+    )
+    .unwrap();
+    db.upsert_node_hello(
+        "n_hk",
+        "hk-cn2",
+        NodeRole::Edge,
+        BillingMode::OutOnly,
+        NodeStatus::Online,
+        1,
+        &RuntimeNodeStats::default(),
+    )
+    .unwrap();
+
+    let updated = db
+        .update_node_meta(
+            "n_us",
+            &UpdateNodeMeta {
+                display_name: "美西主力".into(),
+                group_name: "美西 GIA".into(),
+                tags: vec!["dmit".into(), "prod".into(), "dmit".into()],
+                note: "2TB/mo".into(),
+                unit_price_per_gib: Some(0.85),
+            },
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(updated.display_name, "美西主力");
+    assert_eq!(updated.group_name, "美西 GIA");
+    assert_eq!(updated.tags, vec!["dmit", "prod"]);
+    assert_eq!(updated.unit_price_per_gib, Some(0.85));
+
+    // Subsequent Edge Hello must preserve Panel-managed metadata!
+    db.upsert_node_hello(
+        "n_us",
+        "dmit-lax",
+        NodeRole::Edge,
+        BillingMode::Bidirectional,
+        NodeStatus::Online,
+        2,
+        &RuntimeNodeStats::default(),
+    )
+    .unwrap();
+    let after_hello = db.get_node("n_us").unwrap().unwrap();
+    assert_eq!(after_hello.group_name, "美西 GIA");
+    assert_eq!(after_hello.display_name, "美西主力");
+
+    let now_sec = now_ms() / 1000;
+    // Current 1h window rollups
+    db.upsert_rollup(&MetricRollupPayload {
+        node_id: "n_us".into(),
+        bucket_ts: now_sec - 300,
+        bucket_sec: 60,
+        req_count: 100,
+        raw_up_bytes: 1_000_000,
+        wire_up_bytes: 10_000,
+        ..Default::default()
+    })
+    .unwrap();
+    db.upsert_rollup(&MetricRollupPayload {
+        node_id: "n_hk".into(),
+        bucket_ts: now_sec - 300,
+        bucket_sec: 60,
+        req_count: 50,
+        raw_up_bytes: 500_000,
+        wire_up_bytes: 5_000,
+        ..Default::default()
+    })
+    .unwrap();
+    // Previous 1h window rollup for n_us (for prev_totals comparison)
+    db.upsert_rollup(&MetricRollupPayload {
+        node_id: "n_us".into(),
+        bucket_ts: now_sec - 4000,
+        bucket_sec: 60,
+        req_count: 80,
+        raw_up_bytes: 800_000,
+        wire_up_bytes: 8_000,
+        ..Default::default()
+    })
+    .unwrap();
+
+    let ov_group = db
+        .query_overview_filtered("1h", Some("美西 GIA"), None)
+        .unwrap();
+    assert_eq!(ov_group.groups, vec!["美西 GIA"]);
+    assert_eq!(ov_group.totals.req_count, 100);
+    assert_eq!(ov_group.prev_totals.req_count, 80);
+    assert_eq!(ov_group.leaderboard.len(), 1);
+    assert_eq!(ov_group.leaderboard[0].node_id, "n_us");
+
+    let ov_ungrouped = db
+        .query_overview_filtered("1h", Some("__ungrouped__"), None)
+        .unwrap();
+    assert_eq!(ov_ungrouped.totals.req_count, 50);
+    assert_eq!(ov_ungrouped.leaderboard.len(), 1);
+    assert_eq!(ov_ungrouped.leaderboard[0].node_id, "n_hk");
+
+    // Alert channels CRUD & masking
+    let ch = db
+        .create_alert_channel(
+            "Ops Feishu",
+            AlertChannelKind::Feishu,
+            true,
+            "https://open.feishu.cn/open-apis/bot/v2/hook/1234567890abcdef",
+            "top-secret-sign",
+            "",
+        )
+        .unwrap();
+    let pub_ch = ch.to_public();
+    assert!(pub_ch.has_secret);
+    assert!(pub_ch.target_preview.ends_with("****cdef"));
+
+    // Updating without providing target_url/secret keeps stored secrets intact
+    let updated_ch = db
+        .update_alert_channel(
+            &ch.id,
+            "Ops Feishu Renamed",
+            AlertChannelKind::Feishu,
+            false,
+            None,
+            None,
+            false,
+            "",
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(updated_ch.secret, "top-secret-sign");
+    assert_eq!(
+        updated_ch.target_url,
+        "https://open.feishu.cn/open-apis/bot/v2/hook/1234567890abcdef"
+    );
+    assert!(!updated_ch.enabled);
+    assert!(db.delete_alert_channel(&ch.id).unwrap());
+
+    // Rules clamping
+    let mut r = db.get_alert_rules().unwrap();
+    r.cooldown_secs = 5; // below min 30
+    r.high_rss_mb = 10; // below min 64
+    let saved_r = db.save_alert_rules(r).unwrap();
+    assert_eq!(saved_r.cooldown_secs, 30);
+    assert_eq!(saved_r.high_rss_mb, 64);
+
+    // Delete node cleans rollups too
+    assert!(db.delete_node("n_hk").unwrap());
+    assert!(db.get_node("n_hk").unwrap().is_none());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

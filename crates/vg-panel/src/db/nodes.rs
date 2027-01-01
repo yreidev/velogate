@@ -7,8 +7,8 @@ use vg_proto::{
 };
 
 use super::{
-    NodeRecord, PanelDb, billing_mode_str, now_ms, parse_billing_mode, parse_role, parse_status,
-    random_hex, role_str, status_str,
+    NodeRecord, PanelDb, UpdateNodeMeta, billing_mode_str, now_ms, parse_billing_mode, parse_role,
+    parse_status, random_hex, role_str, status_str,
 };
 
 impl PanelDb {
@@ -166,32 +166,112 @@ impl PanelDb {
         Ok(())
     }
 
+    pub fn get_node(&self, node_id: &str) -> anyhow::Result<Option<NodeRecord>> {
+        let conn = self.conn.lock();
+        conn.query_row(
+            "SELECT id, name, display_name, group_name, tags_json, note, unit_price_per_gib,
+                    role, billing_mode, status, synced_version, last_heartbeat_ms, runtime_stats_json
+             FROM nodes WHERE id = ?1",
+            params![node_id],
+            map_node_row,
+        )
+        .optional()
+        .map_err(Into::into)
+    }
+
+    pub fn update_node_meta(
+        &self,
+        node_id: &str,
+        meta: &UpdateNodeMeta,
+    ) -> anyhow::Result<Option<NodeRecord>> {
+        let display_name = meta
+            .display_name
+            .trim()
+            .chars()
+            .take(64)
+            .collect::<String>();
+        let group_name = meta.group_name.trim().chars().take(48).collect::<String>();
+        let note = meta.note.trim().chars().take(256).collect::<String>();
+        let mut clean_tags: Vec<String> = Vec::new();
+        for t in &meta.tags {
+            let trimmed = t.trim().chars().take(32).collect::<String>();
+            if !trimmed.is_empty() && !clean_tags.contains(&trimmed) && clean_tags.len() < 12 {
+                clean_tags.push(trimmed);
+            }
+        }
+        let tags_json = serde_json::to_string(&clean_tags)?;
+        let unit_price = meta
+            .unit_price_per_gib
+            .filter(|p| p.is_finite() && *p >= 0.0 && *p <= 10_000.0);
+
+        let updated = {
+            let conn = self.conn.lock();
+            conn.execute(
+                "UPDATE nodes
+                 SET display_name = ?1, group_name = ?2, tags_json = ?3, note = ?4, unit_price_per_gib = ?5
+                 WHERE id = ?6",
+                params![display_name, group_name, tags_json, note, unit_price, node_id],
+            )?
+        };
+        if updated == 0 {
+            return Ok(None);
+        }
+        self.get_node(node_id)
+    }
+
+    pub fn delete_node(&self, node_id: &str) -> anyhow::Result<bool> {
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction()?;
+        let affected = tx.execute("DELETE FROM nodes WHERE id = ?1", params![node_id])?;
+        if affected > 0 {
+            let _ = tx.execute(
+                "DELETE FROM metric_rollups WHERE node_id = ?1",
+                params![node_id],
+            );
+            let _ = tx.execute(
+                "DELETE FROM anomaly_events WHERE node_id = ?1",
+                params![node_id],
+            );
+        }
+        tx.commit()?;
+        Ok(affected > 0)
+    }
+
     pub fn list_nodes(&self) -> anyhow::Result<Vec<NodeRecord>> {
         let conn = self.conn.lock();
         let mut stmt = conn.prepare(
-            "SELECT id, name, role, billing_mode, status, synced_version, last_heartbeat_ms, runtime_stats_json
-             FROM nodes ORDER BY last_heartbeat_ms DESC, name ASC",
+            "SELECT id, name, display_name, group_name, tags_json, note, unit_price_per_gib,
+                    role, billing_mode, status, synced_version, last_heartbeat_ms, runtime_stats_json
+             FROM nodes ORDER BY group_name ASC, last_heartbeat_ms DESC, name ASC",
         )?;
-        let rows = stmt.query_map([], |r| {
-            let role_s: String = r.get(2)?;
-            let bm_s: String = r.get(3)?;
-            let st_s: String = r.get(4)?;
-            let stats_s: String = r.get(7)?;
-            Ok(NodeRecord {
-                id: r.get(0)?,
-                name: r.get(1)?,
-                role: parse_role(&role_s),
-                billing_mode: parse_billing_mode(&bm_s),
-                status: parse_status(&st_s),
-                synced_version: r.get(5)?,
-                last_heartbeat_ms: r.get(6)?,
-                runtime_stats: serde_json::from_str(&stats_s).unwrap_or_default(),
-            })
-        })?;
+        let rows = stmt.query_map([], map_node_row)?;
         let mut out = Vec::new();
         for row in rows {
             out.push(row?);
         }
         Ok(out)
     }
+}
+
+fn map_node_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<NodeRecord> {
+    let tags_s: String = r.get(4)?;
+    let role_s: String = r.get(7)?;
+    let bm_s: String = r.get(8)?;
+    let st_s: String = r.get(9)?;
+    let stats_s: String = r.get(12)?;
+    Ok(NodeRecord {
+        id: r.get(0)?,
+        name: r.get(1)?,
+        display_name: r.get(2)?,
+        group_name: r.get(3)?,
+        tags: serde_json::from_str(&tags_s).unwrap_or_default(),
+        note: r.get(5)?,
+        unit_price_per_gib: r.get(6)?,
+        role: parse_role(&role_s),
+        billing_mode: parse_billing_mode(&bm_s),
+        status: parse_status(&st_s),
+        synced_version: r.get(10)?,
+        last_heartbeat_ms: r.get(11)?,
+        runtime_stats: serde_json::from_str(&stats_s).unwrap_or_default(),
+    })
 }

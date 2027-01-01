@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Activity,
   BarChart3,
+  Bell,
   Languages,
   LogOut,
   Moon,
@@ -16,12 +17,13 @@ import { LoginView } from './components/LoginView';
 import { AppLayout, Navbar, Sidebar } from './components/ui';
 import { api, compareSemver, formatBytes, formatRatio } from './lib/api';
 import { useI18n } from './lib/i18n';
+import { AlertsPage } from './pages/AlertsPage';
 import { LiveInspectorPage } from './pages/LiveInspectorPage';
 import { NodesPage } from './pages/NodesPage';
 import { OverviewPage } from './pages/OverviewPage';
 import { PoliciesPage } from './pages/PoliciesPage';
 
-type PageId = '/' | '/nodes' | '/live' | '/policies';
+type PageId = '/' | '/nodes' | '/live' | '/policies' | '/alerts';
 
 export default function App() {
   const qc = useQueryClient();
@@ -64,6 +66,15 @@ export default function App() {
         'Presets, Hot-Reload & API Key Rules',
       ),
       icon: ShieldCheck,
+    },
+    {
+      href: '/alerts',
+      label: bi('告警与通知', 'Alerts & Hooks'),
+      subtitle: bi(
+        '多渠道告警推送、阈值冷却与事件记录',
+        'Webhook / IM Alerts, Thresholds & History',
+      ),
+      icon: Bell,
     },
   ];
 
@@ -123,7 +134,7 @@ export default function App() {
   );
 
   const navigate = useCallback((href: string) => {
-    const valid: PageId[] = ['/', '/nodes', '/live', '/policies'];
+    const valid: PageId[] = ['/', '/nodes', '/live', '/policies', '/alerts'];
     if (valid.includes(href as PageId)) {
       setRoute(href as PageId);
     }
@@ -147,6 +158,8 @@ export default function App() {
       />
     );
   }
+
+  const recentAlerts24h = healthOverview?.recent_alerts_24h ?? 0;
 
   const activeNav = navItems.find((i) => i.href === route) ?? navItems[0];
 
@@ -196,6 +209,12 @@ export default function App() {
                     <Sidebar.MenuChip>
                       <Chip color="warning" size="sm" variant="soft">
                         {bi('有新版', 'Update')}
+                      </Chip>
+                    </Sidebar.MenuChip>
+                  ) : item.href === '/alerts' && recentAlerts24h > 0 ? (
+                    <Sidebar.MenuChip>
+                      <Chip color="danger" size="sm" variant="soft">
+                        {recentAlerts24h > 99 ? '99+' : recentAlerts24h}
                       </Chip>
                     </Sidebar.MenuChip>
                   ) : null}
@@ -293,6 +312,20 @@ export default function App() {
               </span>
             </button>
           ) : null}
+          {recentAlerts24h > 0 ? (
+            <Button
+              aria-label={bi(
+                `近 24 小时有 ${recentAlerts24h} 条告警`,
+                `${recentAlerts24h} alerts in 24h`,
+              )}
+              size="sm"
+              variant="secondary"
+              onPress={() => setRoute('/alerts')}
+            >
+              <Bell className="size-3.5 text-danger" />
+              <span className="font-mono text-xs text-danger">{recentAlerts24h}</span>
+            </Button>
+          ) : null}
           <Button
             aria-label={bi('切换语言 (中文 / English)', 'Switch language (EN / 中文)')}
             size="sm"
@@ -333,6 +366,7 @@ export default function App() {
         {route === '/nodes' && <NodesPage />}
         {route === '/live' && <LiveInspectorPage />}
         {route === '/policies' && <PoliciesPage />}
+        {route === '/alerts' && <AlertsPage />}
       </div>
     </AppLayout>
   );

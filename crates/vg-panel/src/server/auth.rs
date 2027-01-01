@@ -17,6 +17,7 @@ use subtle::ConstantTimeEq;
 use tracing::{info, warn};
 use vg_proto::{PanelConfig, UpgradeStatusPayload, compute_sha256};
 
+use crate::alerts::AlertEngine;
 use crate::db::{PanelDb, now_ms, random_hex};
 use crate::hub::ControlHub;
 use crate::upgrade::{ReleaseInfo, consume_host_upgrade_result};
@@ -118,6 +119,7 @@ impl LoginRateLimiter {
 pub struct PanelState {
     pub db: Arc<PanelDb>,
     pub hub: Arc<ControlHub>,
+    pub alerts: Arc<AlertEngine>,
     pub config: PanelConfig,
     pub data_dir: PathBuf,
     secret_path: PathBuf,
@@ -170,10 +172,16 @@ impl PanelState {
             s
         };
 
+        let hub = ControlHub::new();
+        let alerts = AlertEngine::new(Arc::clone(&db), Arc::clone(&hub));
         let initial_host_upgrade = consume_host_upgrade_result(&data_dir);
+        if let Some(ref res) = initial_host_upgrade {
+            alerts.on_upgrade_status(None, "源站与控制台 (Origin/Panel)", res);
+        }
         Ok(Arc::new(Self {
             db,
-            hub: ControlHub::new(),
+            hub,
+            alerts,
             config,
             data_dir,
             secret_path,

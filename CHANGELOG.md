@@ -2,6 +2,23 @@
 
 本项目变更记录遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 规范。
 
+## [Unreleased]
+
+v0.3.1 第二期：多渠道实时告警通知、节点分组与标签管理，以及多维可观测与账单分析升级。
+
+### Added
+- **多渠道实时告警通知中心 (`vg-panel`, `web`)**：
+  - 新增 `AlertEngine` 与 SQLite `alert_channels` / `alert_rules` / `alert_events` 表（30 天自动留存清理），零新增外部 Rust 依赖，原生支持 **Telegram、飞书/Lark（含 HMAC 加签）、钉钉（含 HMAC 加签）、企业微信、Bark 与通用 JSON Webhook**；
+  - 内置 5 类运维规则与按 `(rule, node)` 冷却去重：节点离线（默认 30 秒宽限期防 A/B 切换误报 + 恢复上线自动通知）、缓存补传激增、回源丢包重传偏高、节点内存 RSS 预警、远程 OTA 升级失败/回滚/成功通知；
+  - 内置 DNS 解析级 SSRF 防护（拦截回环与云元数据 IP）、API 响应自动脱敏隐藏 Webhook 密钥/Token、一键「测试推送」与新增「告警与通知」页面（侧边栏 + 顶栏 24h 告警角标）。
+- **节点分组、别名、标签、单价与离线清理 (`vg-panel`, `web`)**：
+  - 零停机幂等迁移 `nodes` 表新增 `display_name`、`group_name`、`tags_json`、`note`、`unit_price_per_gib`（心跳上报不覆盖面板托管元数据）；
+  - 新增 `PATCH /api/nodes/{id}` 与 `DELETE /api/nodes/{id}`（在线节点返回 `409` 防误删）；节点页支持分组胶囊筛选、同组批量直通/恢复/升级，以及原生 `<dialog>` 节点元数据编辑弹窗（分组自动联想补全）。
+- **更强的总览观测与账单导出 (`vg-panel`, `web`)**：
+  - `GET /api/overview` 支持 `?group=` / `?node_id=` 下钻筛选，同步返回上一等长周期 `prev_totals` 用于 KPI 卡片环比对比；
+  - 总览主图新增「上行对比 / 下行响应 / 补传与重传」三视图切换，费用估算器支持按各节点独立单价混合核算，并新增一键导出防 CSV 公式注入的周期流量账单报表；
+  - Prometheus `GET /metrics` 同步暴露 `velogate_panel_alerts_24h` 及带 `group` 标签的 `velogate_node_online` / `velogate_node_saved_bytes_24h`。
+
 ## [0.3.0] - 2027-01-01
 
 零 SSH 全网远程升级（OTA）与控制台术语通俗化重构里程碑版本。
