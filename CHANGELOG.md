@@ -2,6 +2,49 @@
 
 本项目变更记录遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 规范。
 
+## [0.2.3] - 2027-01-01
+
+生产 6.5 天实网日志全量排查后的稳定性、省流倍增与安全深度加固合并版本（整合 `v0.2.2` P0 急救修复与 `v0.2.3` 省流/协议/安全升级）。
+
+### Added
+- **去程/回程省流倍增与精细化 409 自愈 (`vg-proto`, `vg-cache`, `vg-sse`, `vg-edge`, `vg-origin`)**：
+  - **外科式精细 `409` 自愈**：`missing-base` 命中 `x-vg-skel+delta+zstd` 时降级为 `x-vg-skel+zstd` 保留已命中多 MB 附件；`missing-chunk` 仅淘汰缺失分块下标并重编局部 `x-vg-[skel+]cdc+zstd` 保留其余已命中 FastCDC 块与抠图；所有精细补传均受二次 409 兜底保护，内部 `409` 永不外泄；
+  - **3 字节紧凑分块确认 (`compact_chunk_ack`)**：新增 `X-VG-Resp-Pref` `;cack=1` 与 `X-VG-Ack-Chunks: all`，大上下文冷启动 HTTP/2 响应头体量从 16–32 KB 骤降至 3 字节并彻底规避 H2 `SETTINGS_MAX_HEADER_LIST_SIZE` 超限；
+  - **默认开启 12 ms SSE 微批合包 + 透传 `;ka=` 心跳节流 + 现代 AI IDE/SDK 白名单扩充**：将 `sse_batch_max_delay_ms` 默认值调整为 `12 ms`（首块仍 0 ms 直吐），透传 `;ka=<secs>` 至 Origin 心跳抑制器，并默认将 Cursor、OpenCode、Cline、Roo、Cherry Studio、Continue、LiteLLM、LangChain、AI SDK、Vercel、aiohttp、Bun、Deno、Electron 及主流浏览器加入 `gzip` 回程白名单；
+  - **实装有界客户端预压解压 (`limits.decode_client_encoding = true`)**：支持对单层 `gzip`/`x-gzip`/`zstd`/`br` 请求体执行受 `max_decompressed_bytes` 硬上限保护的有界解压与溢写（超限返 `413`），解锁客户端自压请求跨轮 L1/L2 去重；
+  - **深层前缀指纹与按源站独立 Base 确认 (`vg-cache`)**：`PrefixFingerprint` 新增 `512 KiB / 1 MiB / 2 MiB / 4 MiB` 深层采样点消除长上下文分支错选；`EdgeBaseCache` 按 `origin_id` 独立追踪 ACK 状态，多源站故障切主零误选 `409`；
+  - **Gemini `?key=` / `?api_key=` 租户隔离与追踪指纹**：在 `tenant_scope_from_request`、`extract_session_key` 与 `key_fingerprint_from_request` 全链路纳入 Gemini URL 查询参数凭据，补齐无 `Authorization` 请求的租户隔离与实时诊断 Key 聚合。
+
+### Security
+- **QUIC `origin-link` 升级 RFC 9266 级 TLS 1.3 信道绑定双向鉴权 (`AuthHelloV3`/`AuthOkV3`)**：通过 `quinn::Connection::export_keying_material` 将 32 字节 TLS 1.3 EKM 绑定进双向 HMAC 挑战，彻底防御 UDP 代理中继伪造（Origin 向后兼容 `AuthHelloV2`/`AuthHello` 实现零中断滚动升级）。
+- **多行 `Content-Encoding` Fail-Closed、RFC 9110 Hop-by-Hop 清理与 Slowloris / 连接超时加固 (`vg-proto`, `vg-edge`, `vg-origin`)**：
+  - Origin 校验全部 `Content-Encoding` 请求头行，拦截拆分/混淆双编码绕过；
+  - Edge/Origin 严格解析并剥离 `Connection` 头动态指定的 hop-by-hop 头及 `Trailer`；
+  - Edge/Origin HTTP/1.1 服务端新增 30 s `header_read_timeout`，Origin TLS 握手新增 10 s 超时，上游与回源客户端统一配置 10 s TCP/TLS 建连超时、`TokioTimer` 空闲池回收、严格按模式隔离 ALPN（`http/1.1` vs `h2`）及 256 KiB H2 Header 列表上限。
+
+### Fixed
+- **修复 `OriginLinkH2` 多域名路由丢失、Exact 加权 HRW 与 CPU 并发槽解耦 (`vg-edge`, `vg-origin`)**：
+  - `origin_link_h2` 新增 `X-VG-Orig-Host` 透传下游原始 `Host`（Origin 匹配 `[[origin.routes]]` 后剥离），修复 H2 隧道下多域名路由退化为默认上游的问题；
+  - `Edge` 将 L1 Blob 扫描与 `HasBlobs` 800 ms 网络预探移出 `zstd_pool` 压缩信号量持槽区间，杜绝网络 RTT 饿死全局压缩并发队列；
+  - `Origin` 将 `new_blob_hints` SHA-256 校验、骨架剥离与 `>= 64 KiB` `XvgSkel` 解码下沉至 `spawn_blocking` 线程池，防止大请求阻塞 Tokio 事件循环；
+  - `OriginPool` 将加权一致性哈希从线性乘法修正为精确 Weighted Rendezvous Hashing `-weight / ln(u)`，并在 `compress.rs` 对 `XvgSkelDeltaZstd`/`XvgSkelCdcZstd` 做精确能力位检查。
+- **彻底根治满容缓存 `409 missing-base` 死循环并压低 Origin 内存 6×–10× (`vg-cache`)**：将 `OriginBaseCache` / `OriginBlobCache` / `OriginChunkCache` / `EdgeBaseCache` / `EdgeBlobIndex` / `EdgeChunkIndex` 全部从 `moka` 默认 `W-TinyLFU` 切换为严格最近使用 `EvictionPolicy::lru()`（修复 `moka` 满容后因严格 `candidate.freq > victims.freq` 100% 拒收 `freq == 0` 新哈希的问题）；`OriginBaseCache` 同步升级为 `lz4_flex` 压缩存储；`EdgeBaseCache` 修复 `buckets` `DashMap` 长期内存泄漏，并优先淘汰未 ACK 候选项以保护已确认基准。
+- **修复 QUIC 共享连接账单 N× 并发放大与误报重传 (`vg-edge`)**：改为按 QUIC 连接在每次 60s Rollup 时单调采样一次 `(l3_out_bytes, lost_packets)`（并在连接关闭/替换时汇总余数），彻底消除并发 SSE 导致的 `origin_l3_out_est_bytes` 虚高与超物理网卡 TX 失真；对共享连接 `high_retrans` 告警增加 10s 去重，并杜绝跨连接/换 socket 时误将累计生命周期字节归咎于单次请求。
+- **QUIC `origin-link` 并发稳定、防 FD 泄漏与 OOM 封堵 (`vg-proto`, `vg-edge`, `vg-origin`)**：
+  - `HeaderDictEncoder` 新增 `confirm_ids` 确认机制（未确认前幂等重发 `HeaderDictInsert`，100% 兼容 v0.2.1 协议）且 Origin 在读取请求体之前即刻应用字典更新、`HeaderDictDecoder` 改用 2,048 槽 FIFO 淘汰取代 8,192 清表，根治并发乱序与长连接清表报错；
+  - 新增 `invalidate_if_id(conn_id)` 与错误分类：单请求超时返回 `504` 且绝不关闭共享连接或重复提交非幂等 POST，避免并发重连踩踏；
+  - 打破 `OriginQuicLink` `Arc` 循环引用并实现 `Drop` 关闭 Endpoint，修复热推策略时 QUIC 连接与 UDP FD 泄漏；新增 IPv6 回退绑定、`BytesMut` 响应切片复用与 QUIC 透传有界读取防 OOM；
+  - Origin QUIC 上游中途断流改用 `send.reset(1)` 取代 `send.finish()`，新增 5s Stream 0 鉴权超时防 Slowloris，并将 `RespStats` 发送改为非阻塞 `try_send`。
+- **修复 SSE 流式帧顺序、Keepalive 误吞正文、`HEAD` 响应体与微包负压缩 (`vg-sse`, `vg-origin`, `vg-codec`, `vg-edge`)**：
+  - `TransformBody` 在转发 HTTP Trailer 前先刷出最终压缩尾帧（gzip CRC32 等）；`SseCoalescerBody` 缓冲非空时不再丢弃 Trailer，且严格校验行首与 `\n\n` 边界防止 TCP 拆包切在 JSON `:` 处被误判为心跳丢弃；流式 `zstd`/`br` 编码器收紧窗口至 `window_log=17` 并为 `StreamingZstdDecoder` 增加 16 MiB 单块解压上限；
+  - 修复 `HEAD` 请求被 Origin 压缩输出空帧体破坏 HTTP/1.1 Keep-Alive 的问题；对 `< 256 B` 非 SSE 小响应跳过压缩消除微包膨胀；
+  - 修复上游合法业务 `415` 误将整台 Edge 降级透传、409 部分补传二次冲突透传与 `ZstdPool` `CCtx`/`DCtx` 超额回池泄漏、TLS 握手失败 `TrackedFd` 未及时失效，以及 WSS 断连 Rollup 丢失/重连空转与解压无上限问题。
+- **Panel 安全加固、Live Inspector 防假死与 `ab-switch.sh` 原子热切 (`vg-panel`, `deploy`)**：
+  - 登录/注册限流改用真实 `ConnectInfo<SocketAddr>`（仅对本机回环反代信任 `X-Real-IP` / 最右侧 `X-Forwarded-For`，忽略伪造 `CF-Connecting-IP` 并在 `deploy/nginx-origin-panel.conf` 显式清空），且满 4,096 桶时严禁清零已有封禁；
+  - 管理员改密立即轮换 `0600` `.panel-session-key` 秒级吊销全部旧 7 天 Session；修复 `sha256:` 非 ASCII 输入切片 panic；`/control/ws` 增加 4 MiB 解压炸弹上限；
+  - Live Inspector 优雅跳过 `RecvError::Lagged` 并双向 `select!` 立即释放 `_viewer_guard`，`ControlHub::subscribe_viewer` 改为先订阅再请求回放并在 0 观看者时回收通道；`/api/overview` 与 `/metrics` 同步按实时 WSS 在线态校准 `online_nodes`；
+  - `deploy/ab-switch.sh` 改为从 Nginx 配置反查活跃槽、前置校验备槽配置、临时副本原子替换 + `nginx -t` 失败自动回滚，并轮询 `velogate_edge_active_inflight == 0` 排空后再停旧槽。
+
 ## [0.2.1] - 2026-12-26
 
 首个公开发布至 GitHub（`yreidev/velogate`）与 GHCR 的多架构版本，补齐 WebUI 全页面 100% 中英双语本地化并加固 GitHub Release / CodeQL 流水线。

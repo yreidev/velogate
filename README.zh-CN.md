@@ -8,7 +8,7 @@
 [![CodeQL](https://github.com/yreidev/velogate/actions/workflows/codeql.yml/badge.svg)](https://github.com/yreidev/velogate/actions/workflows/codeql.yml)
 [![License](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
 [![Rust](https://img.shields.io/badge/Rust-1.95%2B%20(Edition%202024)-orange.svg)](Cargo.toml)
-[![Release](https://img.shields.io/badge/Release-v0.2.1-brightgreen.svg)](https://github.com/yreidev/velogate/releases)
+[![Release](https://img.shields.io/badge/Release-v0.2.3-brightgreen.svg)](https://github.com/yreidev/velogate/releases)
 [![Platforms](https://img.shields.io/badge/Linux-amd64%20%7C%20arm64%20(gnu%20%2B%20musl)-informational.svg)](docs/DEPLOYMENT.md)
 [![Supply Chain](https://img.shields.io/badge/cargo--deny%20%2B%20audit-0%20warnings-brightgreen.svg)](deny.toml)
 
