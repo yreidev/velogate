@@ -85,7 +85,7 @@ flowchart LR
    # 方式 B：从 CNB 镜像/私有仓库安装（支持 --token 或环境变量 CNB_TOKEN）
    export CNB_TOKEN="<你的 CNB 访问令牌>"
    curl -fsSL -H "Authorization: Bearer ${CNB_TOKEN}" \
-     "https://api.cnb.cool/June-Ink/velogate/-/releases/download/v0.2.4/install.sh" \
+     "https://api.cnb.cool/June-Ink/velogate/-/releases/download/v0.3.0/install.sh" \
      -o install.sh
    sudo -E bash install.sh --role origin --version latest --source cnb --repo June-Ink/velogate
 

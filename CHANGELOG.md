@@ -2,9 +2,9 @@
 
 本项目变更记录遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 规范。
 
-## [Unreleased]
+## [0.3.0] - 2027-01-01
 
-v0.3.0 第一期：零 SSH 全网远程升级（OTA）与控制台术语通俗化重构。
+零 SSH 全网远程升级（OTA）与控制台术语通俗化重构里程碑版本。
 
 ### Added
 - **零 SSH 远程一键升级与回滚闭环 (`vg-proto`, `vg-edge`, `vg-panel`, `deploy`, `web`)**：
