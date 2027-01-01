@@ -19,7 +19,7 @@ set -euo pipefail
 #   sudo -E bash install.sh --role edge --version latest --libc musl --source github --repo yreidev/velogate
 #
 #   # 5. 离线 / 本地已下载的 tarball 安装（安装前自动做静态/glibc 兼容性预检）
-#   sudo bash install.sh --role edge --tarball ./velogate-v0.2.3-linux-amd64-musl.tar.gz
+#   sudo bash install.sh --role edge --tarball ./velogate-v0.2.4-linux-amd64-musl.tar.gz
 # =============================================================================
 
 ROLE="edge"          # origin | edge | panel
@@ -498,6 +498,10 @@ if [[ -n "${DEPLOY_DIR}" ]]; then
       ;;
     panel)
       install -m 0644 "${DEPLOY_DIR}/velogate-panel.service" /etc/systemd/system/velogate-panel.service
+      if [[ ! -f /etc/velogate/panel.toml && -f "${DEPLOY_DIR}/panel.example.toml" ]]; then
+        install -m 0600 -o velogate -g velogate "${DEPLOY_DIR}/panel.example.toml" /etc/velogate/panel.toml
+        echo "      Created starter /etc/velogate/panel.toml (please edit public URLs & secrets!)"
+      fi
       ;;
   esac
 
@@ -522,6 +526,7 @@ cat <<EOF
 
 Install complete (role=${ROLE}, arch=${ARCH}, variant=${EXPECT_LIBC}). Next steps:
   - Origin: edit /etc/velogate/origin.toml -> sudo systemctl enable --now velogate-origin
+  - Panel:  edit /etc/velogate/panel.toml  -> sudo systemctl enable --now velogate-panel
   - Edge:   edit /etc/velogate/edge-18080.toml -> sudo systemctl enable --now velogate-edge@18080
   - Upgrade Edge with zero downtime: sudo velogate-ab-switch /etc/nginx/conf.d/velogate.conf
 EOF

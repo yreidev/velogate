@@ -2,6 +2,28 @@
 
 本项目变更记录遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 规范。
 
+## [0.2.4] - 2027-01-01
+
+运维闭环、控制面进阶安全与 WebUI 体验全面收口版本，补齐生产全量审计的最后 6 项遗留优化。
+
+### Added
+- **进程内 `SIGTERM`/`SIGINT` 优雅排水 (`vg-edge`, `vg-panel`, `vg-cli`)**：
+  - Edge 收到终止信号后立即切入 `Draining`（`/healthz` 返 `503`），停接新连接并等待活跃请求与 SSE 流排空（最长 30 s），退出前通过 WSS 主动补刷最后一份 `MetricRollupPayload` 防账单尾段丢失；
+  - Panel 收到终止信号后执行 Axum 优雅排水并对 SQLite 执行 `PRAGMA wal_checkpoint(TRUNCATE)`；`origin --with-panel` 改为共享信号扇出 + `tokio::try_join!` 确保 Origin QUIC `CONNECTION_CLOSE` 与 Panel WAL 落盘双双完成。
+- **策略热推实时重建 `ZstdPool` 与清空源站池回退 (`vg-edge`)**：`EdgeState.zstd_pool` 升级为 `ArcSwap<ZstdPool>`，热改 `max_window_log` / `compress_concurrency` / `compress_queue_timeout_ms` 无需重启 Edge 即秒级生效；Panel 清空 `origins` 覆盖时自动回退至本地 `edge.toml` 源站配置。
+- **独立只读 Prometheus `metrics_token` 与独立 Panel 部署模板 (`vg-proto`, `vg-panel`, `deploy`)**：新增 `PanelConfig.metrics_token`（常量时间校验，仅授权 `GET /metrics`、绝不授予管理 API 权限）；新增 [panel.example.toml](deploy/panel.example.toml) 并在 `deploy/install.sh --role panel` 自动初始化 `/etc/velogate/panel.toml`。
+
+### Security
+- **消除控制面 URL 密钥泄漏与登出即刻吊销单条 Session (`vg-edge`, `vg-panel`, `web`)**：
+  - Edge `/control/ws` 握手鉴权迁入 `Authorization: Bearer <node_token>` 请求头（Panel 保持 `?token=` 兼容滚动升级），浏览器 `/api/live/ws` 复用同源 `HttpOnly` `vg_session` Cookie 不再在 URL 附带 `?token=`，彻底杜绝密钥落入 Nginx 访问日志；
+  - Panel `POST /api/auth/logout` 立即将当前 Session Token SHA-256 写入吊销表，登出后原 Cookie 立即失效无法重放。
+- **Live Inspector CSV 导出防公式注入 (`web`)**：对 `=`, `+`, `-`, `@`, `\t`, `\r` 开头的字符串单元自动前置 `'` 转义，符合 OWASP CSV Injection 防护标准。
+
+### Fixed
+- **修复 Panel 7d/30d 降采样整点对齐与趋势图 60× 分界跳变 (`vg-panel`)**：`run_maintenance` 将 `fine_cutoff` / `hourly_cutoff` 严格对齐整点防止拆分半小时桶；`query_overview` 按窗口统一重采样（`1h -> 60s`、`24h -> 300s`、`7d/30d -> 3600s`），彻底消除超 7 天后细粒度与小时桶混拼导致的 60× 断崖跳变与前端上万点卡顿。
+- **修复 Live Inspector 前端断线不重连、多节点自动跳节点与 2000 条回放卡顿 (`web`)**：新增指数退避自动重连（1s→8s）、锁定已选节点防 15s 刷新跳转串流，并以 80 ms 批量 `Map` 合帧（`O(N+M)` 按 `ts_ms DESC` 保留最新样本）消除 2000 条回放渲染卡顿与最新样本被挤出问题。
+- **修复 `deploy/nginx-origin-panel.conf` 旧版 Nginx 兼容性**：采用通用 `listen 443 ssl http2;` 兼容 Ubuntu 22.04 (Nginx 1.18) / Debian 12 (1.22) / Ubuntu 24.04 (1.24+) 并附 Nginx 1.25.1+ 说明。
+
 ## [0.2.3] - 2027-01-01
 
 生产 6.5 天实网日志全量排查后的稳定性、省流倍增与安全深度加固合并版本（整合 `v0.2.2` P0 急救修复与 `v0.2.3` 省流/协议/安全升级）。
