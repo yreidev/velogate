@@ -52,10 +52,7 @@ fi
 
 mv -f "${REQ_FILE}" "${WORK_REQ}"
 TMP_DIR="$(mktemp -d)"
-cleanup() {
-  rm -rf "${TMP_DIR}" "${WORK_REQ}"
-}
-trap cleanup EXIT
+trap 'rm -rf "${TMP_DIR}" "${WORK_REQ}"' EXIT
 
 write_result() {
   local job_id="$1"
