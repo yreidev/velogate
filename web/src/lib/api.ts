@@ -373,16 +373,61 @@ async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
   return resp.json() as Promise<T>;
 }
 
+export interface AdminProfile {
+  username: string;
+  display_name: string;
+  avatar_url: string;
+}
+
 export const api = {
-  me: () => apiFetch<{ username: string }>('/api/auth/me'),
-  login: async (username: string, password: string) => {
-    const res = await apiFetch<{ username: string; token: string }>('/api/auth/login', {
+  me: () => apiFetch<AdminProfile>('/api/auth/me'),
+  login: async (password: string) => {
+    const res = await apiFetch<AdminProfile & { token: string }>('/api/auth/login', {
       method: 'POST',
-      body: JSON.stringify({ username, password }),
+      body: JSON.stringify({ password }),
     });
     setSavedToken(res.token);
     return res;
   },
+  updateProfile: (payload: { display_name?: string; avatar_url?: string }) =>
+    apiFetch<AdminProfile>('/api/auth/profile', {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+  uploadAvatar: async (file: File) => {
+    const token = getSavedToken();
+    const headers: Record<string, string> = {
+      'Content-Type': file.type || 'application/octet-stream',
+    };
+    if (token) headers.Authorization = `Bearer ${token}`;
+    const resp = await fetch('/api/auth/avatar', {
+      method: 'POST',
+      headers,
+      body: file,
+      credentials: 'include',
+    });
+    if (resp.status === 401) {
+      setSavedToken(null);
+      throw new Error('UNAUTHORIZED');
+    }
+    if (!resp.ok) {
+      const errText = await resp.text();
+      try {
+        const parsed = JSON.parse(errText) as { error?: string };
+        if (parsed.error) throw new Error(parsed.error);
+      } catch (e) {
+        if (e instanceof Error && e.message !== errText && !e.message.startsWith('Unexpected')) {
+          throw e;
+        }
+      }
+      throw new Error(errText || `HTTP ${resp.status}`);
+    }
+    return resp.json() as Promise<AdminProfile>;
+  },
+  deleteAvatar: () =>
+    apiFetch<AdminProfile>('/api/auth/avatar', {
+      method: 'DELETE',
+    }),
   logout: async () => {
     await apiFetch('/api/auth/logout', { method: 'POST' });
     setSavedToken(null);

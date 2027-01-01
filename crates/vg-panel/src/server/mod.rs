@@ -10,6 +10,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Context;
+use axum::extract::DefaultBodyLimit;
 use axum::http::Uri;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, patch, post, put};
@@ -26,7 +27,10 @@ use self::alerts::{
     api_get_alert_rules, api_list_alert_channels, api_list_alert_events, api_put_alert_rules,
     api_test_alert_channel, api_update_alert_channel,
 };
-use self::auth::{api_change_password, api_login, api_logout, api_me};
+use self::auth::{
+    MAX_AVATAR_UPLOAD_BYTES, api_change_password, api_delete_avatar, api_get_avatar, api_login,
+    api_logout, api_me, api_update_profile, api_upload_avatar,
+};
 use self::nodes::{
     api_anomalies, api_create_bootstrap, api_delete_node, api_node_action, api_node_register,
     api_node_rollback, api_node_upgrade, api_nodes_list, api_overview, api_prometheus_metrics,
@@ -151,6 +155,14 @@ pub fn build_router(state: Arc<PanelState>) -> Router {
         .route("/api/auth/login", post(api_login))
         .route("/api/auth/logout", post(api_logout))
         .route("/api/auth/me", get(api_me))
+        .route("/api/auth/profile", patch(api_update_profile))
+        .route(
+            "/api/auth/avatar",
+            get(api_get_avatar)
+                .post(api_upload_avatar)
+                .delete(api_delete_avatar)
+                .layer(DefaultBodyLimit::max(MAX_AVATAR_UPLOAD_BYTES)),
+        )
         .route("/api/auth/change-password", post(api_change_password))
         .route("/api/nodes/register", post(api_node_register))
         .route("/control/ws", get(control_ws_handler))

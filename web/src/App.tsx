@@ -6,17 +6,20 @@ import {
   Bell,
   Languages,
   LogOut,
+  Monitor,
   Moon,
   Server,
   ShieldCheck,
   Sun,
   Zap,
 } from 'lucide-react';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useState } from 'react';
 import { LoginView } from './components/LoginView';
+import { AdminAvatar, ProfileDialog } from './components/ProfileDialog';
 import { AppLayout, Navbar, Sidebar } from './components/ui';
-import { api, compareSemver, formatBytes, formatRatio } from './lib/api';
+import { type AdminProfile, api, compareSemver, formatBytes, formatRatio } from './lib/api';
 import { useI18n } from './lib/i18n';
+import { useTheme } from './lib/theme';
 import { AlertsPage } from './pages/AlertsPage';
 import { LiveInspectorPage } from './pages/LiveInspectorPage';
 import { NodesPage } from './pages/NodesPage';
@@ -28,8 +31,9 @@ type PageId = '/' | '/nodes' | '/live' | '/policies' | '/alerts';
 export default function App() {
   const qc = useQueryClient();
   const { lang, toggleLang, bi } = useI18n();
+  const { mode: themeMode, resolved: resolvedTheme, cycleMode: cycleTheme } = useTheme();
   const [route, setRoute] = useState<PageId>('/');
-  const [dark, setDark] = useState(true);
+  const [profileOpen, setProfileOpen] = useState(false);
 
   const navItems: Array<{
     href: PageId;
@@ -77,17 +81,6 @@ export default function App() {
       icon: Bell,
     },
   ];
-
-  useEffect(() => {
-    const html = document.documentElement;
-    if (dark) {
-      html.classList.add('dark');
-      html.setAttribute('data-theme', 'dark');
-    } else {
-      html.classList.remove('dark');
-      html.setAttribute('data-theme', 'light');
-    }
-  }, [dark]);
 
   const {
     data: me,
@@ -226,13 +219,38 @@ export default function App() {
       </Sidebar.Content>
 
       <Sidebar.Footer>
-        <div className="flex items-center justify-between gap-2 px-2 py-1 text-xs text-muted">
-          <span className="truncate font-mono" data-sidebar="label">
-            {me.username}
-          </span>
+        <div className="flex items-center gap-1.5 rounded-xl bg-surface-secondary/50 p-1.5 transition-colors hover:bg-surface-secondary/80">
+          <button
+            aria-label={bi('编辑个人资料与头像', 'Edit profile and avatar')}
+            className="flex min-w-0 flex-1 items-center gap-2.5 rounded-lg p-0.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-accent"
+            title={bi(
+              '点击自定义头像、昵称与修改密码',
+              'Customize avatar, display name & password',
+            )}
+            type="button"
+            onClick={() => setProfileOpen(true)}
+          >
+            <AdminAvatar
+              avatarUrl={me.avatar_url}
+              displayName={me.display_name}
+              size="sm"
+              username={me.username}
+            />
+            <div className="flex min-w-0 flex-1 flex-col" data-sidebar="label">
+              <span className="truncate text-xs font-semibold leading-tight text-foreground">
+                {me.display_name.trim() || bi('控制台管理员', 'Console Admin')}
+              </span>
+              <span className="truncate text-[11px] leading-tight text-muted">
+                {releaseInfo?.panel_version
+                  ? `v${releaseInfo.panel_version} · ${bi('个人设置', 'Profile')}`
+                  : bi('点击自定义头像', 'Customize profile')}
+              </span>
+            </div>
+          </button>
           <Button
             isIconOnly
             aria-label={bi('退出登录', 'Sign out')}
+            className="shrink-0 text-muted hover:text-danger"
             size="sm"
             variant="ghost"
             onPress={async () => {
@@ -344,12 +362,27 @@ export default function App() {
           </Button>
           <Button
             isIconOnly
-            aria-label={bi('切换明暗主题', 'Toggle dark/light theme')}
+            aria-label={
+              themeMode === 'system'
+                ? bi(
+                    `切换明暗主题（当前：跟随浏览器 · ${resolvedTheme === 'dark' ? '暗色' : '亮色'}）`,
+                    `Switch theme (System · ${resolvedTheme})`,
+                  )
+                : themeMode === 'dark'
+                  ? bi('切换明暗主题（当前：暗色）', 'Switch theme (Dark)')
+                  : bi('切换明暗主题（当前：亮色）', 'Switch theme (Light)')
+            }
             size="sm"
             variant="tertiary"
-            onPress={() => setDark((d) => !d)}
+            onPress={cycleTheme}
           >
-            {dark ? <Sun className="size-4" /> : <Moon className="size-4" />}
+            {themeMode === 'system' ? (
+              <Monitor className="size-4" />
+            ) : themeMode === 'dark' ? (
+              <Moon className="size-4" />
+            ) : (
+              <Sun className="size-4" />
+            )}
           </Button>
         </div>
       </Navbar.Header>
@@ -375,6 +408,14 @@ export default function App() {
         {route === '/policies' && <PoliciesPage />}
         {route === '/alerts' && <AlertsPage />}
       </div>
+      <ProfileDialog
+        open={profileOpen}
+        profile={me}
+        onClose={() => setProfileOpen(false)}
+        onUpdated={(next: AdminProfile) => {
+          qc.setQueryData(['auth-me'], next);
+        }}
+      />
     </AppLayout>
   );
 }

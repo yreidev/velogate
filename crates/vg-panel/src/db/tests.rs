@@ -414,3 +414,50 @@ fn node_groups_metadata_update_and_filtered_overview_with_prev_totals() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn single_admin_password_login_and_custom_profile_validation() {
+    let dir = std::env::temp_dir().join(format!("vg-db-profile-{}", Ulid::generate()));
+    let (db, _) = PanelDb::open(&dir, "admin", Some("initial-pass-1234")).unwrap();
+
+    // Password-only single-admin login works without supplying a username
+    assert_eq!(
+        db.verify_single_admin_password("initial-pass-1234")
+            .as_deref(),
+        Some("admin")
+    );
+    assert!(db.verify_single_admin_password("wrong-pass").is_none());
+
+    // Valid display name + preset / server-processed local avatar URL update cleanly
+    let p1 = db
+        .update_admin_profile("admin", Some("  Akuma Ops  "), Some("preset:emerald"))
+        .unwrap();
+    assert_eq!(p1.display_name, "Akuma Ops");
+    assert_eq!(p1.avatar_url, "preset:emerald");
+
+    let p2 = db
+        .update_admin_profile("admin", None, Some("/api/auth/avatar?v=a1b2c3d4e5f6"))
+        .unwrap();
+    assert_eq!(p2.display_name, "Akuma Ops");
+    assert_eq!(p2.avatar_url, "/api/auth/avatar?v=a1b2c3d4e5f6");
+
+    // Reject untrusted external URLs and XSS vectors (SVG, javascript:, client data URI)
+    assert!(
+        db.update_admin_profile(
+            "admin",
+            None,
+            Some("data:image/svg+xml;base64,PHN2Zz48c2NyaXB0Lz48L3N2Zz4="),
+        )
+        .is_err()
+    );
+    assert!(
+        db.update_admin_profile("admin", None, Some("javascript:alert(1)"))
+            .is_err()
+    );
+    assert!(
+        db.update_admin_profile("admin", None, Some("https://evil.example/a.png"))
+            .is_err()
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

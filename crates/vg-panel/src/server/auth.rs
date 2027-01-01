@@ -1,4 +1,5 @@
 use std::collections::{HashMap, VecDeque};
+use std::io::Cursor;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -6,10 +7,13 @@ use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use axum::Json;
+use axum::body::Bytes;
 use axum::extract::{ConnectInfo, Extension, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use hmac::{Hmac, KeyInit, Mac};
+use image::imageops::FilterType;
+use image::{ImageFormat, ImageReader, Limits};
 use parking_lot::{Mutex, RwLock};
 use serde::Deserialize;
 use sha2::Sha256;
@@ -400,7 +404,8 @@ pub(super) fn rate_limited_response(retry_after_secs: u64) -> Response {
 
 #[derive(Deserialize)]
 pub(super) struct LoginReq {
-    username: String,
+    #[serde(default)]
+    username: Option<String>,
     password: String,
 }
 
@@ -417,26 +422,38 @@ pub(super) async fn api_login(
     }
 
     let db = Arc::clone(&state.db);
-    let user = req.username.clone();
+    let explicit_user = req
+        .username
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
     let pass = req.password.clone();
-    let ok = tokio::task::spawn_blocking(move || db.verify_admin_login(&user, &pass))
-        .await
-        .unwrap_or(false);
+    let authed_user = tokio::task::spawn_blocking(move || match explicit_user {
+        Some(u) => db.verify_admin_login(&u, &pass).then_some(u),
+        None => db.verify_single_admin_password(&pass),
+    })
+    .await
+    .ok()
+    .flatten();
 
-    if !ok {
+    let Some(username) = authed_user else {
         state.auth_limiter.record_failure(&ip_key);
         return (
             StatusCode::UNAUTHORIZED,
             Json(serde_json::json!({ "error": "invalid credentials" })),
         )
             .into_response();
-    }
+    };
 
     state.auth_limiter.reset(&ip_key);
-    let token = state.sign_session_token(&req.username);
+    let token = state.sign_session_token(&username);
     let cookie = state.format_session_cookie(&token, 604800, state.is_https_request(&headers));
+    let profile = state.db.get_admin_profile(&username);
     let mut resp = Json(serde_json::json!({
-        "username": req.username,
+        "username": profile.username,
+        "display_name": profile.display_name,
+        "avatar_url": profile.avatar_url,
         "token": token
     }))
     .into_response();
@@ -524,8 +541,198 @@ pub(super) async fn api_change_password(
 
 pub(super) async fn api_me(State(state): State<Arc<PanelState>>, headers: HeaderMap) -> Response {
     match state.require_admin(&headers) {
-        Ok(username) => Json(serde_json::json!({ "username": username })).into_response(),
+        Ok(username) => Json(state.db.get_admin_profile(&username)).into_response(),
         Err(resp) => resp,
+    }
+}
+
+#[derive(Deserialize)]
+pub(super) struct UpdateProfileReq {
+    display_name: Option<String>,
+    avatar_url: Option<String>,
+}
+
+pub(super) async fn api_update_profile(
+    State(state): State<Arc<PanelState>>,
+    headers: HeaderMap,
+    Json(req): Json<UpdateProfileReq>,
+) -> Response {
+    let username = match state.require_admin(&headers) {
+        Ok(u) => u,
+        Err(resp) => return resp,
+    };
+    match state.db.update_admin_profile(
+        &username,
+        req.display_name.as_deref(),
+        req.avatar_url.as_deref(),
+    ) {
+        Ok(profile) => Json(profile).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+pub(super) const MAX_AVATAR_UPLOAD_BYTES: usize = 5 * 1024 * 1024;
+const AVATAR_OUTPUT_SIZE: u32 = 256;
+const AVATAR_FILENAME: &str = "admin-avatar.png";
+
+/// Validate magic bytes, enforce decompression-bomb pixel/memory caps, center-crop to 1:1,
+/// Lanczos3 resize to 256x256, and re-encode as fresh PNG (stripping all EXIF/GPS metadata).
+pub(super) fn process_avatar_image(raw: &[u8]) -> anyhow::Result<Vec<u8>> {
+    if raw.is_empty() {
+        anyhow::bail!("uploaded image is empty");
+    }
+    if raw.len() > MAX_AVATAR_UPLOAD_BYTES {
+        anyhow::bail!("uploaded image exceeds 5 MiB limit");
+    }
+    let mut reader = ImageReader::new(Cursor::new(raw))
+        .with_guessed_format()
+        .map_err(|e| anyhow::anyhow!("failed to inspect image header: {e}"))?;
+    let Some(fmt) = reader.format() else {
+        anyhow::bail!("unsupported image format (use PNG, JPEG, WebP, or GIF)");
+    };
+    if !matches!(
+        fmt,
+        ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::WebP | ImageFormat::Gif
+    ) {
+        anyhow::bail!("unsupported image format (use PNG, JPEG, WebP, or GIF)");
+    }
+    let mut limits = Limits::default();
+    limits.max_image_width = Some(4096);
+    limits.max_image_height = Some(4096);
+    limits.max_alloc = Some(64 * 1024 * 1024);
+    reader.limits(limits);
+
+    let decoded = reader
+        .decode()
+        .map_err(|e| anyhow::anyhow!("failed to decode uploaded image: {e}"))?;
+    let square =
+        decoded.resize_to_fill(AVATAR_OUTPUT_SIZE, AVATAR_OUTPUT_SIZE, FilterType::Lanczos3);
+    let mut out = Vec::with_capacity(32 * 1024);
+    square
+        .write_to(&mut Cursor::new(&mut out), ImageFormat::Png)
+        .map_err(|e| anyhow::anyhow!("failed to encode processed avatar: {e}"))?;
+    Ok(out)
+}
+
+pub(super) async fn api_upload_avatar(
+    State(state): State<Arc<PanelState>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let username = match state.require_admin(&headers) {
+        Ok(u) => u,
+        Err(resp) => return resp,
+    };
+
+    let processed = match tokio::task::spawn_blocking(move || process_avatar_image(&body)).await {
+        Ok(Ok(png)) => png,
+        Ok(Err(e)) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "error": e.to_string() })),
+            )
+                .into_response();
+        }
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error": e.to_string() })),
+            )
+                .into_response();
+        }
+    };
+
+    let hash_tag = hex::encode(&compute_sha256(&processed)[..6]);
+    let avatar_path = state.data_dir.join(AVATAR_FILENAME);
+    let tmp_path = state
+        .data_dir
+        .join(format!("{AVATAR_FILENAME}.tmp-{}", random_hex(4)));
+
+    if let Err(e) = tokio::fs::write(&tmp_path, &processed).await {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": format!("failed writing avatar: {e}") })),
+        )
+            .into_response();
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&tmp_path, std::fs::Permissions::from_mode(0o600));
+    }
+    if let Err(e) = tokio::fs::rename(&tmp_path, &avatar_path).await {
+        let _ = tokio::fs::remove_file(&tmp_path).await;
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": format!("failed saving avatar: {e}") })),
+        )
+            .into_response();
+    }
+
+    let avatar_url = format!("/api/auth/avatar?v={hash_tag}");
+    match state
+        .db
+        .update_admin_profile(&username, None, Some(&avatar_url))
+    {
+        Ok(profile) => Json(profile).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+pub(super) async fn api_get_avatar(
+    State(state): State<Arc<PanelState>>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(resp) = state.require_admin(&headers) {
+        return resp;
+    }
+    let avatar_path = state.data_dir.join(AVATAR_FILENAME);
+    match tokio::fs::read(&avatar_path).await {
+        Ok(bytes) => (
+            StatusCode::OK,
+            [
+                (header::CONTENT_TYPE, HeaderValue::from_static("image/png")),
+                (
+                    header::X_CONTENT_TYPE_OPTIONS,
+                    HeaderValue::from_static("nosniff"),
+                ),
+                (
+                    header::CACHE_CONTROL,
+                    HeaderValue::from_static("private, max-age=31536000, immutable"),
+                ),
+            ],
+            bytes,
+        )
+            .into_response(),
+        Err(_) => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+pub(super) async fn api_delete_avatar(
+    State(state): State<Arc<PanelState>>,
+    headers: HeaderMap,
+) -> Response {
+    let username = match state.require_admin(&headers) {
+        Ok(u) => u,
+        Err(resp) => return resp,
+    };
+    let avatar_path = state.data_dir.join(AVATAR_FILENAME);
+    let _ = tokio::fs::remove_file(&avatar_path).await;
+    match state.db.update_admin_profile(&username, None, Some("")) {
+        Ok(profile) => Json(profile).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": e.to_string() })),
+        )
+            .into_response(),
     }
 }
 
@@ -643,5 +850,30 @@ mod tests {
         assert!(state.require_metrics_auth(&bad_hdrs).is_err());
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn server_avatar_processor_center_crops_resizes_and_rejects_non_images() {
+        // Generate a synthetic non-square 400x200 RGB PNG
+        let src = image::DynamicImage::ImageRgb8(image::RgbImage::from_fn(400, 200, |x, y| {
+            image::Rgb([(x % 255) as u8, (y % 255) as u8, 128])
+        }));
+        let mut raw_png = Vec::new();
+        src.write_to(&mut Cursor::new(&mut raw_png), ImageFormat::Png)
+            .unwrap();
+
+        let processed = process_avatar_image(&raw_png).unwrap();
+        let out_img = ImageReader::new(Cursor::new(&processed))
+            .with_guessed_format()
+            .unwrap();
+        assert_eq!(out_img.format(), Some(ImageFormat::Png));
+        let decoded = out_img.decode().unwrap();
+        assert_eq!(decoded.width(), AVATAR_OUTPUT_SIZE);
+        assert_eq!(decoded.height(), AVATAR_OUTPUT_SIZE);
+
+        // Reject SVG / garbage payloads
+        assert!(process_avatar_image(b"<svg xmlns='http://www.w3.org/2000/svg'></svg>").is_err());
+        assert!(process_avatar_image(b"not an image").is_err());
+        assert!(process_avatar_image(b"").is_err());
     }
 }

@@ -25,6 +25,41 @@ pub use self::types::{
     OverviewTotals, PolicyVersionRecord, UpdateNodeMeta,
 };
 
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct AdminProfile {
+    pub username: String,
+    pub display_name: String,
+    pub avatar_url: String,
+}
+
+const MAX_DISPLAY_NAME_CHARS: usize = 48;
+
+pub fn validate_avatar_url(raw: &str) -> anyhow::Result<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(String::new());
+    }
+    if matches!(
+        trimmed,
+        "preset:indigo"
+            | "preset:emerald"
+            | "preset:amber"
+            | "preset:rose"
+            | "preset:cyan"
+            | "preset:violet"
+    ) {
+        return Ok(trimmed.to_string());
+    }
+    if let Some(ver) = trimmed.strip_prefix("/api/auth/avatar?v=")
+        && !ver.is_empty()
+        && ver.len() <= 32
+        && ver.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        return Ok(trimmed.to_string());
+    }
+    bail!("avatar must be a server-uploaded image or a built-in preset")
+}
+
 pub struct PanelDb {
     pub(super) conn: Mutex<Connection>,
 }
@@ -217,6 +252,26 @@ impl PanelDb {
             }
         }
 
+        // Zero-downtime idempotent column migration for single-admin display name & custom avatar.
+        {
+            let mut stmt = conn.prepare("PRAGMA table_info(admin_users)")?;
+            let existing: std::collections::HashSet<String> = stmt
+                .query_map([], |r| r.get::<_, String>(1))?
+                .filter_map(Result::ok)
+                .collect();
+            for (col, ddl) in [
+                ("display_name", "TEXT NOT NULL DEFAULT ''"),
+                ("avatar_url", "TEXT NOT NULL DEFAULT ''"),
+            ] {
+                if !existing.contains(col) {
+                    conn.execute(
+                        &format!("ALTER TABLE admin_users ADD COLUMN {col} {ddl}"),
+                        [],
+                    )?;
+                }
+            }
+        }
+
         let db = Arc::new(Self {
             conn: Mutex::new(conn),
         });
@@ -288,6 +343,82 @@ impl PanelDb {
         Argon2::default()
             .verify_password(password.as_bytes(), &parsed)
             .is_ok()
+    }
+
+    /// Single-admin password-only login: verifies the password against the primary admin account
+    /// and returns its canonical username on success.
+    pub fn verify_single_admin_password(&self, password: &str) -> Option<String> {
+        let row: Option<(String, String)> = {
+            let conn = self.conn.lock();
+            conn.query_row(
+                "SELECT username, password_hash FROM admin_users ORDER BY created_at_ms ASC LIMIT 1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .ok()
+            .flatten()
+        };
+        let (username, hash_str) = row?;
+        let parsed = PasswordHash::new(&hash_str).ok()?;
+        Argon2::default()
+            .verify_password(password.as_bytes(), &parsed)
+            .ok()?;
+        Some(username)
+    }
+
+    pub fn get_admin_profile(&self, username: &str) -> AdminProfile {
+        let conn = self.conn.lock();
+        conn.query_row(
+            "SELECT username, display_name, avatar_url FROM admin_users WHERE username = ?1",
+            params![username],
+            |r| {
+                Ok(AdminProfile {
+                    username: r.get(0)?,
+                    display_name: r.get(1)?,
+                    avatar_url: r.get(2)?,
+                })
+            },
+        )
+        .optional()
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| AdminProfile {
+            username: username.to_string(),
+            display_name: String::new(),
+            avatar_url: String::new(),
+        })
+    }
+
+    pub fn update_admin_profile(
+        &self,
+        username: &str,
+        display_name: Option<&str>,
+        avatar_url: Option<&str>,
+    ) -> anyhow::Result<AdminProfile> {
+        let mut current = self.get_admin_profile(username);
+        if let Some(dn) = display_name {
+            let clean = dn.trim();
+            if clean.chars().count() > MAX_DISPLAY_NAME_CHARS {
+                bail!("display_name must be at most {MAX_DISPLAY_NAME_CHARS} characters");
+            }
+            if clean.chars().any(char::is_control) {
+                bail!("display_name cannot contain control characters");
+            }
+            current.display_name = clean.to_string();
+        }
+        if let Some(av) = avatar_url {
+            current.avatar_url = validate_avatar_url(av)?;
+        }
+        let conn = self.conn.lock();
+        let updated = conn.execute(
+            "UPDATE admin_users SET display_name = ?1, avatar_url = ?2 WHERE username = ?3",
+            params![current.display_name, current.avatar_url, username],
+        )?;
+        if updated == 0 {
+            bail!("admin user not found");
+        }
+        Ok(current)
     }
 
     pub fn change_admin_password(
