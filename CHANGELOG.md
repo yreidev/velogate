@@ -2,6 +2,17 @@
 
 本项目变更记录遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 规范。
 
+## [0.3.4] - 2027-01-02
+
+QUIC UDP 异常自动降级 TCP HTTP/2 与后台无感恢复版本，彻底消除跨境 UDP 限速/丢包导致的人工绕过运维负担。
+
+### Added
+- **QUIC (`:9444`) → TCP HTTP/2 (`:9443`) 自动秒级降级与后台自愈恢复 (`vg-edge`)**：
+  - `OriginTarget` 在 `origin_link_quic` 模式下同步初始化多路复用 TCP TLS HTTP/2 客户端（`build_h2_origin_client`）与独立的 QUIC 降级熔断状态（指数退避冷却 `30s → 60s → 120s → 240s → 300s`），不再因为单边 UDP 丢包误将健康源站摘除出池；
+  - 当 QUIC 握手或链路发生连接/传输失败（`StaleConnection` / `Transport`）时，**当次请求透明切换至同源站 TCP HTTP/2 (`:9443`) 完成压缩转发**（保持完整 L0–L3 Zstd Delta / Blob / FastCDC 压缩与零 502，且对 `Timeout` 严格不重放 POST 防止重复计费）；
+  - 降级期间 `HasBlobs` 预探、能力探测与数据请求均零延迟直走 TCP HTTP/2，实时请求日志如实标注 `TCP` 传输；后台每 `<= 15s` 巡检到期节点，一旦 UDP `:9444` 双向鉴权恢复即自动切回 QUIC；
+  - 新增 Prometheus 指标 `velogate_edge_quic_fallback_total`，并新增 `e2e_quic_udp_outage_falls_back_transparently_to_tcp_h2` 端到端 UDP 黑洞故障演练测试。
+
 ## [0.3.3] - 2027-01-01
 
 单用户纯密码登录、服务端上传处理自定义头像、左下角个人资料卡片与跟随浏览器带记忆主题升级版本。

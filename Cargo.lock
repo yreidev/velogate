@@ -2872,7 +2872,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "vg-cache"
-version = "0.3.3"
+version = "0.3.4"
 dependencies = [
  "bytes",
  "dashmap",
@@ -2886,7 +2886,7 @@ dependencies = [
 
 [[package]]
 name = "vg-cli"
-version = "0.3.3"
+version = "0.3.4"
 dependencies = [
  "anyhow",
  "clap",
@@ -2906,7 +2906,7 @@ dependencies = [
 
 [[package]]
 name = "vg-codec"
-version = "0.3.3"
+version = "0.3.4"
 dependencies = [
  "base64 0.23.1",
  "bytes",
@@ -2926,7 +2926,7 @@ dependencies = [
 
 [[package]]
 name = "vg-edge"
-version = "0.3.3"
+version = "0.3.4"
 dependencies = [
  "anyhow",
  "arc-swap",
@@ -2963,7 +2963,7 @@ dependencies = [
 
 [[package]]
 name = "vg-origin"
-version = "0.3.3"
+version = "0.3.4"
 dependencies = [
  "anyhow",
  "bytes",
@@ -2991,7 +2991,7 @@ dependencies = [
 
 [[package]]
 name = "vg-panel"
-version = "0.3.3"
+version = "0.3.4"
 dependencies = [
  "anyhow",
  "argon2",
@@ -3031,7 +3031,7 @@ dependencies = [
 
 [[package]]
 name = "vg-proto"
-version = "0.3.3"
+version = "0.3.4"
 dependencies = [
  "base64 0.23.1",
  "hex",
@@ -3050,7 +3050,7 @@ dependencies = [
 
 [[package]]
 name = "vg-sse"
-version = "0.3.3"
+version = "0.3.4"
 dependencies = [
  "brotli",
  "bytes",
