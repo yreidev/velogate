@@ -64,7 +64,7 @@ zstd-safe = { version = "8.5", features = ["std", "with-rust-allocator"] }
 flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
 brotli = "9.1"
 fastcdc = "5.0"
-lz4_flex = { version = "0.14", default-features = false, features = ["std", "frame"] }
+lz4_flex = { version = "1.0", default-features = false, features = ["std", "frame"] }
 sha2 = "0.11"
 hmac = "0.13"
 subtle = "2.6"
