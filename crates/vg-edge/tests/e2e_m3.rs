@@ -1895,3 +1895,148 @@ async fn e2e_m3_v023_surgical_409_skel_base_cdc_chunk_and_client_gzip_inflate() 
         gz_t2_trace.wire_up_bytes
     );
 }
+
+#[tokio::test]
+async fn e2e_quic_udp_outage_falls_back_transparently_to_tcp_h2() {
+    let recorded = Arc::new(Mutex::new(Vec::new()));
+    let gw_addr = start_echo_gw(Arc::clone(&recorded)).await;
+
+    // Origin listens on TCP HTTP/2 only; bind a silent UDP socket to simulate a blackholed UDP 9444 path.
+    let origin = OriginServer::bind(make_origin_cfg(gw_addr, false))
+        .await
+        .unwrap();
+    let origin_addr = origin.local_addr;
+    tokio::spawn(async move {
+        let _ = origin.serve().await;
+    });
+
+    let blackhole_udp = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let dead_quic_addr = blackhole_udp.local_addr().unwrap();
+
+    let edge_cfg = EdgeConfig {
+        node: EdgeNodeConfig {
+            name: "edge-quic-fallback-test".into(),
+            billing_mode: BillingMode::OutOnly,
+            wan_iface: "lo".into(),
+            state_dir: std::env::temp_dir().join("vg-quic-fallback-e2e"),
+        },
+        listen: ListenConfig {
+            addr: "127.0.0.1:0".into(),
+        },
+        mode: EdgeModeConfig {
+            role: EdgeRole::ServerProxy,
+        },
+        origin: EdgeOriginLinkConfig {
+            url: format!("http://{origin_addr}"),
+            shared_secret: SECRET.into(),
+            id: Some("ovh-origin-fallback".into()),
+            capability_refresh_secs: 60,
+            request_timeout_secs: 15,
+            transport: OriginTransportMode::OriginLinkQuic,
+            quic_addr: Some(dead_quic_addr.to_string()),
+            fail_threshold: 2,
+            cooldown_secs: 15,
+        },
+        origins: Vec::new(),
+        hub: None,
+        limits: EdgeLimitsConfig {
+            min_compress_bytes: 1024,
+            ..Default::default()
+        },
+        return_policy: ReturnPolicyConfig::default(),
+        upgrade: Default::default(),
+    };
+
+    let edge = EdgeServer::bind(edge_cfg).await.unwrap();
+    let edge_addr = edge.local_addr;
+    let edge_state = Arc::clone(&edge.state);
+    tokio::spawn(async move {
+        let _ = edge.serve().await;
+    });
+
+    // Startup probe must have tripped QUIC degraded mode while keeping Origin healthy & compatible over TCP H2!
+    let primary = edge_state.pool.load().primary();
+    assert!(
+        !primary.is_quic_active(),
+        "blackholed UDP must trip QUIC degraded cooldown"
+    );
+    assert!(
+        primary.is_healthy(),
+        "Origin must stay healthy via TCP H2 fallback"
+    );
+    assert!(
+        edge_state.pool.load().any_compatible(),
+        "TCP H2 capability probe must mark Origin protocol-compatible"
+    );
+
+    let client = build_origin_client();
+    let base_prompt = "velogate-quic-fallback-shared-context-".repeat(700);
+    let turn1 = Bytes::from(format!(
+        "{{\"messages\":[{{\"role\":\"user\",\"content\":\"{base_prompt}\"}}]}}"
+    ));
+    let turn2 = Bytes::from(format!(
+        "{{\"messages\":[{{\"role\":\"user\",\"content\":\"{base_prompt}\"}},{{\"role\":\"user\",\"content\":\"turn 2 question\"}}]}}"
+    ));
+    let turn3 = Bytes::from(format!(
+        "{{\"messages\":[{{\"role\":\"user\",\"content\":\"{base_prompt}\"}},{{\"role\":\"user\",\"content\":\"turn 3 mid-flight UDP drop\"}}]}}"
+    ));
+
+    // Turn 1 & Turn 2 route straight over TCP H2 with zero UDP delay and full Zstd Delta compression
+    for payload in [&turn1, &turn2] {
+        let req = Request::builder()
+            .method(Method::POST)
+            .uri(format!("http://{edge_addr}/v1/messages"))
+            .header(CONTENT_TYPE, "application/json")
+            .header(AUTHORIZATION, "Bearer sk-quic-fallback")
+            .header("x-session-id", "sess-quic-fallback")
+            .body(boxed_full(payload.clone()))
+            .unwrap();
+        let resp = client.request(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let _ = resp.into_body().collect().await.unwrap();
+        assert_eq!(recorded.lock().last().unwrap(), payload);
+    }
+    let t2_trace = edge_state.telemetry.recent_traces(1).pop().unwrap();
+    assert_eq!(t2_trace.mode, "x-vg-delta+zstd");
+    assert_eq!(t2_trace.conn_card.transport, "tcp");
+    assert!(t2_trace.wire_up_bytes < 1_000);
+
+    // Simulate a sudden mid-flight UDP outage: re-arm QUIC active against the blackhole UDP port,
+    // send Turn 3 -> QUIC fails -> SAME request transparently succeeds via TCP H2 with zero 502!
+    primary.mark_quic_recovered();
+    assert!(primary.is_quic_active());
+    let req3 = Request::builder()
+        .method(Method::POST)
+        .uri(format!("http://{edge_addr}/v1/messages"))
+        .header(CONTENT_TYPE, "application/json")
+        .header(AUTHORIZATION, "Bearer sk-quic-fallback")
+        .header("x-session-id", "sess-quic-fallback")
+        .body(boxed_full(turn3.clone()))
+        .unwrap();
+    let resp3 = client.request(req3).await.unwrap();
+    assert_eq!(
+        resp3.status(),
+        StatusCode::OK,
+        "mid-flight QUIC outage must transparently fall back to TCP H2 without returning 502"
+    );
+    let _ = resp3.into_body().collect().await.unwrap();
+    assert_eq!(recorded.lock().last().unwrap(), &turn3);
+    assert!(
+        edge_state
+            .metrics
+            .quic_fallback_total
+            .load(Ordering::Relaxed)
+            >= 1,
+        "velogate_edge_quic_fallback_total must record mid-flight QUIC -> TCP H2 failover"
+    );
+    assert!(
+        !primary.is_quic_active(),
+        "mid-flight QUIC failure must re-trip degraded cooldown"
+    );
+    assert!(
+        primary.is_healthy(),
+        "successful TCP H2 fallback must keep Origin healthy in the pool"
+    );
+
+    drop(blackhole_udp);
+}

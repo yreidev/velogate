@@ -35,17 +35,26 @@ impl EdgeServer {
         let state = EdgeState::new(config)?;
         state.pool.load().probe_all().await;
 
-        // Background capability refresh & ejected-origin health recovery loop
+        // Background capability refresh, ejected-origin recovery & QUIC UDP auto-recovery loop
         let bg_state = Arc::clone(&state);
         let refresh_secs = state.config.origin.capability_refresh_secs.max(5);
+        let tick_secs = refresh_secs.min(15);
         tokio::spawn(async move {
-            let mut ticker = tokio::time::interval(Duration::from_secs(refresh_secs));
+            let mut ticker = tokio::time::interval(Duration::from_secs(tick_secs));
             ticker.tick().await;
+            let mut elapsed_secs = 0u64;
             loop {
                 ticker.tick().await;
+                elapsed_secs = elapsed_secs.saturating_add(tick_secs);
+                let full_refresh = elapsed_secs >= refresh_secs;
+                if full_refresh {
+                    elapsed_secs = 0;
+                }
                 let pool = bg_state.pool.load();
                 for target in pool.targets() {
-                    let _ = target.probe_once().await;
+                    if full_refresh || !target.is_healthy() || target.is_quic_recovery_due() {
+                        let _ = target.probe_once().await;
+                    }
                 }
             }
         });

@@ -354,7 +354,7 @@ impl OriginQuicLink {
             .or_else(|| resolved.first().copied())
             .ok_or_else(|| anyhow::anyhow!("no socket address resolved for {}", self.quic_addr))?;
 
-        let conn = tokio::time::timeout(Duration::from_secs(5), self.connect_endpoint_for(target)?)
+        let conn = tokio::time::timeout(Duration::from_secs(3), self.connect_endpoint_for(target)?)
             .await
             .context("QUIC connect timed out")??;
 
@@ -390,7 +390,7 @@ impl OriginQuicLink {
         .await?;
 
         let reply: ControlFrame = tokio::time::timeout(
-            Duration::from_secs(5),
+            Duration::from_secs(4),
             read_framed(&mut ctrl_recv, MAX_CTRL_BYTES),
         )
         .await

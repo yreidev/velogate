@@ -25,6 +25,9 @@ use crate::http_client::{
 use crate::quic_client::OriginQuicLink;
 use crate::telemetry::now_unix_ms;
 
+const QUIC_FALLBACK_INITIAL_MS: i64 = 30_000;
+const QUIC_FALLBACK_MAX_MS: i64 = 300_000;
+
 /// Single Origin endpoint with its own transport client, capability tracker, QUIC tunnel,
 /// and circuit-breaker health state.
 pub struct OriginTarget {
@@ -39,6 +42,8 @@ pub struct OriginTarget {
     pub caps: Arc<CapabilityTracker>,
     consecutive_failures: AtomicU32,
     ejected_until_ms: AtomicI64,
+    quic_consecutive_failures: AtomicU32,
+    quic_degraded_until_ms: AtomicI64,
     fail_threshold: u32,
     cooldown_ms: i64,
     node_name: String,
@@ -69,10 +74,10 @@ impl OriginTarget {
 
         let socket_monitor = SocketMonitor::new();
         let client = match ep.transport {
-            OriginTransportMode::OriginLinkH2 => {
+            OriginTransportMode::OriginLinkH2 | OriginTransportMode::OriginLinkQuic => {
                 build_h2_origin_client(Some(Arc::clone(&socket_monitor)))
             }
-            OriginTransportMode::Http1 | OriginTransportMode::OriginLinkQuic => {
+            OriginTransportMode::Http1 => {
                 build_monitored_origin_client(Some(Arc::clone(&socket_monitor)))
             }
         };
@@ -115,6 +120,8 @@ impl OriginTarget {
             caps,
             consecutive_failures: AtomicU32::new(0),
             ejected_until_ms: AtomicI64::new(0),
+            quic_consecutive_failures: AtomicU32::new(0),
+            quic_degraded_until_ms: AtomicI64::new(0),
             fail_threshold: fail_threshold.max(1),
             cooldown_ms: (cooldown_secs.max(3) * 1000) as i64,
             node_name: node_name.to_string(),
@@ -124,6 +131,76 @@ impl OriginTarget {
     pub fn is_healthy(&self) -> bool {
         let until = self.ejected_until_ms.load(Ordering::Acquire);
         until == 0 || now_unix_ms() >= until
+    }
+
+    /// Whether the HTTP fallback/primary transport uses multiplexed HTTP/2 (`origin_link_h2` or
+    /// `origin_link_quic` falling back to TCP TLS `:9443`).
+    pub fn uses_h2_http(&self) -> bool {
+        matches!(
+            self.transport,
+            OriginTransportMode::OriginLinkH2 | OriginTransportMode::OriginLinkQuic
+        )
+    }
+
+    /// Whether QUIC UDP transport is configured AND not currently in degraded TCP fallback cooldown.
+    pub fn is_quic_active(&self) -> bool {
+        if self.quic_link.is_none() {
+            return false;
+        }
+        let until = self.quic_degraded_until_ms.load(Ordering::Acquire);
+        until == 0 || now_unix_ms() >= until
+    }
+
+    /// Returns the QUIC tunnel handle only when QUIC is active (not degraded to TCP H2 fallback).
+    pub fn active_quic_link(&self) -> Option<&Arc<OriginQuicLink>> {
+        if self.is_quic_active() {
+            self.quic_link.as_ref()
+        } else {
+            None
+        }
+    }
+
+    /// Returns `true` when a degraded QUIC tunnel's cooldown window has elapsed and it is ready
+    /// for a background UDP recovery probe.
+    pub fn is_quic_recovery_due(&self) -> bool {
+        if self.quic_link.is_none() {
+            return false;
+        }
+        let until = self.quic_degraded_until_ms.load(Ordering::Acquire);
+        until > 0 && now_unix_ms() >= until
+    }
+
+    /// Trip the QUIC-only circuit breaker so subsequent requests immediately route over TCP H2
+    /// (`:9443`) with zero UDP timeout delay while backing off recovery probes (`30s -> 300s`).
+    pub fn mark_quic_degraded(&self, reason: &str) {
+        let fails = self
+            .quic_consecutive_failures
+            .fetch_add(1, Ordering::AcqRel)
+            + 1;
+        let shift = fails.saturating_sub(1).min(4);
+        let backoff_ms =
+            (QUIC_FALLBACK_INITIAL_MS.saturating_mul(1i64 << shift)).min(QUIC_FALLBACK_MAX_MS);
+        let until = now_unix_ms().saturating_add(backoff_ms);
+        self.quic_degraded_until_ms.store(until, Ordering::Release);
+        warn!(
+            origin = %self.id,
+            consecutive_quic_failures = fails,
+            cooldown_ms = backoff_ms,
+            error = %reason,
+            "QUIC origin-link degraded; falling back to TCP HTTP/2 until UDP recovers"
+        );
+    }
+
+    /// Clear QUIC degraded state after a successful QUIC request or background probe.
+    pub fn mark_quic_recovered(&self) {
+        self.quic_consecutive_failures.store(0, Ordering::Release);
+        let prev = self.quic_degraded_until_ms.swap(0, Ordering::AcqRel);
+        if prev > 0 {
+            info!(
+                origin = %self.id,
+                "QUIC origin-link recovered; resuming UDP QUIC transport from TCP HTTP/2 fallback"
+            );
+        }
     }
 
     pub fn mark_success(&self) {
@@ -147,11 +224,22 @@ impl OriginTarget {
 
     pub async fn probe_once(&self) -> bool {
         if let Some(ref quic) = self.quic_link {
-            let ok = quic.probe_connect().await.is_ok();
-            if ok {
-                self.mark_success();
+            let until = self.quic_degraded_until_ms.load(Ordering::Acquire);
+            let should_probe_quic = until == 0 || now_unix_ms() >= until;
+            if should_probe_quic {
+                match quic.probe_connect().await {
+                    Ok(()) => {
+                        self.mark_quic_recovered();
+                        self.mark_success();
+                        return true;
+                    }
+                    Err(e) => {
+                        self.mark_quic_degraded(&e.to_string());
+                        // Seamless fallback: immediately probe TCP HTTP/2 (:9443) so Edge stays
+                        // healthy & protocol-compatible even when UDP :9444 is blocked!
+                    }
+                }
             }
-            return ok;
         }
         let ok = self.caps.probe_once().await;
         if ok {
@@ -160,8 +248,8 @@ impl OriginTarget {
         ok
     }
 
-    /// Lightweight `HasBlobs` existence pre-probe (uses QUIC Control Stream 0 when available,
-    /// otherwise `POST /__vg/link/has-blobs` over H2/HTTP).
+    /// Lightweight `HasBlobs` existence pre-probe (uses QUIC Control Stream 0 when available and
+    /// healthy, otherwise automatically falls back to `POST /__vg/link/has-blobs` over H2/HTTP).
     pub async fn has_blobs(
         &self,
         tenant_scope: [u8; 8],
@@ -170,8 +258,11 @@ impl OriginTarget {
         if hashes.is_empty() {
             return Some(Vec::new());
         }
-        if let Some(ref quic) = self.quic_link {
-            return quic.has_blobs(tenant_scope, hashes).await;
+        if let Some(quic) = self.active_quic_link() {
+            if let Some(present) = quic.has_blobs(tenant_scope, hashes.clone()).await {
+                return Some(present);
+            }
+            self.mark_quic_degraded("QUIC HasBlobs pre-probe failed");
         }
 
         let scheme = self.uri.scheme_str().unwrap_or("http");
@@ -472,5 +563,60 @@ mod tests {
             "expected ~66.7% traffic share for 200:100 weighted HRW, got {:.2}%",
             share_a * 100.0
         );
+    }
+
+    #[tokio::test]
+    async fn quic_degraded_circuit_breaker_backs_off_and_recovers() {
+        let base_cache = EdgeBaseCache::new(1024 * 1024, 4);
+        let blob_index = EdgeBlobIndex::new(1024);
+        let chunk_index = EdgeChunkIndex::new(1024);
+        let ep = OriginEndpointConfig {
+            id: "origin-quic-test".into(),
+            url: "http://127.0.0.1:19443".into(),
+            shared_secret: "sec".into(),
+            weight: 100,
+            transport: OriginTransportMode::OriginLinkQuic,
+            quic_addr: Some("127.0.0.1:19444".into()),
+        };
+        let target = OriginTarget::build(
+            &ep,
+            "edge-test",
+            "sec",
+            2,
+            15,
+            base_cache,
+            blob_index,
+            chunk_index,
+        )
+        .unwrap();
+
+        assert!(target.uses_h2_http());
+        assert!(target.is_quic_active());
+        assert!(!target.is_quic_recovery_due());
+
+        target.mark_quic_degraded("simulated UDP drop");
+        assert!(!target.is_quic_active());
+        assert!(target.active_quic_link().is_none());
+        // Origin itself stays healthy for TCP H2 fallback!
+        assert!(target.is_healthy());
+
+        // Second failure backs off further (60s), capped at 300s
+        let first_until = target.quic_degraded_until_ms.load(Ordering::Acquire);
+        target.mark_quic_degraded("still blocked");
+        let second_until = target.quic_degraded_until_ms.load(Ordering::Acquire);
+        assert!(second_until > first_until);
+
+        // Simulate cooldown expiry -> recovery probe becomes due
+        target
+            .quic_degraded_until_ms
+            .store(now_unix_ms() - 1, Ordering::Release);
+        assert!(target.is_quic_recovery_due());
+        assert!(target.is_quic_active());
+
+        // Recovery clears failure counter and degraded window
+        target.mark_quic_recovered();
+        assert_eq!(target.quic_consecutive_failures.load(Ordering::Acquire), 0);
+        assert_eq!(target.quic_degraded_until_ms.load(Ordering::Acquire), 0);
+        assert!(!target.is_quic_recovery_due());
     }
 }

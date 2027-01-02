@@ -32,6 +32,7 @@ pub struct EdgeMetrics {
     pub fallback_415_total: AtomicU64,
     pub queue_bypass_total: AtomicU64,
     pub origin_failover_total: AtomicU64,
+    pub quic_fallback_total: AtomicU64,
     pub raw_up_bytes: AtomicU64,
     pub wire_up_bytes: AtomicU64,
     pub active_inflight: AtomicU64,

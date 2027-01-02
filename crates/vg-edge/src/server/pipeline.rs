@@ -626,6 +626,9 @@ fn prometheus_metrics_response(state: &EdgeState) -> Response<BoxedBody> {
          # HELP velogate_edge_origin_failover_total Multi-origin failover reroutes.\n\
          # TYPE velogate_edge_origin_failover_total counter\n\
          velogate_edge_origin_failover_total {}\n\
+         # HELP velogate_edge_quic_fallback_total Transparent QUIC-to-TCP HTTP/2 fallback count on UDP failure.\n\
+         # TYPE velogate_edge_quic_fallback_total counter\n\
+         velogate_edge_quic_fallback_total {}\n\
          # HELP velogate_edge_raw_up_bytes_total Raw outbound request payload bytes before optimization.\n\
          # TYPE velogate_edge_raw_up_bytes_total counter\n\
          velogate_edge_raw_up_bytes_total {}\n\
@@ -672,6 +675,7 @@ fn prometheus_metrics_response(state: &EdgeState) -> Response<BoxedBody> {
         m.fallback_415_total.load(Ordering::Relaxed),
         m.queue_bypass_total.load(Ordering::Relaxed),
         m.origin_failover_total.load(Ordering::Relaxed),
+        m.quic_fallback_total.load(Ordering::Relaxed),
         m.raw_up_bytes.load(Ordering::Relaxed),
         m.wire_up_bytes.load(Ordering::Relaxed),
         m.active_inflight.load(Ordering::Relaxed),

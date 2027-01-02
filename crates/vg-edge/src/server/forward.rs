@@ -19,9 +19,9 @@ use vg_proto::headers::{
     X_VG_RETRY, X_VG_SKEL_SHA256,
 };
 use vg_proto::{
-    NegotiatedCaps, OriginTransportMode, RetryReason, TunnelVgMeta, decode_ack_blobs,
-    decode_missing_blobs, decode_sha256_hex, encode_blob_spans, encode_sha256_hex, sign_auth,
-    strip_vg_headers, tenant_scope_from_request,
+    NegotiatedCaps, RetryReason, TunnelVgMeta, decode_ack_blobs, decode_missing_blobs,
+    decode_sha256_hex, encode_blob_spans, encode_sha256_hex, sign_auth, strip_vg_headers,
+    tenant_scope_from_request,
 };
 use vg_sse::{BoxedBody, ReturnDecision, boxed_full, boxed_incoming};
 
@@ -80,8 +80,9 @@ pub(super) async fn send_vg_request_to_target(
 ) -> Result<OriginResponse, OriginCallError> {
     let timeout = Duration::from_secs(state.config.origin.request_timeout_secs.max(10));
 
-    // M3 QUIC `origin-link` multiplexed binary tunnel with dynamic header dictionary!
-    if let Some(ref quic) = target.quic_link {
+    // M3 QUIC `origin-link` multiplexed binary tunnel with automatic TCP HTTP/2 (`:9443`) fallback
+    // whenever UDP `:9444` drops or fails handshake/transport.
+    if let Some(quic) = target.active_quic_link() {
         let mut hdr_pairs = Vec::with_capacity(orig_parts.headers.len());
         for (k, v) in &orig_parts.headers {
             let ks = k.as_str();
@@ -133,15 +134,26 @@ pub(super) async fn send_vg_request_to_target(
             .await
         {
             Ok((rhead, rbody, _wire_sent, stats_before)) => {
+                target.mark_quic_recovered();
                 return Ok(origin_response_from_quic(rhead, rbody, stats_before));
             }
             Err(QuicCallError::Timeout) => return Err(OriginCallError::Timeout),
             Err(QuicCallError::StaleConnection { conn_id, message }) => {
                 quic.invalidate_if_id(conn_id).await;
-                return Err(OriginCallError::Transport(message));
+                target.mark_quic_degraded(&message);
+                state
+                    .metrics
+                    .quic_fallback_total
+                    .fetch_add(1, Ordering::Relaxed);
+                // Fall through immediately to TCP HTTP/2 (`:9443`) for zero-downtime delivery!
             }
             Err(QuicCallError::Transport(msg)) => {
-                return Err(OriginCallError::Transport(msg));
+                target.mark_quic_degraded(&msg);
+                state
+                    .metrics
+                    .quic_fallback_total
+                    .fetch_add(1, Ordering::Relaxed);
+                // Fall through immediately to TCP HTTP/2 (`:9443`) for zero-downtime delivery!
             }
         }
     }
@@ -191,7 +203,8 @@ pub(super) async fn send_vg_request_to_target(
         headers.insert(X_VG_NEW_BLOBS, hv);
     }
 
-    if target.transport == OriginTransportMode::OriginLinkH2 {
+    let is_h2 = target.uses_h2_http();
+    if is_h2 {
         // HTTP/2 carries Origin authority in `:authority`; preserve downstream virtual host in
         // `X-VG-Orig-Host` so Origin multi-host `[[origin.routes]]` continues to match!
         if let Some(orig_host) = headers.remove(HOST) {
@@ -204,7 +217,7 @@ pub(super) async fn send_vg_request_to_target(
     let mut builder = Request::builder()
         .method(orig_parts.method.clone())
         .uri(target_uri);
-    if target.transport == OriginTransportMode::OriginLinkH2 {
+    if is_h2 {
         builder = builder.version(http::Version::HTTP_2);
     }
     if let Some(h) = builder.headers_mut() {
@@ -215,10 +228,7 @@ pub(super) async fn send_vg_request_to_target(
         .map_err(|e| OriginCallError::Internal(e.to_string()))?;
 
     match tokio::time::timeout(timeout, target.client.request(req)).await {
-        Ok(Ok(resp)) => Ok(origin_response_from_http(
-            resp,
-            target.transport == OriginTransportMode::OriginLinkH2,
-        )),
+        Ok(Ok(resp)) => Ok(origin_response_from_http(resp, is_h2)),
         Ok(Err(e)) => {
             error!(origin = %target.id, error = %e, "Edge -> Origin request failed");
             Err(OriginCallError::Transport(e.to_string()))
@@ -238,7 +248,7 @@ pub(super) async fn send_passthrough_bytes_to_target(
 ) -> Result<OriginResponse, OriginCallError> {
     let timeout = Duration::from_secs(state.config.origin.request_timeout_secs.max(10));
 
-    if let Some(ref quic) = target.quic_link {
+    if let Some(quic) = target.active_quic_link() {
         let mut hdr_pairs = Vec::with_capacity(parts.headers.len());
         for (k, v) in &parts.headers {
             hdr_pairs.push((k.as_str().to_string(), v.as_bytes().to_vec()));
@@ -254,28 +264,41 @@ pub(super) async fn send_passthrough_bytes_to_target(
             .map(|p| p.as_str())
             .unwrap_or("/")
             .to_string();
-        return match quic
+        match quic
             .send_request(
                 req_id.to_string(),
                 parts.method.to_string(),
                 pq,
                 &hdr_pairs,
                 vg,
-                raw,
+                raw.clone(),
                 timeout,
             )
             .await
         {
             Ok((rhead, rbody, _, stats_before)) => {
-                Ok(origin_response_from_quic(rhead, rbody, stats_before))
+                target.mark_quic_recovered();
+                return Ok(origin_response_from_quic(rhead, rbody, stats_before));
             }
-            Err(QuicCallError::Timeout) => Err(OriginCallError::Timeout),
+            Err(QuicCallError::Timeout) => return Err(OriginCallError::Timeout),
             Err(QuicCallError::StaleConnection { conn_id, message }) => {
                 quic.invalidate_if_id(conn_id).await;
-                Err(OriginCallError::Transport(message))
+                target.mark_quic_degraded(&message);
+                state
+                    .metrics
+                    .quic_fallback_total
+                    .fetch_add(1, Ordering::Relaxed);
+                // Fall through immediately to TCP HTTP/2 (`:9443`)!
             }
-            Err(QuicCallError::Transport(msg)) => Err(OriginCallError::Transport(msg)),
-        };
+            Err(QuicCallError::Transport(msg)) => {
+                target.mark_quic_degraded(&msg);
+                state
+                    .metrics
+                    .quic_fallback_total
+                    .fetch_add(1, Ordering::Relaxed);
+                // Fall through immediately to TCP HTTP/2 (`:9443`)!
+            }
+        }
     }
 
     let target_uri = build_origin_target_uri(&target.uri, &parts.uri)
@@ -284,7 +307,8 @@ pub(super) async fn send_passthrough_bytes_to_target(
     if caps.protocol_compatible {
         inject_vg_common_headers(state, target, &mut parts.headers, req_id, return_decision);
     }
-    if target.transport == OriginTransportMode::OriginLinkH2 {
+    let is_h2 = target.uses_h2_http();
+    if is_h2 {
         if let Some(orig_host) = parts.headers.remove(HOST)
             && caps.protocol_compatible
         {
@@ -297,10 +321,7 @@ pub(super) async fn send_passthrough_bytes_to_target(
 
     let req = Request::from_parts(parts, boxed_full(raw));
     match tokio::time::timeout(timeout, target.client.request(req)).await {
-        Ok(Ok(resp)) => Ok(origin_response_from_http(
-            resp,
-            target.transport == OriginTransportMode::OriginLinkH2,
-        )),
+        Ok(Ok(resp)) => Ok(origin_response_from_http(resp, is_h2)),
         Ok(Err(e)) => Err(OriginCallError::Transport(e.to_string())),
         Err(_) => Err(OriginCallError::Timeout),
     }
@@ -380,9 +401,9 @@ pub(super) async fn forward_passthrough_with_failover(
     let target = Arc::clone(&candidates[0]);
     let caps = target.caps.current();
 
-    // If using QUIC origin-link, collect streaming passthrough body with strict byte cap
+    // If using active QUIC origin-link, collect streaming passthrough body with strict byte cap
     // (never unbounded `body.collect()`, preventing Edge OOM on large gzip/bypass uploads).
-    if target.quic_link.is_some()
+    if target.active_quic_link().is_some()
         || (candidates.len() > 1
             && matches!(parts.method, Method::GET | Method::HEAD | Method::DELETE))
     {
@@ -420,7 +441,8 @@ pub(super) async fn forward_passthrough_with_failover(
     if caps.protocol_compatible {
         inject_vg_common_headers(state, &target, &mut parts.headers, req_id, return_decision);
     }
-    if target.transport == OriginTransportMode::OriginLinkH2 {
+    let is_h2 = target.uses_h2_http();
+    if is_h2 {
         if let Some(orig_host) = parts.headers.remove(HOST)
             && caps.protocol_compatible
         {
@@ -441,10 +463,7 @@ pub(super) async fn forward_passthrough_with_failover(
         Ok(Ok(resp)) => {
             target.mark_success();
             trace.origin_ttfb_ms = t_origin.elapsed().as_secs_f64() * 1000.0;
-            let orig_resp = origin_response_from_http(
-                resp,
-                target.transport == OriginTransportMode::OriginLinkH2,
-            );
+            let orig_resp = origin_response_from_http(resp, is_h2);
             trace.is_multiplexed = orig_resp.is_multiplexed;
             finalize_edge_response(
                 state,

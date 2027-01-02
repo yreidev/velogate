@@ -44,6 +44,8 @@ Edge 在 QUIC 请求发送前与响应流结束时分别采集 `quinn::Connectio
 | `rtt_us` | `path.rtt` | QUIC 路径平滑 RTT（微秒） |
 
 > **多路复用归因原则**：HTTP/1.1 Keep-Alive 串行请求为精确单请求差值（`scope = "per_request"`）；H2 与 QUIC 多路复用并发流明确标注 `scope = "conn_shared"`，只呈现连接级实测增量窗口 + 单流应用层字节，严禁伪造单流内核计数。
+>
+> **QUIC 自动降级观测（`v0.3.4`）**：当 `origin_link_quic` 遭遇 UDP `:9444` 丢包/阻断自动切换至同源站 TCP TLS HTTP/2（`:9443`）兜底时，Edge 会递增 Prometheus 计数器 `velogate_edge_quic_fallback_total`，且降级期间的 `LiveTraceSample.conn_card.transport` 自动如实回落为 `"tcp"`；待后台探活确认 UDP 恢复后自动切回 `"quic"`。
 
 ---
 
