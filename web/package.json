@@ -15,13 +15,13 @@
   "dependencies": {
     "@heroui/react": "3.2.9",
     "@heroui/styles": "3.2.9",
-    "@tanstack/react-query": "^5.76.1",
-    "lucide-react": "^1.96.0",
+    "@tanstack/react-query": "^5.109.0",
+    "lucide-react": "^1.97.0",
     "react": "^19.2.0",
     "react-dom": "^19.2.0",
     "recharts": "^3.1.2",
     "tailwind-merge": "^3.4.0",
-    "tailwind-variants": "^4.0.2"
+    "tailwind-variants": "^4.2.2"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.12",
